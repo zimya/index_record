@@ -185,6 +185,11 @@ internal class SearchIndexingCoordinator(
     init {
         refreshCounts()
         scope.launch {
+            modelManager.activeBackendFlow.collect { backend ->
+                _state.update { it.copy(activeBackend = backend) }
+            }
+        }
+        scope.launch {
             modelManager.downloadState.collect { dlState ->
                 _state.update {
                     it.copy(

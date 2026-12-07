@@ -83,7 +83,8 @@
         name="search_pipeline_image_download"
     >Image Download &amp; OCR</string>
     <string name="search_pipeline_image_semantic">Image Semantic</string>
-    <string name="search_pipeline_running_gpu">Running on GPU…</string>
+    <string name="search_pipeline_running">Running inference…</string>
+    <string name="search_pipeline_running_backend">Running on %1$s…</string>
     <string
         name="search_pipeline_downloading_ocr"
     >Downloading &amp; running OCR…</string>
@@ -237,7 +238,8 @@
     <string name="settings_search_image_auto_index_on">On</string>
     <string name="settings_search_image_auto_index_wifi_only">Wi-Fi only</string>
     <string name="settings_search_backend">Inference backend</string>
-    <string name="settings_search_backend_auto">Auto (GPU)</string>
+    <string name="settings_search_backend_auto">Auto</string>
+    <string name="settings_search_backend_auto_with_backend">Auto (%1$s)</string>
     <string name="settings_search_backend_cpu_only">CPU only</string>
     <string
         name="settings_search_image_cache_limit"

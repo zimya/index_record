@@ -69,7 +69,8 @@
     <string name="search_pipeline_text_semantic">文字語義</string>
     <string name="search_pipeline_image_download">圖片下載與 OCR</string>
     <string name="search_pipeline_image_semantic">圖片語義</string>
-    <string name="search_pipeline_running_gpu">GPU 推論中…</string>
+    <string name="search_pipeline_running">正在推論…</string>
+    <string name="search_pipeline_running_backend">%1$s 推論中…</string>
     <string name="search_pipeline_downloading_ocr">並發下載與 OCR 中…</string>
     <string name="search_pipeline_waiting_text">等待文字語義完成後開始</string>
     <string name="search_pipeline_waiting_download">等待圖片下載完成</string>
@@ -175,7 +176,8 @@
     <string name="settings_search_image_auto_index_on">開啟</string>
     <string name="settings_search_image_auto_index_wifi_only">僅 Wi-Fi</string>
     <string name="settings_search_backend">推理加速後端</string>
-    <string name="settings_search_backend_auto">自動（GPU）</string>
+    <string name="settings_search_backend_auto">自動</string>
+    <string name="settings_search_backend_auto_with_backend">自動（%1$s）</string>
     <string name="settings_search_backend_cpu_only">僅 CPU</string>
     <string name="settings_search_image_cache_limit">圖片搜尋快取上限</string>
     <string name="settings_search_image_cache_unlimited">不限制</string>

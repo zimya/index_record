@@ -453,6 +453,7 @@
         name="data_import_desc"
     >从备份压缩包增量合并记录与历史快照，不会覆盖现有数据</string>
     <string name="data_importing">正在导入并合并…</string>
+    <string name="data_import_reading_progress">正在读取：%1$s / %2$s (%3$d%%)</string>
     <string name="data_include_raw_title">导出包含待重试原始数据</string>
     <string
         name="data_include_raw_desc"

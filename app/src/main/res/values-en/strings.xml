@@ -493,6 +493,7 @@
         name="data_import_desc"
     >Incrementally merge records and snapshots from a backup without overwriting local data</string>
     <string name="data_importing">Importing and merging…</string>
+    <string name="data_import_reading_progress">Reading: %1$s / %2$s (%3$d%%)</string>
     <string name="data_include_raw_title">Include pending raw payloads</string>
     <string
         name="data_include_raw_desc"

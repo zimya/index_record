@@ -350,6 +350,7 @@
     <string name="data_import_title">匯入資料庫</string>
     <string name="data_import_desc">從備份壓縮包增量合併記錄與歷史快照，不會覆蓋現有資料</string>
     <string name="data_importing">正在匯入並合併…</string>
+    <string name="data_import_reading_progress">正在讀取：%1$s / %2$s (%3$d%%)</string>
     <string name="data_include_raw_title">匯出包含待重試原始資料</string>
     <string name="data_include_raw_desc">開啟後一併匯出尚未解析或保留重試的原始網路回應，檔案體積可能較大。</string>
     <string name="data_export_success_title">匯出完成</string>

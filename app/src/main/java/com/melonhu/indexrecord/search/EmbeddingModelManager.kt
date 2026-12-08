@@ -496,12 +496,15 @@ internal class EmbeddingModelManager(
         }
     }
 
-    suspend fun embedDocument(title: String, body: String): FloatArray? {
+    suspend fun embedDocument(title: String, body: String): FloatArray? =
+        embedDocumentChunk(title, body)
+
+    suspend fun embedDocumentChunk(title: String, chunkText: String): FloatArray? {
         if (!ensureInitialized()) return null
         val cleanTitle = title.trim().take(MAX_TITLE_CHARS).ifBlank { "none" }
-        val cleanBody = body.trim()
-        for (limit in intArrayOf(MAX_DOC_CHARS, 360, 160)) {
-            val prompt = "title: $cleanTitle | text: ${cleanBody.take(limit)}"
+        val cleanChunk = chunkText.trim()
+        for (limit in intArrayOf(MAX_DOC_CHARS, 320, 160)) {
+            val prompt = "title: $cleanTitle | text: ${cleanChunk.take(limit)}"
             val result = computeSingle(listOf(InputData.Text(prompt)))
             if (result != null) return result
         }
@@ -561,7 +564,7 @@ internal class EmbeddingModelManager(
         const val EXPECTED_MODEL_SHA256 =
             "92dcbea108899e5d6e30d919b0744f90d9967e80c67a4ab5503ac16d54f62eb0"
         private const val MAX_TITLE_CHARS = 120
-        private const val MAX_DOC_CHARS = 700
+        private const val MAX_DOC_CHARS = TextChunker.CHUNK_SIZE
         private const val MAX_QUERY_CHARS = 300
 
         const val BACKEND_UNINITIALIZED = "UNINITIALIZED"

@@ -25,23 +25,26 @@ internal enum class AppIcon(
 }
 
 internal object AppIconManager {
+    val DEFAULT = AppIcon.CHRISTMAS
+
     // PackageManager persists the selection across process restarts.
     fun current(context: Context): AppIcon {
         val pm = context.packageManager
         return AppIcon.entries.firstOrNull {
             pm.getComponentEnabledSetting(it.component(context)) == PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-        } ?: AppIcon.CLASSIC
+        } ?: DEFAULT
     }
 
-    // Restore the manifest defaults whenever possible. On older launchers enable the
-    // target first, so an interrupted update cannot leave the app without an entry.
+    // Restore manifest defaults for DEFAULT; explicitly disable all other aliases for
+    // non-default choices so changing the manifest default later cannot create two entries.
+    // On older launchers enable the target first, so an interrupted update cannot leave
+    // the app without an entry.
     internal fun changes(target: AppIcon, state: (AppIcon) -> Int): List<Pair<AppIcon, Int>> =
         (listOf(target) + (AppIcon.entries - target)).mapNotNull { option ->
             val desired = when {
-                target == AppIcon.CLASSIC -> PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                target == DEFAULT -> PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
                 option == target -> PackageManager.COMPONENT_ENABLED_STATE_ENABLED
-                option == AppIcon.CLASSIC -> PackageManager.COMPONENT_ENABLED_STATE_DISABLED
-                else -> PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                else -> PackageManager.COMPONENT_ENABLED_STATE_DISABLED
             }
             if (state(option) == desired) null else option to desired
         }

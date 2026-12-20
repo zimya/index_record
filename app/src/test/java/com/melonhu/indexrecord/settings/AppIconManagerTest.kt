@@ -1,6 +1,7 @@
 package com.melonhu.indexrecord.settings
 
 import android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DEFAULT as DEFAULT
+import android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_DISABLED as DISABLED
 import android.content.pm.PackageManager.COMPONENT_ENABLED_STATE_ENABLED as ENABLED
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -14,6 +15,9 @@ class AppIconManagerTest {
     fun manifestDeclaresExactlyOneDefaultLauncherAndAllPickerAliases() {
         val xml = File("src/main/AndroidManifest.xml")
         val document = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(xml)
+        val application = document.getElementsByTagName("application").item(0) as Element
+        assertEquals("@mipmap/ic_launcher_christmas", application.getAttribute("android:icon"))
+        assertEquals("@mipmap/ic_launcher_christmas", application.getAttribute("android:roundIcon"))
         val aliases = document.getElementsByTagName("activity-alias")
         val options = AppIcon.entries.associateBy { "." + it.alias }
         assertEquals(AppIcon.entries.size, options.size)
@@ -25,8 +29,11 @@ class AppIconManagerTest {
             assertTrue(names.add(name))
             assertEquals(".MainActivity", entry.getAttribute("android:targetActivity"))
             assertEquals("true", entry.getAttribute("android:exported"))
-            assertEquals((icon == AppIcon.CLASSIC).toString(), entry.getAttribute("android:enabled"))
-            if (icon == AppIcon.CLASSIC) assertEquals("@mipmap/ic_launcher", entry.getAttribute("android:icon"))
+            assertEquals((icon == AppIconManager.DEFAULT).toString(), entry.getAttribute("android:enabled"))
+            if (icon == AppIconManager.DEFAULT) {
+                assertEquals("@mipmap/ic_launcher_christmas", entry.getAttribute("android:icon"))
+                assertEquals("@mipmap/ic_launcher_christmas", entry.getAttribute("android:roundIcon"))
+            }
             val category = entry.getElementsByTagName("category").item(0) as Element
             assertEquals("android.intent.category.LAUNCHER", category.getAttribute("android:name"))
         }
@@ -38,8 +45,8 @@ class AppIconManagerTest {
         for (from in AppIcon.entries) {
             for (to in AppIcon.entries) {
                 val state = AppIcon.entries.associateWith { DEFAULT }.toMutableMap()
-                fun active() = AppIcon.entries.filter {
-                    state[it] == ENABLED || (state[it] == DEFAULT && it == AppIcon.CLASSIC)
+                fun active(manifestDefault: AppIcon = AppIconManager.DEFAULT) = AppIcon.entries.filter {
+                    state[it] == ENABLED || (state[it] == DEFAULT && it == manifestDefault)
                 }
                 state.putAll(AppIconManager.changes(from, state::getValue))
                 assertEquals(listOf(from), active())
@@ -50,7 +57,13 @@ class AppIconManagerTest {
                     assertTrue(active().isNotEmpty())
                 }
                 assertEquals(listOf(to), active())
-                if (to == AppIcon.CLASSIC) assertTrue(state.values.all { it == DEFAULT })
+                if (to == AppIconManager.DEFAULT) {
+                    assertTrue(state.values.all { it == DEFAULT })
+                    assertEquals(listOf(AppIcon.CLASSIC), active(manifestDefault = AppIcon.CLASSIC))
+                } else {
+                    assertTrue(AppIcon.entries.filter { it != to }.all { state[it] == DISABLED })
+                    assertEquals(listOf(to), active(manifestDefault = AppIcon.CLASSIC))
+                }
             }
         }
     }

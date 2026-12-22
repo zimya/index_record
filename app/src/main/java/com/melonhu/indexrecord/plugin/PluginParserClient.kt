@@ -11,6 +11,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import com.google.gson.Gson
 import com.melonhu.indexrecord.plugin.ipc.IPluginParserService
+import dalvik.system.PathClassLoader
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -38,6 +39,13 @@ object PluginParserClient {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val connections = ConcurrentHashMap<String, ActiveConnection>()
     private val bindMutexes = ConcurrentHashMap<String, Mutex>()
+    private val loadedParsers = ConcurrentHashMap<String, LoadedInProcessParser>()
+
+    private class LoadedInProcessParser(
+        val versionCode: Long,
+        val instance: Any,
+        val invokeMethod: java.lang.reflect.Method
+    )
 
     private class ActiveConnection(
         val pluginId: String,
@@ -107,11 +115,26 @@ object PluginParserClient {
         if (plugin.circuitOpen) {
             return Result.failure(IllegalStateException("Plugin ${plugin.pluginId} circuit breaker is open"))
         }
+        // Prefer isolated PathClassLoader over /data/app/.../base.apk so OEM WakePathChecker
+        // (MIUI/HyperOS/ColorOS AutoStart restrictions) never blocks plugin parsing, and fall back
+        // to out-of-process AIDL bindService if in-process entrypoint is absent.
+        val inProcess = runCatching {
+            withTimeout(PluginProtocol.PARSE_TIMEOUT_MS) {
+                parseBatchInProcess(context, plugin, items, settings)
+            }
+        }
+        if (inProcess.isSuccess) {
+            PluginDiscoveryManager.recordParseSuccess(plugin.pluginId)
+            return inProcess
+        }
+        Log.w(TAG, "In-process parse unavailable for ${plugin.pluginId}, trying AIDL service: ${inProcess.exceptionOrNull()?.message}")
+
         val tempFiles = ArrayList<File>()
         val pfds = ArrayList<ParcelFileDescriptor>()
         return try {
             val service = acquireService(context, plugin)
-                ?: throw IllegalStateException("Cannot bind plugin service ${plugin.pluginId}")
+                ?: throw (inProcess.exceptionOrNull()
+                    ?: IllegalStateException("Cannot bind plugin service ${plugin.pluginId}"))
 
             val requestBundle = buildRequestBundle(context, plugin.pluginId, items, settings, tempFiles, pfds)
             val responseBundle = withTimeout(PluginProtocol.PARSE_TIMEOUT_MS) {
@@ -135,6 +158,56 @@ object PluginParserClient {
             pfds.forEach { runCatching { it.close() } }
             tempFiles.forEach { runCatching { it.delete() } }
         }
+    }
+
+    private fun parseBatchInProcess(
+        context: Context,
+        plugin: InstalledPlugin,
+        items: List<Pair<PluginRawItemDto, ByteArray>>,
+        settings: Map<String, String>
+    ): PluginParseBatchResponseDto {
+        val loaded = loadInProcessParser(context, plugin)
+        val payloadMap = HashMap<String, ByteArray>(items.size)
+        val wireItems = items.map { (meta, bytes) ->
+            val key = "k_${meta.rawId}"
+            payloadMap[key] = bytes
+            meta.copy(inlinePayloadBase64 = null, pfdKey = key)
+        }
+        val reqJson = gson.toJson(
+            PluginParseBatchRequestDto(
+                protocolVersion = PluginProtocol.PROTOCOL_VERSION,
+                pluginId = plugin.pluginId,
+                settings = settings,
+                items = wireItems
+            )
+        )
+        val respJson = loaded.invokeMethod.invoke(loaded.instance, reqJson, payloadMap) as? String
+            ?: throw IllegalStateException("Null in-process response from ${plugin.pluginId}")
+        return gson.fromJson(respJson, PluginParseBatchResponseDto::class.java)
+            ?: throw IllegalStateException("Malformed in-process JSON from ${plugin.pluginId}")
+    }
+
+    private fun loadInProcessParser(context: Context, plugin: InstalledPlugin): LoadedInProcessParser {
+        val existing = loadedParsers[plugin.pluginId]
+        if (existing != null && existing.versionCode == plugin.versionCode) {
+            return existing
+        }
+        val appInfo = context.packageManager.getApplicationInfo(plugin.packageName, 0)
+        // BootClassLoader parent gives full ClassLoader isolation between host app and plugin APK
+        // while remaining 100% read-only compliant on Android 14+ (/data/app/.../base.apk).
+        val bootLoader = String::class.java.classLoader
+        val loader = PathClassLoader(appInfo.sourceDir, appInfo.nativeLibraryDir, bootLoader)
+        val cls = loader.loadClass(plugin.serviceClassName)
+        val ctor = cls.getDeclaredConstructor().apply { isAccessible = true }
+        val instance = ctor.newInstance()
+        val method = cls.getMethod("invokeParseBatchInProcess", String::class.java, Map::class.java)
+        return LoadedInProcessParser(plugin.versionCode, instance, method).also {
+            loadedParsers[plugin.pluginId] = it
+        }
+    }
+
+    fun evictPlugin(pluginId: String) {
+        loadedParsers.remove(pluginId)
     }
 
     private fun buildRequestBundle(

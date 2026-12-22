@@ -34,13 +34,6 @@ kapt {
 android {
     namespace = "com.melonhu.indexrecord"
     compileSdk = 34
-    ndkVersion = "28.2.13676358"
-
-    externalNativeBuild {
-        ndkBuild {
-            path = file("src/main/jni/Android.mk")
-        }
-    }
 
     defaultConfig {
         applicationId = "com.melonhu.indexrecord"
@@ -48,12 +41,6 @@ android {
         targetSdk = 34
         versionCode = getGitCommitCount()
         versionName = "0.12.0"
-        externalNativeBuild {
-            ndkBuild {
-                // Only the bridge is arm64; keep the existing APK ABI splits.
-                abiFilters.add("arm64-v8a")
-            }
-        }
         resourceConfigurations += listOf("zh", "zh-rCN", "zh-rTW", "zh-rHK", "en")
     }
 
@@ -69,6 +56,7 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+        aidl = true
     }
 
     packaging {
@@ -116,8 +104,7 @@ android {
             isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro",
-                "src/main/jni/pili-jni.pro"
+                "proguard-rules.pro"
             )
             signingConfig = signingConfigs.findByName("release")
                 ?: signingConfigs.getByName("debug")
@@ -186,10 +173,6 @@ dependencies {
     testImplementation("org.json:json:20240303")
     testImplementation("androidx.sqlite:sqlite-bundled-jvm:2.7.1")
 
-    // Modern Xposed (API 102)
-    compileOnly("io.github.libxposed:api:102.0.0")
-    implementation("io.github.libxposed:service:102.0.0")
-
     // Search: SQLite FTS5 (bundled SQLite with FTS5 enabled), LiteRT-LM EmbeddingGemma 2, ML Kit OCR
     implementation("androidx.sqlite:sqlite:2.7.1")
     implementation("androidx.sqlite:sqlite-bundled:2.7.1")
@@ -205,6 +188,9 @@ project.afterEvaluate {
     // 防止类重复冲突
     configurations.findByName("debugRuntimeClasspath")?.exclude(group = "io.objectbox", module = "objectbox-android")
     // libxposed 102.0.0 的 aar metadata 中 minCompileSdk 声明为 37，忽略此项检查
+    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
+        exclude("**/me/melon/record/**")
+    }
     tasks.matching { it.name.contains("AarMetadata") }.configureEach {
         enabled = false
     }

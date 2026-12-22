@@ -96,6 +96,24 @@ internal fun platformEngagement(platform: String, values: JsonObject): Engagemen
             replyCount = count("replies")
         )
         // Reddit's signed/hidden score is interpreted by RedditMetadata, never as a like count.
-        else -> EngagementMetadata()
+        "reddit" -> EngagementMetadata()
+        else -> {
+            val std = values.get("_std")?.takeIf { it.isJsonObject }?.asJsonObject
+            if (std != null) {
+                EngagementMetadata(
+                    likeCount = std.optionalEngagementCount("like_count"),
+                    dislikeCount = std.optionalEngagementCount("dislike_count"),
+                    replyCount = std.optionalEngagementCount("reply_count"),
+                    repostCount = std.optionalEngagementCount("repost_count"),
+                    quoteCount = std.optionalEngagementCount("quote_count"),
+                    shareCount = std.optionalEngagementCount("share_count"),
+                    bookmarkCount = std.optionalEngagementCount("bookmark_count"),
+                    favoriteCount = std.optionalEngagementCount("favorite_count"),
+                    viewCount = std.optionalEngagementCount("view_count")
+                )
+            } else {
+                EngagementMetadata()
+            }
+        }
     }
 }

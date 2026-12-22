@@ -3,7 +3,6 @@ package com.melonhu.indexrecord.logic
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.diagnostics.CaptureOutcome
 import com.melonhu.indexrecord.diagnostics.DiagnosticNote
-import com.melonhu.indexrecord.parser.ParseResult
 
 /**
  * 解析结局到诊断口径的翻译。

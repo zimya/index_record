@@ -1,6 +1,8 @@
 package com.melonhu.indexrecord.ui.theme
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
 
 val IndexWhite = Color(0xFFFDFDFD)
 val IndexBlue = Color(0xFF87CEEB)
@@ -102,7 +104,18 @@ data class PlatformThemeColor(
     val text: Color
 )
 
+private fun parseDynamicBrandColor(platform: String): Color? {
+    val snap = DynamicPlatformRegistry.current
+    val resolvedPlatform = snap.packageToPlatformId[platform] ?: platform
+    val hex = snap.descriptor(resolvedPlatform)?.brandColor?.trim()?.removePrefix("#").orEmpty()
+    if (hex.length != 6 && hex.length != 8) return null
+    val parsed = hex.toLongOrNull(16) ?: return null
+    val argb = if (hex.length == 6) (0xFF000000L or parsed) else parsed
+    return Color(argb.toInt())
+}
+
 fun getPlatformBrandColor(platform: String): Color? {
+    parseDynamicBrandColor(platform)?.let { return it }
     return when (platform.lowercase()) {
         "zhihu", "com.zhihu.android", "com.github.zly2006.zhplus", "com.github.zly2006.zhplus.lite" -> ZhihuBlue
         "douban", "com.douban.frodo" -> DoubanGreen
@@ -184,10 +197,27 @@ fun getPlatformThemeColor(platform: String, isDark: Boolean): PlatformThemeColor
         } else {
             PlatformThemeColor(NeteaseRed, NeteaseLightContainer, NeteaseLightText)
         }
-        else -> if (isDark) {
-            PlatformThemeColor(IndexBlue, Color(0xFF2A2B30), Color(0xFFD0D0D5))
-        } else {
-            PlatformThemeColor(IndexDarkBlue, Color(0xFFF0F0F3), Color(0xFF4A4B50))
+        else -> {
+            val dynamicBrand = parseDynamicBrandColor(platform)
+            if (dynamicBrand != null) {
+                if (isDark) {
+                    PlatformThemeColor(
+                        brand = dynamicBrand,
+                        container = lerp(dynamicBrand, Color(0xFF1A1C1E), 0.78f),
+                        text = lerp(dynamicBrand, Color.White, 0.55f)
+                    )
+                } else {
+                    PlatformThemeColor(
+                        brand = dynamicBrand,
+                        container = lerp(dynamicBrand, Color.White, 0.86f),
+                        text = lerp(dynamicBrand, Color.Black, 0.35f)
+                    )
+                }
+            } else if (isDark) {
+                PlatformThemeColor(IndexBlue, Color(0xFF2A2B30), Color(0xFFD0D0D5))
+            } else {
+                PlatformThemeColor(IndexDarkBlue, Color(0xFFF0F0F3), Color(0xFF4A4B50))
+            }
         }
     }
 }

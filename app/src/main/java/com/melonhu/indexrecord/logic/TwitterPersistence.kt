@@ -1,11 +1,10 @@
 package com.melonhu.indexrecord.logic
 
 import com.melonhu.indexrecord.data.model.UniversalRecord
-import com.melonhu.indexrecord.parser.x.XRelations
 
 internal object TwitterPersistence : PlatformPersistence {
     override fun mergeExtra(existing: UniversalRecord, incoming: UniversalRecord) {
-        incoming.extraMetadata = XRelations.mergeTweetExtra(existing.extraMetadata, incoming.extraMetadata)
+        incoming.extraMetadata = XMergeHelpers.mergeTweetExtra(existing.extraMetadata, incoming.extraMetadata)
     }
 
     // Link writes belong to the caller's transaction. Failure must abort it, not commit a partial graph.

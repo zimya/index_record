@@ -216,6 +216,8 @@
     <string
         name="settings_include_replies_stats_desc"
     >Count replies and comments in local records, word counts, distribution, and streaks.</string>
+    <string name="settings_section_plugins">Plugins</string>
+    <string name="settings_section_plugins_desc">Browse, install and manage LSPosed collector plugins</string>
     <string name="settings_section_record">Recording</string>
     <string name="settings_root_mode">Root mode</string>
     <string name="settings_root_mode_desc">Pull data faster when enabled</string>

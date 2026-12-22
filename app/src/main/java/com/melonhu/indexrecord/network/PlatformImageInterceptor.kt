@@ -1,5 +1,6 @@
 package com.melonhu.indexrecord.network
 
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.Request
@@ -22,13 +23,26 @@ object PlatformImageInterceptor : Interceptor {
     }
 
     internal fun rewrite(request: Request): Request {
-        val upgradedUrl = secureNeteaseImageUrl(secureBilibiliImageUrl(request.url))
-        val url = upgradedUrl.toString()
-        val host = upgradedUrl.host
-        val builder = if (upgradedUrl == request.url) {
+        var workingUrl = secureNeteaseImageUrl(secureBilibiliImageUrl(request.url))
+        val dynamicRules = DynamicPlatformRegistry.current.imageRules
+        val matchedRule = dynamicRules.firstOrNull { rule ->
+            val host = workingUrl.host.lowercase()
+            host == rule.hostSuffix || host.endsWith(".${rule.hostSuffix}")
+        }
+        if (matchedRule != null && matchedRule.upgradeHttps && !workingUrl.isHttps && workingUrl.port == 80) {
+            workingUrl = workingUrl.newBuilder().scheme("https").port(443).build()
+        }
+        val url = workingUrl.toString()
+        val host = workingUrl.host
+        val builder = if (workingUrl == request.url) {
             request.newBuilder()
         } else {
-            request.newBuilder().url(upgradedUrl)
+            request.newBuilder().url(workingUrl)
+        }
+        if (matchedRule != null && matchedRule.headers.isNotEmpty()) {
+            builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
+            matchedRule.headers.forEach { (k, v) -> builder.header(k, v) }
+            return builder.build()
         }
         when {
             url.contains("doubanio.com") || url.contains("douban.com") -> {

@@ -7,8 +7,6 @@ import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.identity
 import com.melonhu.indexrecord.data.repository.assembleRecordDetailSnapshot
-import com.melonhu.indexrecord.parser.ParserRegistry
-import com.melonhu.indexrecord.parser.weibo.WeiboParser
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -78,44 +76,15 @@ class RecordSourceLinkTest {
     }
 
     @Test
-    fun doubanParsersExtractUriAndWebUrlFromRealFixtures() {
-        val topicUrl = "https://frodo.douban.com/api/v2/group/topic/505200892"
-        val topic = ParserRegistry.parse(
-            RawData(url = topicUrl, json = loadFixture("douban", "v2_group_topic.json"), hostApp = "com.douban.frodo"),
-            topicUrl
-        )!!.single()
-        val extra = JsonParser.parseString(topic.extraMetadata).asJsonObject
-        assertTrue(extra.get("app_scheme").asString.startsWith("douban://douban.com/group/topic/505200892"))
-        assertTrue(extra.get("web_url").asString.startsWith("https://www.douban.com/group/topic/505200892/"))
-        assertEquals(topicUrl, topic.sourceUrl)
-
-        val commentsUrl = "https://frodo.douban.com/api/v2/note/comment/76509791/replies"
-        val reply = ParserRegistry.parse(
-            RawData(url = commentsUrl, json = loadFixture("douban", "v2_note_comment_replies.json"), hostApp = "com.douban.frodo"),
-            commentsUrl
-        )!!.first()
-        val replyExtra = JsonParser.parseString(reply.extraMetadata).asJsonObject
-        assertEquals("douban://douban.com/note/878617681/comment/76528845", replyExtra.get("app_scheme").asString)
-    }
-
-    @Test
     fun weiboUsesAppSchemeAndCommentsFallBackToStatusScheme() {
-        val json = """
-            {
-              "detailInfo": {
-                "status": {
-                  "idstr": "5363367386809756",
-                  "text": "正文",
-                  "scheme": "sinaweibo://detail/?mblogid=5363367386809756&id=5363367386809756",
-                  "user": { "idstr": "1", "screen_name": "作者" }
-                }
-              }
-            }
-        """.trimIndent()
-        val status = WeiboParser.parse(
-            RawData(url = "https://api.weibo.cn/2/statuses/container_detail", hostApp = "com.weico.international", json = json),
-            "https://api.weibo.cn/2/statuses/container_detail"
-        ).single()
+        val status = DetailRecord(
+            platform = "weibo",
+            recordType = "status",
+            sourceApp = "com.weico.international",
+            platformId = "weibo_status_5363367386809756",
+            sourceUrl = "https://m.weibo.cn/detail/5363367386809756",
+            extraMetadata = """{"app_scheme":"sinaweibo://detail/?mblogid=5363367386809756&id=5363367386809756"}"""
+        )
         val statusLink = resolveRecordSourceLink(status)!!
         assertEquals(SourceLinkMode.APP_SCHEME, statusLink.mode)
         assertEquals("sinaweibo://detail/?mblogid=5363367386809756&id=5363367386809756", statusLink.url)

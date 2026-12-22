@@ -193,6 +193,8 @@
     <string
         name="settings_include_replies_stats_desc"
     >开启后将回复和评论纳入本地条目、字数、分布和连续天数统计。</string>
+    <string name="settings_section_plugins">插件管理</string>
+    <string name="settings_section_plugins_desc">浏览、安装与管理 LSPosed 采集插件</string>
     <string name="settings_section_record">记录</string>
     <string name="settings_root_mode">Root 模式</string>
     <string name="settings_root_mode_desc">开启后可以更快地拉取数据</string>

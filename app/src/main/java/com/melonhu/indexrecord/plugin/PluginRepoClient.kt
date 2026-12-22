@@ -1,0 +1,231 @@
+package com.melonhu.indexrecord.plugin
+
+import android.Manifest
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.core.content.FileProvider
+import com.google.gson.Gson
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
+
+/**
+ * Handles remote plugin repository index fetching, ABI APK selection, SHA-256 verification,
+ * local APK sideload preview, and installation (standard installer or optional Root pm install).
+ */
+object PluginRepoClient {
+    private const val PROXY_PREFIX = "https://proxy.melonhu.cn/"
+
+    private val gson = Gson()
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .build()
+
+    private val downloadClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(60, TimeUnit.SECONDS)
+        .build()
+
+    data class CatalogPlugin(
+        val source: PluginRepoSource,
+        val entry: RemotePluginEntry
+    )
+
+    data class SideloadPreview(
+        val apkFile: File,
+        val manifest: PluginManifest,
+        val versionName: String,
+        val versionCode: Long,
+        val signingCertSha256: String,
+        val declaredPermissions: List<String>,
+        val hasInternetPermission: Boolean
+    )
+
+    fun fetchAllEnabledRepos(sources: List<PluginRepoSource>): Pair<List<CatalogPlugin>, List<String>> {
+        val plugins = ArrayList<CatalogPlugin>()
+        val errors = ArrayList<String>()
+        for (source in sources.filter { it.enabled }) {
+            try {
+                val index = fetchIndex(source.url)
+                index.plugins.forEach { plugins.add(CatalogPlugin(source, it)) }
+            } catch (e: Exception) {
+                errors.add("${source.name}: ${e.message ?: e.javaClass.simpleName}")
+            }
+        }
+        return plugins to errors
+    }
+
+    fun fetchIndex(url: String): PluginRepoIndex {
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .build()
+        val body = client.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            resp.body?.string() ?: throw IOException("Empty index response")
+        }
+        return gson.fromJson(body, PluginRepoIndex::class.java)
+            ?: throw IOException("Invalid repository index JSON")
+    }
+
+    fun selectBestApk(
+        apks: List<RemotePluginApk>,
+        supportedAbis: Array<String> = Build.SUPPORTED_ABIS
+    ): RemotePluginApk? {
+        if (apks.isEmpty()) return null
+        for (abi in supportedAbis) {
+            apks.firstOrNull { it.abi.equals(abi, ignoreCase = true) }?.let { return it }
+        }
+        return apks.firstOrNull { it.abi.equals("universal", ignoreCase = true) }
+            ?: apks.first()
+    }
+
+    fun downloadAndVerifyApk(
+        context: Context,
+        pluginId: String,
+        apk: RemotePluginApk,
+        useProxy: Boolean = false,
+        onProgress: (Int) -> Unit = {}
+    ): File {
+        val dir = File(context.cacheDir, "plugin_downloads").apply { mkdirs() }
+        val target = File(dir, "${pluginId.replace('.', '_')}.apk")
+        val temp = File(dir, "${target.name}.tmp")
+        temp.delete()
+
+        val finalUrl = if (useProxy && apk.downloadUrl.startsWith("https://github.com/")) {
+            "$PROXY_PREFIX${apk.downloadUrl}"
+        } else {
+            apk.downloadUrl
+        }
+
+        val request = Request.Builder().url(finalUrl).build()
+        val digest = MessageDigest.getInstance("SHA-256")
+        downloadClient.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+            val body = resp.body ?: throw IOException("Empty APK body")
+            val total = body.contentLength().takeIf { it > 0 } ?: apk.sizeBytes
+            var downloaded = 0L
+            var lastPct = -1
+            body.byteStream().use { input ->
+                temp.outputStream().use { output ->
+                    val buf = ByteArray(16 * 1024)
+                    while (true) {
+                        val n = input.read(buf)
+                        if (n == -1) break
+                        output.write(buf, 0, n)
+                        digest.update(buf, 0, n)
+                        downloaded += n
+                        if (total > 0) {
+                            val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                            if (pct != lastPct) {
+                                lastPct = pct
+                                onProgress(pct)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (apk.sha256.isNotBlank()) {
+            val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+            if (!actual.equals(apk.sha256.trim(), ignoreCase = true)) {
+                temp.delete()
+                throw IOException("SHA-256 mismatch: expected ${apk.sha256}, got $actual")
+            }
+        }
+
+        if (target.exists()) target.delete()
+        if (!temp.renameTo(target)) throw IOException("Cannot finalize downloaded APK")
+        return target
+    }
+
+    @Suppress("DEPRECATION")
+    fun inspectLocalApk(context: Context, uri: Uri): Result<SideloadPreview> = runCatching {
+        val dir = File(context.cacheDir, "plugin_sideload").apply { mkdirs() }
+        val tempApk = File(dir, "sideload_${System.currentTimeMillis()}.apk")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            tempApk.outputStream().use { output -> input.copyTo(output) }
+        } ?: throw IOException("Cannot read selected APK file")
+
+        val manifestJson = ZipFile(tempApk).use { zip ->
+            val entry = zip.getEntry("assets/${PluginProtocol.DEFAULT_MANIFEST_ASSET}")
+                ?: throw IOException("APK does not contain assets/${PluginProtocol.DEFAULT_MANIFEST_ASSET}")
+            zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }
+
+        val pm = context.packageManager
+        val flags = PackageManager.GET_PERMISSIONS or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES
+            else PackageManager.GET_SIGNATURES
+        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(tempApk.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            pm.getPackageArchiveInfo(tempApk.absolutePath, flags)
+        } ?: throw IOException("Cannot parse APK package info")
+
+        val decoded = PluginManifestCodec.decodeAndValidate(manifestJson, expectedPackageName = pkgInfo.packageName)
+        val manifest = when (decoded) {
+            is PluginManifestCodec.DecodeResult.Valid -> decoded.manifest
+            is PluginManifestCodec.DecodeResult.Invalid ->
+                throw IOException("Invalid plugin manifest: ${decoded.errors.joinToString("; ")}")
+        }
+
+        val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkgInfo.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+        } else {
+            pkgInfo.signatures?.firstOrNull()?.toByteArray()
+        }
+        val certSha256 = certBytes?.let { PluginDiscoveryManager.sha256ColonHex(it) }.orEmpty()
+        val permissions = pkgInfo.requestedPermissions?.toList().orEmpty()
+        val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            pkgInfo.longVersionCode
+        } else {
+            pkgInfo.versionCode.toLong()
+        }
+
+        SideloadPreview(
+            apkFile = tempApk,
+            manifest = manifest,
+            versionName = pkgInfo.versionName.orEmpty(),
+            versionCode = versionCode,
+            signingCertSha256 = certSha256,
+            declaredPermissions = permissions,
+            hasInternetPermission = permissions.any { it == Manifest.permission.INTERNET }
+        )
+    }
+
+    fun launchSystemInstaller(context: Context, apkFile: File) {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
+        val intent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun launchSystemUninstaller(context: Context, packageName: String) {
+        val intent = Intent(Intent.ACTION_DELETE).apply {
+            data = Uri.parse("package:$packageName")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(intent)
+    }
+
+    fun installSilentlyWithRoot(apkFile: File): Boolean = runCatching {
+        val quoted = "'${apkFile.absolutePath.replace("'", "'\\''")}'"
+        val process = ProcessBuilder("su", "-c", "pm install -r $quoted").start()
+        val finished = process.waitFor(30, TimeUnit.SECONDS)
+        val output = process.inputStream.bufferedReader().readText()
+        finished && process.exitValue() == 0 && output.contains("Success", ignoreCase = true)
+    }.getOrDefault(false)
+}

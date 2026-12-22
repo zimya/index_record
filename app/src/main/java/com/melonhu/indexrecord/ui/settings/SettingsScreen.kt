@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.outlined.BugReport
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Search
@@ -63,6 +64,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.melonhu.indexrecord.R
 import com.melonhu.indexrecord.ui.components.MainTopAppBar
 import com.melonhu.indexrecord.ui.components.SyncPullRefreshContainer
+import com.melonhu.indexrecord.ui.plugins.PluginManagerScreen
 import com.melonhu.indexrecord.update.UpdateSettingsScreen
 import com.melonhu.indexrecord.viewmodel.SettingsViewModel
 
@@ -71,6 +73,11 @@ private enum class SettingsSubPage(
     @StringRes val subtitleRes: Int,
     val icon: ImageVector
 ) {
+    PLUGINS(
+        titleRes = R.string.settings_section_plugins,
+        subtitleRes = R.string.settings_section_plugins_desc,
+        icon = Icons.Outlined.Extension
+    ),
     APPEARANCE(
         titleRes = R.string.settings_section_appearance,
         subtitleRes = R.string.settings_section_appearance_desc,
@@ -198,6 +205,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                     val onBack = { selectedSubPage = null }
                     subPageStates.SaveableStateProvider(activeSubPage.name) {
                         when (activeSubPage) {
+                            SettingsSubPage.PLUGINS -> PluginManagerScreen(onBack = onBack)
                             SettingsSubPage.APPEARANCE -> AppearanceSettingsScreen(viewModel, onBack)
                             SettingsSubPage.STATS -> StatsSettingsScreen(viewModel, onBack)
                             SettingsSubPage.RECORD -> RecordSettingsScreen(viewModel, onBack)

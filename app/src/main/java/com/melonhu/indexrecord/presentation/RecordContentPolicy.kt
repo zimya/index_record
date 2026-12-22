@@ -2,6 +2,8 @@ package com.melonhu.indexrecord.presentation
 
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
+import com.melonhu.indexrecord.plugin.RecordRole
 
 /** Presentation identities only: never write these keys back to recordType. */
 object RecordContentPolicy {
@@ -39,14 +41,25 @@ object RecordContentPolicy {
         "netease" to listOf("comment")
     )
 
-    fun isPrimaryContent(platform: String, recordType: String): Boolean =
-        recordType in primaryTypesByPlatform[platform].orEmpty()
+    fun isPrimaryContent(platform: String, recordType: String): Boolean {
+        DynamicPlatformRegistry.recordTypeDescriptor(platform, recordType)?.let {
+            return it.resolvedRole == RecordRole.PRIMARY
+        }
+        return recordType in primaryTypesByPlatform[platform].orEmpty()
+    }
 
     fun isPrimaryContent(record: UniversalRecord): Boolean =
         isPrimaryContent(record.platform, record.recordType)
 
     /** Returns the platform entry types included in statistics for the current scope setting. */
     fun statsRecordTypes(platform: String, includeRepliesAndComments: Boolean): List<String> {
+        val dynamic = DynamicPlatformRegistry.current.descriptor(platform)
+        if (dynamic != null && dynamic.recordTypes.isNotEmpty()) {
+            val primary = dynamic.recordTypes.filter { it.resolvedRole == RecordRole.PRIMARY }.map { it.type }
+            if (!includeRepliesAndComments) return primary
+            val secondary = dynamic.recordTypes.filter { it.resolvedRole == RecordRole.SECONDARY }.map { it.type }
+            return (primary + secondary).distinct()
+        }
         val primary = primaryTypesByPlatform[platform].orEmpty()
         if (!includeRepliesAndComments) return primary
         return primary + secondaryTypesByPlatform[platform].orEmpty()

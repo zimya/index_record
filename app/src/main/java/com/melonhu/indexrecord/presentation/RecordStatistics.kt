@@ -41,13 +41,14 @@ internal fun recordStatistics(
     metadata.reddit?.let { return redditStatistics(it) }
     val counts = metadata.engagement
     val comment = record.recordType == "comment"
-    val likeLabel = when (record.platform) {
+    val likeLabel = metadata.standard?.likeLabel ?: when (record.platform) {
         "zhihu" -> if (comment) "点赞" else "赞同"
         "douban" -> if (record.recordType == "review") "有用" else "点赞"
         "tieba" -> "赞同"
         else -> "点赞"
     }
-    val replyLabel = if (record.platform in setOf("zhihu", "douban", "weibo", "bilibili", "netease") && !comment) "评论" else "回复"
+    val replyLabel = metadata.standard?.replyLabel
+        ?: if (record.platform in setOf("zhihu", "douban", "weibo", "bilibili", "netease") && !comment) "评论" else "回复"
     return buildList {
         fun count(kind: StatisticKind, value: Long?, label: String = kind.label) {
             value?.let { add(RecordStatistic(kind, formatCount(it), label, it)) }
@@ -71,7 +72,8 @@ internal fun recordStatistics(
         count(StatisticKind.VIEW, counts.viewCount)
         count(StatisticKind.DANMAKU, metadata.bilibili?.danmakuCount)
         if (surface == StatisticsSurface.DETAIL) {
-            val location = metadata.zhihu?.ipInfo ?: metadata.douban?.ipInfo
+            val location = metadata.standard?.ipLocation
+                ?: metadata.zhihu?.ipInfo ?: metadata.douban?.ipInfo
                 ?: metadata.tieba?.ipAddress?.takeIf { it.isNotBlank() }
                 ?: metadata.hupu?.location?.takeIf { it.isNotBlank() }
                 ?: metadata.xiaoheihe?.ipLocation?.takeIf { it.isNotBlank() }

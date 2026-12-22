@@ -17,13 +17,7 @@ import com.melonhu.indexrecord.data.model.legacySnapshotKey
 import com.melonhu.indexrecord.data.model.recordSnapshot
 import java.util.UUID
 import com.melonhu.indexrecord.data.model.UniversalRecord_
-import com.melonhu.indexrecord.parser.reddit.RedditRelations
-import com.melonhu.indexrecord.parser.reddit.RedditReadVisit
-import com.melonhu.indexrecord.parser.threads.ThreadsRelations
-import com.melonhu.indexrecord.parser.bluesky.BlueskyRelations
-import com.melonhu.indexrecord.parser.tieba.TiebaRelations
-import com.melonhu.indexrecord.parser.zhihu.ZhihuQuestionParser
-import com.melonhu.indexrecord.parser.zhihu.ZhihuRelations
+import com.melonhu.indexrecord.plugin.PluginRecordPatchDto
 
 /** Merge/link reads observe preceding writes; only parse-field completion uses the pre-write chunk view. */
 internal interface RecordRepository {
@@ -123,7 +117,7 @@ internal fun archiveLegacyIndexForIdentity(
 ) {
     if (history.hasIdentity(identity)) return
     for (old in repository.findIds(identity.storageIds().toList()).filter { it.identity == identity }) {
-        if (ZhihuQuestionParser.isAuxiliaryQuestion(old)) continue
+        if (ZhihuQuestionHelpers.isAuxiliaryQuestion(old)) continue
         val key = legacySnapshotKey(old)
         if (!history.contains(key)) history.append(recordSnapshot(key, old, legacy = true))
     }
@@ -294,14 +288,33 @@ internal class RecordPersistence(
         updateIndex(record)
     }
 
+    fun applyPatch(patch: PluginRecordPatchDto) {
+        if (patch.platformId.isBlank()) return
+        val existing = repository.find(patch.platformId) ?: return
+        if (existing.platform != patch.platform) return
+        var modified = false
+        if (!patch.fillMissingTitle.isNullOrBlank() && existing.title.isBlank()) {
+            existing.title = patch.fillMissingTitle
+            modified = true
+        }
+        if (!patch.fillMissingParentId.isNullOrBlank() && existing.parentId.isBlank()) {
+            existing.parentId = patch.fillMissingParentId
+            modified = true
+        }
+        if (modified) {
+            repository.put(existing)
+        }
+    }
+
     /** Must run in the caller's raw-delete transaction. Completion/merge/afterPut never own the payload. */
     fun persistCompleted(
         record: UniversalRecord,
         captured: UniversalRecord = record.copy(),
-        captureKey: String = "capture:${UUID.randomUUID()}"
+        captureKey: String = "capture:${UUID.randomUUID()}",
+        upsertOnly: Boolean = false
     ) {
         val platform = platforms[record.platform] ?: DefaultPersistence
-        if (platform.shouldSnapshot(record, captured)) {
+        if (!upsertOnly && platform.shouldSnapshot(record, captured)) {
             repository.history?.let { history ->
                 if (!history.contains(captureKey)) {
                     archiveLegacyIndex(captured, repository, history)
@@ -370,21 +383,21 @@ private object WeiboPersistence : PlatformPersistence {
     override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = mergeWeiboRecord(existing, incoming)
 }
 private object ThreadsPersistence : PlatformPersistence {
-    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = ThreadsRelations.mergeRecord(existing, incoming)
+    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = ThreadsMergeHelpers.mergeRecord(existing, incoming)
 }
 private object BlueskyPersistence : PlatformPersistence {
-    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = BlueskyRelations.mergeRecord(existing, incoming)
+    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = BlueskyMergeHelpers.mergeRecord(existing, incoming)
 }
 private object RedditPersistence : PlatformPersistence {
     override val preserveGenericContent = false
-    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = RedditRelations.mergeRecord(existing, incoming)
+    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = RedditMergeHelpers.mergeRecord(existing, incoming)
 }
 private object TiebaPersistence : PlatformPersistence {
     override fun mergeExtra(existing: UniversalRecord, incoming: UniversalRecord) {
-        val body = TiebaRelations.mergeRecordContent(existing, incoming)
+        val body = TiebaMergeHelpers.mergeRecordContent(existing, incoming)
         incoming.content = body.content
         incoming.contentFormat = body.contentFormat
-        incoming.extraMetadata = TiebaRelations.mergeExtra(existing.extraMetadata, incoming.extraMetadata)
+        incoming.extraMetadata = TiebaMergeHelpers.mergeExtra(existing.extraMetadata, incoming.extraMetadata)
     }
 }
 private object XiaoheihePersistence : PlatformPersistence {
@@ -404,7 +417,7 @@ private fun JsonObject.text(key: String): String = get(key)?.asString ?: ""
 
 private object ZhihuPersistence : PlatformPersistence {
     override fun shouldSnapshot(record: UniversalRecord, captured: UniversalRecord): Boolean {
-        if (ZhihuQuestionParser.isAuxiliaryQuestion(record) || ZhihuQuestionParser.isAuxiliaryQuestion(captured)) {
+        if (ZhihuQuestionHelpers.isAuxiliaryQuestion(record) || ZhihuQuestionHelpers.isAuxiliaryQuestion(captured)) {
             return false
         }
         return true
@@ -419,7 +432,7 @@ private object ZhihuPersistence : PlatformPersistence {
     }
     override fun mergeExtra(existing: UniversalRecord, incoming: UniversalRecord) {
         if (incoming.recordType == "question") {
-            incoming.extraMetadata = ZhihuRelations.mergeQuestionExtra(existing.extraMetadata, incoming.extraMetadata)
+            incoming.extraMetadata = ZhihuQuestionHelpers.mergeQuestionExtra(existing.extraMetadata, incoming.extraMetadata)
         }
     }
     override fun afterPut(record: UniversalRecord, repository: RecordRepository) {
@@ -434,7 +447,7 @@ private object ZhihuPersistence : PlatformPersistence {
                 }
             }
         }
-        val answerIds = runCatching { ZhihuRelations.extractAnswerIdsFromQuestionExtra(record.extraMetadata) }.getOrDefault(emptyList())
+        val answerIds = runCatching { ZhihuQuestionHelpers.extractAnswerIdsFromQuestionExtra(record.extraMetadata) }.getOrDefault(emptyList())
         for (answer in repository.findIds(answerIds.map { "zhihu_answer_$it" })) {
             if (answer.parentId.isBlank()) {
                 answer.parentId = record.platformId

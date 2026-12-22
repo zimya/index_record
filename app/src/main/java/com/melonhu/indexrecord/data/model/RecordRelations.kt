@@ -1,5 +1,7 @@
 package com.melonhu.indexrecord.data.model
 
+import com.google.gson.JsonParser
+
 /** Relation semantics, not a generic 'parent': each kind has its own navigation/missing policy. */
 internal sealed interface RecordRelation {
     val target: RecordIdentity
@@ -22,6 +24,22 @@ internal fun RecordContent.directRelation(): RecordRelation? {
 
     if (parentId.isBlank()) return null
     val target = RecordIdentity.of(platform, parentId)
+    // Plugin-declared explicit relation kind in _std.relation_kind takes precedence when present.
+    val stdKind = runCatching {
+        JsonParser.parseString(extraMetadata).asJsonObject
+            .getAsJsonObject("_std")
+            ?.get("relation_kind")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asString
+            ?.lowercase()
+    }.getOrNull()
+    when (stdKind) {
+        "answer_to_question" -> return RecordRelation.AnswerToQuestion(target)
+        "reply_to" -> return RecordRelation.ReplyTo(target)
+        "belongs_to_subject" -> return RecordRelation.BelongsToSubject(target)
+        "floor_in_thread" -> return RecordRelation.FloorInThread(target)
+        "references_content" -> return RecordRelation.ReferencesContent(target)
+    }
     return when {
         platform == "zhihu" && recordType == "answer" && parentId.startsWith("zhihu_question_") ->
             RecordRelation.AnswerToQuestion(target)

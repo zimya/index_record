@@ -8,7 +8,6 @@ import com.melonhu.indexrecord.data.model.encodeSnapshotRecord
 import com.melonhu.indexrecord.data.model.recordSnapshot
 import com.melonhu.indexrecord.data.model.toRecord
 import com.melonhu.indexrecord.data.model.toSnapshot
-import com.melonhu.indexrecord.parser.reddit.RedditReadVisit
 import java.security.MessageDigest
 import kotlin.math.abs
 

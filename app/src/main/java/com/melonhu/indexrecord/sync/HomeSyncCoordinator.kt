@@ -7,6 +7,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import com.melonhu.indexrecord.ObjectBox
+import com.melonhu.indexrecord.data.model.RawData
+import com.melonhu.indexrecord.data.model.RawData_
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
+import com.melonhu.indexrecord.settings.RecordSettings
 import io.objectbox.BoxStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -17,13 +22,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
-import com.melonhu.indexrecord.ObjectBox
-import com.melonhu.indexrecord.data.PlatformCatalog
-import com.melonhu.indexrecord.data.model.RawData
-import com.melonhu.indexrecord.data.model.RawData_
-import com.melonhu.indexrecord.settings.RecordSettings
 
-/** Owns host wake-up and the bounded foreground drain; tied to the caller's lifecycle scope. */
+/** Owns host wake-up and the bounded foreground drain across all active plugins. */
 class HomeSyncCoordinator(
     private val application: Application,
     private val scope: CoroutineScope,
@@ -43,21 +43,37 @@ class HomeSyncCoordinator(
         scope.launch(Dispatchers.IO) {
             if (isRootModeEnabled()) {
                 val result = pullWithRoot()
-                if (result !is RootQueueSyncer.SyncResult.RootUnavailable) return@launch
+                if (result !is RootQueueSyncer.SyncResult.RootUnavailable) {
+                    val broadcastOnlyPkgs = broadcastFallbackPackagesUnderRoot()
+                    if (broadcastOnlyPkgs.isNotEmpty()) sendSyncBroadcast(broadcastOnlyPkgs)
+                    return@launch
+                }
                 Log.w("HomeSyncCoordinator", "Root mode unavailable (${result.reason}); falling back to broadcast")
             }
-            sendSyncBroadcast()
+            sendSyncBroadcast(DynamicPlatformRegistry.current.activeTargetPackages)
         }
     }
 
-    private fun sendSyncBroadcast() {
+    /** Plugins that require broadcast sync (either rootPullSupported=false or unauthorized for Root). */
+    private fun broadcastFallbackPackagesUnderRoot(): List<String> {
+        val pkgs = LinkedHashSet<String>()
+        for (plugin in DynamicPlatformRegistry.current.activePlugins) {
+            if (!plugin.manifest.capabilities.rootPullSupported || !plugin.rootPullAuthorized) {
+                pkgs.addAll(plugin.manifest.allTargetPackages())
+            }
+        }
+        return pkgs.toList()
+    }
+
+    fun sendSyncBroadcast(packages: List<String> = DynamicPlatformRegistry.current.activeTargetPackages) {
+        if (packages.isEmpty()) return
         RecordSyncBridge.init(application)
         val bundle = Bundle().apply { putBinder("sync_binder", RecordSyncBridge) }
         val options = if (Build.VERSION.SDK_INT >= 34) {
             BroadcastOptions.makeBasic()
                 .setDeferralPolicy(BroadcastOptions.DEFERRAL_POLICY_NONE).toBundle()
         } else null
-        for (pkg in PlatformCatalog.hostPackages) {
+        for (pkg in packages.distinct()) {
             try {
                 val intent = Intent("com.melonhu.indexrecord.ACTION_SYNC").apply {
                     setPackage(pkg)
@@ -96,16 +112,24 @@ class HomeSyncCoordinator(
         var lastMaxId = 0L
         try {
             withContext(Dispatchers.IO) {
+                var needBroadcastWait = false
                 if (isRootModeEnabled()) {
                     val result = pullWithRoot()
                     if (result !is RootQueueSyncer.SyncResult.RootUnavailable) {
-                        drainPending(true)
-                        return@withContext
+                        val fallbackPkgs = broadcastFallbackPackagesUnderRoot()
+                        if (fallbackPkgs.isEmpty()) {
+                            drainPending(true)
+                            return@withContext
+                        }
+                        sendSyncBroadcast(fallbackPkgs)
+                        needBroadcastWait = true
+                    } else {
+                        Log.w("HomeSyncCoordinator", "Root mode unavailable (${result.reason}); falling back to broadcast")
                     }
-                    Log.w("HomeSyncCoordinator", "Root mode unavailable (${result.reason}); falling back to broadcast")
                 }
-                sendSyncBroadcast()
-                // Retry previously retained active items at most once per refresh.
+                if (!needBroadcastWait) {
+                    sendSyncBroadcast(DynamicPlatformRegistry.current.activeTargetPackages)
+                }
                 drainPending(true)
                 val start = SystemClock.elapsedRealtime()
                 var lastPending = activePendingCount()

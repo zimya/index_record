@@ -13,7 +13,11 @@ data class RawData(
     var hostApp: String = "",
     var timestamp: Long = System.currentTimeMillis(),
     // false = active pending/retryable raw data; true = dismissed by user (never auto-retried or shown again).
-    var isParsed: Boolean = false
+    var isParsed: Boolean = false,
+    // Nullable for ObjectBox schema backward compatibility with existing rows.
+    var pluginId: String? = null,
+    var contentType: String? = null,
+    var payloadEncoding: String? = null
 )
 
 @Entity

@@ -10,10 +10,12 @@ import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.diagnostics.DiagnosticProtocol
 import com.melonhu.indexrecord.logic.DiagnosticsRecorder
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
+import com.melonhu.indexrecord.plugin.PluginDiscoveryManager
+import com.melonhu.indexrecord.sync.RawPayloadCodec
 import io.objectbox.Box
 import java.io.File
 import java.io.FileNotFoundException
-import com.melonhu.indexrecord.sync.RawPayloadCodec
 
 class HookDataProvider : ContentProvider() {
 
@@ -27,6 +29,7 @@ class HookDataProvider : ContentProvider() {
 
     override fun onCreate(): Boolean {
         context?.let { ctx ->
+            PluginDiscoveryManager.init(ctx)
             ObjectBox.init(ctx)
             rawDataBox = ObjectBox.store.boxFor(RawData::class.java)
             DiagnosticsRecorder.init(ctx)
@@ -39,9 +42,12 @@ class HookDataProvider : ContentProvider() {
         val segments = uri.pathSegments ?: return null
         if (segments.size != 2 || segments[0] != "raw_payload") return null
         if (!mode.contains("w")) throw FileNotFoundException()
-        enforceCallerAllowed()
+        enforceCallerAllowed(pluginId = null)
 
         val token = segments[1]
+        if (token.isBlank() || token.contains('/') || token.contains("..")) {
+            throw SecurityException("Invalid payload token")
+        }
         val dir = File(context!!.cacheDir, "hook_payload")
         if (!dir.exists()) dir.mkdirs()
         val file = File(dir, "$token.bin")
@@ -55,9 +61,11 @@ class HookDataProvider : ContentProvider() {
         if (!::rawDataBox.isInitialized) return null
         values ?: return null
         try {
-            enforceCallerAllowed()
+            val pluginId = values.getAsString("pluginId").orEmpty()
+            enforceCallerAllowed(pluginId.ifBlank { null })
             val url = values.getAsString("url") ?: ""
             val host = values.getAsString("hostApp") ?: ""
+            val contentType = values.getAsString("contentType") ?: ""
             if (DiagnosticProtocol.isDiagnosticUrl(url)) {
                 DiagnosticsRecorder.recordFrame(url, values.getAsString("json") ?: "")
                 return Uri.withAppendedPath(uri, "diagnostic")
@@ -67,25 +75,30 @@ class HookDataProvider : ContentProvider() {
                 ?: values.getAsString("timestamp")?.toLongOrNull())
                 ?: System.currentTimeMillis()
             val payloadToken = values.getAsString("payloadToken")
-            val json = if (!payloadToken.isNullOrBlank()) {
+            val encoded = if (!payloadToken.isNullOrBlank()) {
                 val dir = File(context!!.cacheDir, "hook_payload")
                 val file = File(dir, "$payloadToken.bin")
                 if (!file.exists()) return null
                 val bytes = file.readBytes()
                 file.delete()
-                RawPayloadCodec.encode(bytes, host)
+                RawPayloadCodec.encodeWithMetadata(bytes, contentType, host)
             } else {
-                values.getAsString("json") ?: ""
+                RawPayloadCodec.EncodedPayload(
+                    text = values.getAsString("json") ?: "",
+                    encoding = RawPayloadCodec.ENCODING_UTF8
+                )
             }
 
             val entity = RawData(
                 url = url,
-                json = json,
+                json = encoded.text,
                 hostApp = host,
-                timestamp = timestamp
+                timestamp = timestamp,
+                pluginId = pluginId.ifBlank { null },
+                contentType = contentType.ifBlank { null },
+                payloadEncoding = encoded.encoding
             )
             val id = rawDataBox.put(entity)
-            // 转存成功后由数据库变更订阅异步触发解析，不阻塞宿主的 Binder 调用。
             return Uri.withAppendedPath(uri, id.toString())
         } catch (e: Exception) {
             e.printStackTrace()
@@ -93,11 +106,19 @@ class HookDataProvider : ContentProvider() {
         return null
     }
 
-    private fun enforceCallerAllowed() {
+    private fun enforceCallerAllowed(pluginId: String?) {
         val ctx = context ?: return
         val uid = Binder.getCallingUid()
+        if (uid == android.os.Process.myUid()) return
         val pkgs = ctx.packageManager.getPackagesForUid(uid)?.toSet().orEmpty()
-        val allow = com.melonhu.indexrecord.data.PlatformCatalog.hostPackages.toSet() + ctx.packageName
+        if (pluginId != null) {
+            val plugin = DynamicPlatformRegistry.findActivePluginForId(pluginId)
+                ?: throw SecurityException("plugin not active: $pluginId")
+            val allow = plugin.manifest.allTargetPackages().toSet() + plugin.packageName
+            if (pkgs.none { it in allow }) throw SecurityException("caller not allowed for $pluginId")
+            return
+        }
+        val allow = DynamicPlatformRegistry.allowedCallerPackages(ctx.packageName)
         if (pkgs.none { it in allow }) throw SecurityException("caller not allowed")
     }
 

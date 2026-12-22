@@ -5,7 +5,7 @@ import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import com.melonhu.indexrecord.logic.WordCountUtils
-import com.melonhu.indexrecord.parser.zhihu.ZhihuQuestionParser
+import com.melonhu.indexrecord.logic.ZhihuQuestionHelpers
 import io.objectbox.annotation.Entity
 import io.objectbox.annotation.Id
 import io.objectbox.annotation.Index
@@ -131,7 +131,7 @@ internal fun decodeSnapshotStatsEntry(recordJson: String): SnapshotStatsEntry? {
     val resolvedContent = requireNotNull(content) { "Missing content in snapshot" }
     val resolvedCaptureTime = requireNotNull(captureTime) { "Missing captureTime in snapshot" }
 
-    if (ZhihuQuestionParser.isAuxiliaryQuestion(
+    if (ZhihuQuestionHelpers.isAuxiliaryQuestion(
             platform = resolvedPlatform,
             recordType = resolvedRecordType,
             sourceUrl = sourceUrl.orEmpty(),

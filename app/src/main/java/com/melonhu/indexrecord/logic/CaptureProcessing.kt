@@ -1,218 +1,292 @@
 package com.melonhu.indexrecord.logic
 
-import android.util.Log
-import com.melonhu.indexrecord.ObjectBox
+import android.content.Context
+import com.google.gson.Gson
 import com.melonhu.indexrecord.data.model.RawData
-import com.melonhu.indexrecord.data.model.RawData_
-import com.melonhu.indexrecord.data.model.RedditPendingRecord
 import com.melonhu.indexrecord.data.model.UniversalRecord
-import com.melonhu.indexrecord.data.model.identity
-import com.melonhu.indexrecord.parser.ParserRegistry
-import com.melonhu.indexrecord.parser.ParseResult
-import com.melonhu.indexrecord.parser.douban.DoubanHotInterestsParser
-import com.melonhu.indexrecord.parser.douban.DoubanParser
-import com.melonhu.indexrecord.parser.reddit.ObjectBoxRedditReadStorage
-import com.melonhu.indexrecord.parser.reddit.RedditParser
-import com.melonhu.indexrecord.parser.reddit.RedditReadBuffer
-import com.melonhu.indexrecord.parser.reddit.RedditReadVisit
-import com.melonhu.indexrecord.parser.threads.ThreadsParser
-import com.melonhu.indexrecord.parser.bluesky.BlueskyParser
-import com.melonhu.indexrecord.parser.weibo.WeiboParser
-import com.melonhu.indexrecord.parser.x.XParser
-import com.melonhu.indexrecord.settings.RecordSettings
-import com.melonhu.indexrecord.settings.RedditRecordMode
-
-/** Parsing may run outside a transaction; admission MUST run inside the raw-delete transaction. */
-internal interface CapturePolicy {
-    fun canHandle(raw: RawData, cleanUrl: String): Boolean
-
-    fun prepare(scan: ((RawData) -> Unit) -> Unit) {}
-    fun parse(raw: RawData, cleanUrl: String): ParsedCapture
-    fun admit(capture: ParsedCapture): List<UniversalRecord> = capture.records
-}
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
+import com.melonhu.indexrecord.plugin.InstalledPlugin
+import com.melonhu.indexrecord.plugin.PluginItemResultDto
+import com.melonhu.indexrecord.plugin.PluginManifest
+import com.melonhu.indexrecord.plugin.PluginParserClient
+import com.melonhu.indexrecord.plugin.PluginPreferencesStore
+import com.melonhu.indexrecord.plugin.PluginProtocol
+import com.melonhu.indexrecord.plugin.PluginRawItemDto
+import com.melonhu.indexrecord.plugin.PluginRecordPatchDto
+import com.melonhu.indexrecord.sync.RawPayloadCodec
+import kotlinx.coroutines.runBlocking
 
 internal data class ParsedCapture(
     val rawId: Long,
     val records: List<UniversalRecord>,
-    val policy: CapturePolicy,
-    val readPosts: Set<String> = emptySet(),
     val isCompleted: Boolean = false,
-    val completion: ((RecordPersistence) -> Unit)? = null,
     val result: ParseResult = ParseResult.Success(records),
-    // Snapshot at construction, before platform completion mutates the parser's entities.
     val parsedRecords: List<UniversalRecord> = records.map { it.copy() },
-    val readVisits: List<RedditReadVisit> = emptyList()
+    val patches: List<PluginRecordPatchDto> = emptyList(),
+    val readVisits: List<RedditReadVisit> = emptyList(),
+    val upsertOnlyFlags: Map<Pair<String, String>, Boolean> = emptyMap(),
+    val readVisitKeys: Map<Pair<String, String>, String> = emptyMap()
 )
 
 internal fun rawSnapshotKey(rawId: Long, record: UniversalRecord, occurrence: Int): String =
     "raw:$rawId:${record.platform.length}:${record.platform}:${record.platformId}:$occurrence"
 
+/**
+ * Coordinates plugin-based parsing (both Canonical Direct Emit and batched AIDL IPluginParserService)
+ * and transactional persistence into ObjectBox.
+ */
 internal class CaptureProcessing(
-    private val policies: List<CapturePolicy>,
-    private val scan: ((RawData) -> Unit) -> Unit = {}
+    private val contextProvider: () -> Context?,
+    private val batchParser: suspend (
+        plugin: InstalledPlugin,
+        items: List<Pair<PluginRawItemDto, ByteArray>>,
+        settings: Map<String, String>
+    ) -> Result<List<PluginItemResultDto>> = { plugin, items, settings ->
+        val ctx = contextProvider()
+        if (ctx == null) {
+            Result.failure(IllegalStateException("Application context unavailable"))
+        } else {
+            PluginParserClient.parseBatch(ctx, plugin, items, settings).map { it.results }
+        }
+    }
 ) {
-    /** Called once before ANY chunk: sparse details can precede their advertising context. */
-    fun prepare() { policies.forEach { it.prepare(scan) } }
+    private val gson = Gson()
 
-    /** Complete each capture before parsing the next one, while the entire chunk is still unwritten. */
-    fun parse(raw: RawData, persistence: RecordPersistence? = null, onError: (Exception) -> Unit): ParsedCapture {
-        val cleanUrl = if (raw.url.contains("?")) raw.url.substringBefore("?") else raw.url
-        val policy = policies.first { it.canHandle(raw, cleanUrl) }
-        return try {
-            val capture = policy.parse(raw, cleanUrl)
-            capture.result.diagnostics.forEach { diagnostic ->
-                val error = diagnostic.cause ?: IllegalArgumentException("${diagnostic.stage}: ${diagnostic.message}")
-                persistence?.completeFailure(error)
-                onError(error)
+    fun parseChunk(
+        chunk: List<RawData>,
+        persistence: RecordPersistence,
+        onError: (RawData, Exception) -> Unit
+    ): List<ParsedCapture> {
+        val byRawId = LinkedHashMap<Long, ParsedCapture>(chunk.size)
+        val pendingByPlugin = LinkedHashMap<InstalledPlugin, MutableList<RawData>>()
+
+        for (raw in chunk) {
+            if (PluginProtocol.isCanonicalContentType(raw.contentType)) {
+                val plugin = resolvePlugin(raw)
+                val capture = parseCanonical(raw, plugin?.manifest)
+                byRawId[raw.id] = complete(capture, persistence)
+                continue
             }
-            if (persistence != null) complete(capture, persistence) else capture
-        } catch (e: Exception) {
-            persistence?.completeFailure(e)
-            onError(e)
-            ParsedCapture(raw.id, emptyList(), policy, isCompleted = persistence != null,
-                result = ParseResult.failure("capture.parseOrComplete", e))
+
+            val plugin = resolvePlugin(raw)
+            if (plugin == null) {
+                // Keep raw data if plugin is temporarily disabled/uninstalled or unknown?
+                // Retain if pluginId is set (plugin might be disabled/uninstalled temporarily); ignore only if truly unroutable.
+                byRawId[raw.id] = ParsedCapture(
+                    rawId = raw.id,
+                    records = emptyList(),
+                    isCompleted = true,
+                    result = if (!raw.pluginId.isNullOrBlank()) {
+                        ParseResult.Failure(listOf(ParseDiagnostic("plugin.route", "Plugin '${raw.pluginId}' is not active")))
+                    } else {
+                        ParseResult.Ignored("No active plugin handles hostApp '${raw.hostApp}'")
+                    }
+                )
+                continue
+            }
+            if (plugin.circuitOpen) {
+                byRawId[raw.id] = ParsedCapture(
+                    rawId = raw.id,
+                    records = emptyList(),
+                    isCompleted = true,
+                    result = ParseResult.Failure(listOf(ParseDiagnostic("plugin.circuit", "Plugin '${plugin.pluginId}' circuit open")))
+                )
+                continue
+            }
+            pendingByPlugin.getOrPut(plugin) { mutableListOf() }.add(raw)
+        }
+
+        for ((plugin, raws) in pendingByPlugin) {
+            val settings = PluginPreferencesStore.getPluginSettings(plugin.pluginId, plugin.manifest)
+            val wireItems = raws.map { raw ->
+                val cleanUrl = raw.url.substringBefore("?")
+                val dto = PluginRawItemDto(
+                    rawId = raw.id,
+                    url = raw.url,
+                    cleanUrl = cleanUrl,
+                    hostApp = raw.hostApp,
+                    contentType = raw.contentType.orEmpty(),
+                    timestamp = raw.timestamp
+                )
+                dto to RawPayloadCodec.decode(raw)
+            }
+            val batchResult = runBlocking { batchParser(plugin, wireItems, settings) }
+            val resultById = batchResult.getOrNull()?.associateBy { it.rawId }.orEmpty()
+            val batchFailure = batchResult.exceptionOrNull()
+
+            for (raw in raws) {
+                if (batchFailure != null) {
+                    val ex = (batchFailure as? Exception) ?: RuntimeException(batchFailure)
+                    onError(raw, ex)
+                    byRawId[raw.id] = ParsedCapture(
+                        rawId = raw.id,
+                        records = emptyList(),
+                        isCompleted = true,
+                        result = ParseResult.failure("plugin.ipc", ex)
+                    )
+                    continue
+                }
+                val itemDto = resultById[raw.id]
+                if (itemDto == null) {
+                    byRawId[raw.id] = ParsedCapture(
+                        rawId = raw.id,
+                        records = emptyList(),
+                        isCompleted = true,
+                        result = ParseResult.Failure(listOf(ParseDiagnostic("plugin.ipc", "Missing result for rawId=${raw.id}")))
+                    )
+                    continue
+                }
+                val capture = decodeItemResult(raw.id, itemDto, plugin.manifest)
+                byRawId[raw.id] = complete(capture, persistence)
+            }
+        }
+
+        return chunk.map { raw ->
+            byRawId[raw.id] ?: ParsedCapture(
+                rawId = raw.id,
+                records = emptyList(),
+                isCompleted = true,
+                result = ParseResult.Ignored("Unhandled raw item")
+            )
         }
     }
 
+    internal fun parseCanonical(raw: RawData, manifest: PluginManifest?): ParsedCapture {
+        return try {
+            val text = String(RawPayloadCodec.decode(raw), Charsets.UTF_8)
+            val dto = gson.fromJson(text, PluginItemResultDto::class.java)
+                ?: return ParsedCapture(
+                    rawId = raw.id,
+                    records = emptyList(),
+                    result = ParseResult.Failure(listOf(ParseDiagnostic("canonical.decode", "Empty canonical envelope")))
+                )
+            decodeItemResult(raw.id, dto, manifest)
+        } catch (e: Exception) {
+            ParsedCapture(
+                rawId = raw.id,
+                records = emptyList(),
+                result = ParseResult.failure("canonical.decode", e)
+            )
+        }
+    }
+
+    internal fun decodeItemResult(
+        rawId: Long,
+        dto: PluginItemResultDto,
+        manifest: PluginManifest?
+    ): ParsedCapture {
+        val status = dto.status.trim().uppercase()
+        val diagnostics = dto.diagnostics.map { ParseDiagnostic(it.stage.ifBlank { "plugin" }, it.message) }.toMutableList()
+        if (status == "IGNORED") {
+            return ParsedCapture(
+                rawId = rawId,
+                records = emptyList(),
+                result = ParseResult.Ignored(dto.reason ?: "Ignored by plugin")
+            )
+        }
+        if (status == "FAILURE") {
+            if (diagnostics.isEmpty()) {
+                diagnostics.add(ParseDiagnostic("plugin.failure", dto.reason ?: "Plugin returned failure"))
+            }
+            return ParsedCapture(
+                rawId = rawId,
+                records = emptyList(),
+                result = ParseResult.Failure(diagnostics)
+            )
+        }
+
+        val records = ArrayList<UniversalRecord>(dto.records.size)
+        val upsertFlags = HashMap<Pair<String, String>, Boolean>()
+        val visitKeys = HashMap<Pair<String, String>, String>()
+
+        for (recDto in dto.records) {
+            when (val conv = PluginRecordConverter.convert(recDto, manifest)) {
+                is PluginRecordConverter.ConversionResult.Ok -> {
+                    val rec = conv.converted.record
+                    records.add(rec)
+                    val role = rec.platform to rec.platformId
+                    if (conv.converted.upsertOnly) upsertFlags[role] = true
+                    conv.converted.readVisitKey?.let { visitKeys[role] = it }
+                }
+                is PluginRecordConverter.ConversionResult.Invalid -> {
+                    diagnostics.add(ParseDiagnostic("plugin.contract", conv.reason))
+                }
+            }
+        }
+
+        val parseResult = when {
+            status == "PARTIAL" && records.isNotEmpty() -> {
+                if (diagnostics.isEmpty()) diagnostics.add(ParseDiagnostic("plugin.partial", dto.reason ?: "Partial parse"))
+                ParseResult.Partial(records, diagnostics)
+            }
+            diagnostics.isNotEmpty() && records.isEmpty() -> ParseResult.Failure(diagnostics)
+            diagnostics.isNotEmpty() -> ParseResult.Partial(records, diagnostics)
+            else -> ParseResult.Success(records)
+        }
+
+        val visits = dto.readVisits.mapNotNull { v ->
+            if (v.postId.isBlank()) null else RedditReadVisit(v.postId, v.token, v.captureTime)
+        }
+
+        return ParsedCapture(
+            rawId = rawId,
+            records = records,
+            result = parseResult,
+            parsedRecords = records.map { it.copy() },
+            patches = dto.patches,
+            readVisits = visits,
+            upsertOnlyFlags = upsertFlags,
+            readVisitKeys = visitKeys
+        )
+    }
+
+    private fun resolvePlugin(raw: RawData): InstalledPlugin? {
+        raw.pluginId?.takeIf { it.isNotBlank() }?.let { pid ->
+            return DynamicPlatformRegistry.findActivePluginForId(pid)
+        }
+        return DynamicPlatformRegistry.findActivePluginsForHostPackage(raw.hostApp).firstOrNull()
+    }
+
     fun complete(capture: ParsedCapture, persistence: RecordPersistence): ParsedCapture {
-        check(!capture.isCompleted) { "Capture ${capture.rawId} was already completed" }
-        val completion = capture.completion
+        if (capture.isCompleted) return capture
         if (capture.result !is ParseResult.Failure && capture.result !is ParseResult.Ignored) {
-            if (completion != null) completion(persistence) else persistence.completeChunk(capture.records)
+            persistence.completeChunk(capture.records)
         }
         return capture.copy(isCompleted = true)
     }
 
-    /** Caller owns the transaction, including deletion. Never reorder captures or records. */
     fun persist(captures: List<ParsedCapture>, persistence: RecordPersistence): LongArray {
-        // Completion has already run, capture by capture, against the pre-write view. Repeating it
-        // here would expose earlier captures to later title evidence and change metadata timing.
         check(captures.all { it.isCompleted }) { "Complete every capture before starting chunk writes" }
         val processedRawIds = ArrayList<Long>(captures.size)
         for (capture in captures) {
             if (capture.result !is ParseResult.Failure && capture.result !is ParseResult.Ignored) {
-                val redditRead = (capture.policy as? RedditCapturePolicy)?.isReadMode == true
-                if (redditRead) persistence.captureRedditPostVisits(
-                    capture.rawId, capture.parsedRecords, capture.readVisits, System.currentTimeMillis()
-                )
-                val replayed = if (redditRead) persistence.stageRedditHistory(capture.rawId, capture.parsedRecords)
-                    else emptySet()
-                val admitted = capture.policy.admit(capture)
-                if (redditRead) {
-                    admitted.forEach { persistence.persistRedditAdmitted(it, it.identity in replayed) }
-                } else {
-                    val originals = capture.parsedRecords.groupBy { it.platform to it.platformId }
-                    val occurrences = mutableMapOf<Pair<String, String>, Int>()
-                    for (record in admitted) {
-                        val role = record.platform to record.platformId
-                        val occurrence = occurrences.getOrDefault(role, 0)
-                        occurrences[role] = occurrence + 1
-                        val original = originals[role]?.getOrNull(occurrence) ?: record.copy()
-                        val key = rawSnapshotKey(capture.rawId, record, occurrence)
-                        persistence.persistCompleted(record, original, key)
+                if (capture.readVisits.isNotEmpty()) {
+                    persistence.captureRedditPostVisits(
+                        capture.rawId, capture.parsedRecords, capture.readVisits, System.currentTimeMillis()
+                    )
+                }
+                val originals = capture.parsedRecords.groupBy { it.platform to it.platformId }
+                val occurrences = mutableMapOf<Pair<String, String>, Int>()
+                for (record in capture.records) {
+                    val role = record.platform to record.platformId
+                    val occurrence = occurrences.getOrDefault(role, 0)
+                    occurrences[role] = occurrence + 1
+                    val original = originals[role]?.getOrNull(occurrence) ?: record.copy()
+                    val visitKey = capture.readVisitKeys[role]
+                    val key = if (visitKey != null) {
+                        "visit:${record.platform}:${record.platformId}:$visitKey"
+                    } else {
+                        rawSnapshotKey(capture.rawId, record, occurrence)
                     }
+                    val upsertOnly = capture.upsertOnlyFlags[role] == true
+                    persistence.persistCompleted(record, original, key, upsertOnly = upsertOnly)
+                }
+                for (patch in capture.patches) {
+                    persistence.applyPatch(patch)
                 }
             }
             if (capture.result.consumeRaw) processedRawIds.add(capture.rawId)
         }
         return processedRawIds.toLongArray()
     }
-}
-
-internal class FilteredCapturePolicy(
-    private val handles: (String, RawData) -> Boolean,
-    private val shouldProcess: (String) -> Boolean
-) : CapturePolicy {
-    override fun canHandle(raw: RawData, cleanUrl: String) = handles(cleanUrl, raw)
-    override fun parse(raw: RawData, cleanUrl: String): ParsedCapture {
-        // 在本应用进程读取设置，避免 Hook 跨进程读取私有偏好设置。
-        val result = if (shouldProcess(raw.url)) ParserRegistry.parseResult(raw, cleanUrl)
-            else ParseResult.Ignored("Disabled by recording mode")
-        val records = result.records
-        if (raw.hostApp == "com.instagram.barcelona") {
-            Log.i("DataProcessor", "Threads parsed ${records.size} records from $cleanUrl (${raw.json.length} chars)")
-        }
-        return ParsedCapture(raw.id, records, this, result = result)
-    }
-}
-
-internal class RedditCapturePolicy(
-    private val readBuffer: RedditReadBuffer?,
-    private val now: () -> Long = System::currentTimeMillis
-) : CapturePolicy {
-    internal val isReadMode: Boolean get() = readBuffer != null
-    private val advertisingIds = linkedSetOf<String>()
-
-    override fun canHandle(raw: RawData, cleanUrl: String) = RedditParser.canHandle(cleanUrl, raw)
-    override fun prepare(scan: ((RawData) -> Unit) -> Unit) {
-        advertisingIds.clear()
-        // Older debug captures were not projected at the hook. Learn ad context from every
-        // pending Reddit payload before a sparse detail can be mistaken for an organic post.
-        scan { advertisingIds.addAll(RedditParser.advertisingPostIds(it)) }
-    }
-    override fun parse(raw: RawData, cleanUrl: String): ParsedCapture {
-        // Parse every fragment; READ admission happens transactionally in the persistent buffer.
-        val result = RedditParser.parseResultWithAdvertisingIds(raw, cleanUrl, advertisingIds)
-        val records = result.records
-        val visits = if (readBuffer != null) RedditParser.readVisits(raw)
-            .filterNot { it.postId in advertisingIds.map(RedditParser::postId) } else emptyList()
-        val readPosts = visits.mapTo(linkedSetOf()) { it.postId }
-        return ParsedCapture(raw.id, records, this, readPosts, result = result, readVisits = visits)
-    }
-    override fun admit(capture: ParsedCapture): List<UniversalRecord> =
-        readBuffer?.accept(capture.records, capture.readPosts, now()) ?: capture.records
-}
-
-internal object DoubanCapturePolicy : CapturePolicy {
-    override fun canHandle(raw: RawData, cleanUrl: String) = DoubanParser.canHandle(cleanUrl, raw)
-    override fun parse(raw: RawData, cleanUrl: String): ParsedCapture {
-        if (!DoubanHotInterestsParser.canHandle(cleanUrl)) {
-            val result = DoubanParser.parseResult(raw, cleanUrl)
-            return ParsedCapture(raw.id, result.records, this, result = result)
-        }
-        // Validate the envelope before extracting platform-owned title completion evidence.
-        require(com.google.gson.JsonParser.parseString(raw.json).isJsonObject) { "Expected Douban object" }
-        val result = DoubanHotInterestsParser.parseWithTitleEvidence(raw, cleanUrl)
-        return ParsedCapture(raw.id, result.records, this, completion = { persistence ->
-            persistence.complete(result.completionEvidence())
-        })
-    }
-}
-
-internal object RegistryCapturePolicy : CapturePolicy {
-    override fun canHandle(raw: RawData, cleanUrl: String) = true
-    override fun parse(raw: RawData, cleanUrl: String): ParsedCapture {
-        val result = ParserRegistry.parseResult(raw, cleanUrl)
-        return ParsedCapture(raw.id, result.records, this, result = result)
-    }
-}
-
-/** One session per processing run: no advertising or READ-mode state leaks into the next run. */
-internal fun objectBoxCaptureProcessing(chunkSize: Long): CaptureProcessing {
-    val buffer = if (RecordSettings.redditRecordMode == RedditRecordMode.READ) {
-        RedditReadBuffer(ObjectBoxRedditReadStorage(ObjectBox.store.boxFor(RedditPendingRecord::class.java)))
-    } else null
-    return CaptureProcessing(listOf(
-        FilteredCapturePolicy(XParser::canHandle) { RecordSettings.tweetRecordMode.shouldProcess(it) },
-        FilteredCapturePolicy(WeiboParser::canHandle) { RecordSettings.weiboRecordMode.shouldProcess(it) },
-        FilteredCapturePolicy(ThreadsParser::canHandle) { RecordSettings.threadsRecordMode.shouldProcess(it) },
-        FilteredCapturePolicy(BlueskyParser::canHandle) { RecordSettings.blueskyRecordMode.shouldProcess(it) },
-        RedditCapturePolicy(buffer), DoubanCapturePolicy, RegistryCapturePolicy
-    )) { consume -> scanPendingReddit(chunkSize, consume) }
-}
-
-/** Database-backed preflight belongs to the platform implementation, not the chunk coordinator. */
-private fun scanPendingReddit(chunkSize: Long, consume: (RawData) -> Unit) {
-    val rawBox = ObjectBox.store.boxFor(RawData::class.java)
-    val query = rawBox.query().equal(RawData_.hostApp, RedditParser.HOST_APP,
-        io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE).build()
-    try {
-        var offset = 0L
-        while (true) {
-            val items = query.find(offset, chunkSize)
-            if (items.isEmpty()) break
-            items.forEach(consume)
-            offset += items.size
-        }
-    } finally { query.close() }
 }

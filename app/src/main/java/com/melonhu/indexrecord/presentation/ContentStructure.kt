@@ -2,6 +2,7 @@ package com.melonhu.indexrecord.presentation
 
 import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.data.model.directRelation
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
 
 /** Layout capabilities describe content structure, not a navigation entry's platform. */
 internal data class ContentStructure(
@@ -10,16 +11,19 @@ internal data class ContentStructure(
     val hasRelatedContent: Boolean
 )
 
-internal fun contentStructure(record: RecordContent): ContentStructure = ContentStructure(
-    hasTitle = record.title.isNotBlank(),
-    supportsLocalReplies = record.recordType in setOf(
-        "answer", "article", "pin", "comment", "tweet", "status", "thread", "post",
-        "topic", "review", "interest", "note", "lou", "floor",
-        "feed", "rating", "feedArticle", "question", "video", "opus",
-        "song", "playlist", "album", "program"
-    ),
-    hasRelatedContent = record.directRelation() != null
-)
+internal fun contentStructure(record: RecordContent): ContentStructure {
+    val dynamicSupports = DynamicPlatformRegistry.recordTypeDescriptor(record.platform, record.recordType)?.supportsLocalReplies
+    return ContentStructure(
+        hasTitle = record.title.isNotBlank(),
+        supportsLocalReplies = dynamicSupports ?: (record.recordType in setOf(
+            "answer", "article", "pin", "comment", "tweet", "status", "thread", "post",
+            "topic", "review", "interest", "note", "lou", "floor",
+            "feed", "rating", "feedArticle", "question", "video", "opus",
+            "song", "playlist", "album", "program"
+        )),
+        hasRelatedContent = record.directRelation() != null
+    )
+}
 
 
 internal data class ReplySectionPresentation(

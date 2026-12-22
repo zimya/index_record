@@ -24,8 +24,7 @@ import com.melonhu.indexrecord.logic.export.ExportRecord
 import com.melonhu.indexrecord.logic.export.ExportSnapshot
 import com.melonhu.indexrecord.logic.export.ExportSource
 import com.melonhu.indexrecord.logic.export.IncrementalArchiveWriter
-import com.melonhu.indexrecord.parser.zhihu.ZhihuQuestionParser
-import com.melonhu.indexrecord.parser.zhihu.ZhihuRelations
+import com.melonhu.indexrecord.logic.ZhihuQuestionHelpers
 import io.objectbox.BoxStore
 import io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE
 import java.io.BufferedInputStream
@@ -615,7 +614,7 @@ private class ImportSession(
                 }
                 "question" -> {
                     val answerIds = runCatching {
-                        ZhihuRelations.extractAnswerIdsFromQuestionExtra(record.extraMetadata)
+                        ZhihuQuestionHelpers.extractAnswerIdsFromQuestionExtra(record.extraMetadata)
                     }.getOrDefault(emptyList())
                     for (id in answerIds) out.add("zhihu_answer_$id")
                 }
@@ -659,7 +658,7 @@ private class ImportSession(
             if (identity in knownSnapshotIdentities || !checkedIdentities.add(identity)) continue
             for (storageId in identity.storageIds()) {
                 val old = preChunkOriginals[storageId] ?: chunkRepo.findPreChunk(storageId) ?: continue
-                if (old.identity != identity || ZhihuQuestionParser.isAuxiliaryQuestion(old)) continue
+                if (old.identity != identity || ZhihuQuestionHelpers.isAuxiliaryQuestion(old)) continue
                 val key = legacySnapshotKey(old)
                 if (seenKeys.add(key)) {
                     candidates.add(identity to recordSnapshot(key, old, legacy = true))
@@ -715,7 +714,7 @@ private class ImportSession(
                 val legacyCandidates = ArrayList<RecordSnapshot>()
                 val seenKeys = HashSet<String>()
                 for (old in oldRecords) {
-                    if (ZhihuQuestionParser.isAuxiliaryQuestion(old)) continue
+                    if (ZhihuQuestionHelpers.isAuxiliaryQuestion(old)) continue
                     val id = old.identity
                     if (id !in missingIdentities) continue
                     val key = legacySnapshotKey(old)

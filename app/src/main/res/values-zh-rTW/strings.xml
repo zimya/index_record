@@ -164,6 +164,8 @@
     <string name="settings_section_stats">統計</string>
     <string name="settings_include_replies_stats">統計回覆和評論</string>
     <string name="settings_include_replies_stats_desc">開啟後將回覆和評論納入本地條目、字數、分佈和連續天數統計。</string>
+    <string name="settings_section_plugins">外掛管理</string>
+    <string name="settings_section_plugins_desc">瀏覽、安裝與管理 LSPosed 採集外掛</string>
     <string name="settings_section_record">記錄</string>
     <string name="settings_root_mode">Root 模式</string>
     <string name="settings_root_mode_desc">開啟後可以更快地拉取資料</string>

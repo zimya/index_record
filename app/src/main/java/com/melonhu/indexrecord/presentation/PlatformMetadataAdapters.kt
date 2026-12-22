@@ -78,12 +78,29 @@ internal class NeteaseRecordMetadata(values: JsonObject) {
         .orEmpty()
 }
 
+internal class StandardPluginMetadata(values: JsonObject) {
+    val score: Long? = values.optionalLong("score")
+    val ipLocation: String? = values.metadataText("ip_location").takeIf { it.isNotBlank() }
+    val coverUrl: String = values.metadataText("cover_url")
+    val durationSeconds: Long? = values.optionalEngagementCount("duration_sec")
+    val likeLabel: String? = values.metadataText("like_label").takeIf { it.isNotBlank() }
+    val replyLabel: String? = values.metadataText("reply_label").takeIf { it.isNotBlank() }
+    val rootId: String? = values.metadataText("root_id").takeIf { it.isNotBlank() }
+    val images: List<String> = values.get("images")?.takeIf { it.isJsonArray }?.asJsonArray
+        ?.mapNotNull { it.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString }
+        .orEmpty()
+    val extraBadges: List<String> = values.get("extra_badges")?.takeIf { it.isJsonArray }?.asJsonArray
+        ?.mapNotNull { it.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString }
+        .orEmpty()
+}
+
 /** Only the selected platform gets an adapter, even if the payload contains foreign keys. */
 internal class PlatformMetadataAdapters(values: JsonObject, platform: String) {
     constructor(extraMetadata: String, platform: String) : this(parseMetadataObject(extraMetadata), platform)
 
     val hasValues: Boolean = values.size() > 0
     val engagement: EngagementMetadata = platformEngagement(platform, values)
+    val standard: StandardPluginMetadata? = values.get("_std")?.takeIf { it.isJsonObject }?.asJsonObject?.let(::StandardPluginMetadata)
     val zhihu: ZhihuRecordMetadata? = if (platform == "zhihu") ZhihuRecordMetadata(values) else null
     val douban: DoubanRecordMetadata? = if (platform == "douban") DoubanRecordMetadata(values) else null
     val tieba: TiebaMetadata? = if (platform == "tieba") TiebaMetadata(values) else null

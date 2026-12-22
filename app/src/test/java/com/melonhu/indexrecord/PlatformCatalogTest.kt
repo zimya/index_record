@@ -7,8 +7,8 @@ import org.junit.Test
 
 class PlatformCatalogTest {
     @Test fun knownPlatformsHaveUniqueDefaultPackages() {
-        assertEquals(13, PlatformCatalog.platforms.size)
-        assertEquals(13, PlatformCatalog.platforms.map { it.defaultPackage }.distinct().size)
+        assertEquals(14, PlatformCatalog.platforms.size)
+        assertEquals(14, PlatformCatalog.platforms.map { it.defaultPackage }.distinct().size)
         PlatformCatalog.platforms.forEach {
             assertEquals(it.name, PlatformCatalog.displayName(it.id))
             assertEquals(it.defaultPackage, PlatformCatalog.defaultPackage(it.id))
@@ -25,7 +25,14 @@ class PlatformCatalogTest {
         assertEquals("PiliPlus", PlatformCatalog.packageLabel("com.example.piliplus"))
         assertEquals("bilibili", PlatformCatalog.platformForPackage("com.example.piliplus"))
         assertTrue("com.example.piliplus" in PlatformCatalog.hostPackages)
-        assertEquals(16, PlatformCatalog.hostPackages.size)
+        assertEquals("网易云音乐", PlatformCatalog.packageLabel("com.netease.cloudmusic"))
+        assertEquals("知乎++", PlatformCatalog.packageLabel("com.github.zly2006.zhplus"))
+        assertEquals("知乎++ Lite", PlatformCatalog.packageLabel("com.github.zly2006.zhplus.lite"))
+        assertEquals("Tieba Lite", PlatformCatalog.packageLabel("com.huanchengfly.tieba.post"))
+        assertEquals("zhihu", PlatformCatalog.platformForPackage("com.github.zly2006.zhplus"))
+        assertEquals("zhihu", PlatformCatalog.platformForPackage("com.github.zly2006.zhplus.lite"))
+        assertEquals("tieba", PlatformCatalog.platformForPackage("com.huanchengfly.tieba.post"))
+        assertEquals(20, PlatformCatalog.hostPackages.size)
     }
 
     @Test fun unknownValuesRemainLiteralAndBlankValuesAreExplicitlyUnknown() {

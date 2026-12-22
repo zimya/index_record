@@ -89,6 +89,13 @@ private val BilibiliLightText = Color(0xFF97284D)
 private val BilibiliDarkContainer = Color(0xFF3B1D29)
 private val BilibiliDarkText = Color(0xFFFF9FBB)
 
+// 网易云音乐红
+val NeteaseRed = Color(0xFFEC4141)
+private val NeteaseLightContainer = Color(0xFFFFECEC)
+private val NeteaseLightText = Color(0xFFA81D1D)
+private val NeteaseDarkContainer = Color(0xFF3E1818)
+private val NeteaseDarkText = Color(0xFFFF9B9B)
+
 data class PlatformThemeColor(
     val brand: Color,
     val container: Color,
@@ -97,9 +104,9 @@ data class PlatformThemeColor(
 
 fun getPlatformBrandColor(platform: String): Color? {
     return when (platform.lowercase()) {
-        "zhihu", "com.zhihu.android" -> ZhihuBlue
+        "zhihu", "com.zhihu.android", "com.github.zly2006.zhplus", "com.github.zly2006.zhplus.lite" -> ZhihuBlue
         "douban", "com.douban.frodo" -> DoubanGreen
-        "tieba", "com.baidu.tieba" -> TiebaBlue
+        "tieba", "com.baidu.tieba", "com.huanchengfly.tieba.post" -> TiebaBlue
         "weibo", "com.sina.weibo", "com.weico.international" -> WeiboOrange
         "twitter", "x", "com.twitter.android", "threads", "com.instagram.barcelona" -> XBlack
         "reddit", "com.reddit.frontpage" -> RedditOrange
@@ -109,13 +116,15 @@ fun getPlatformBrandColor(platform: String): Color? {
         "bluesky", "xyz.blueskyweb.app" -> ZhihuBlue
         "nga", "gov.pianzong.androidnga" -> NgaAmber
         "bilibili", "tv.danmaku.bili", "com.bilibili.app.in", "com.example.piliplus" -> BilibiliPink
+        "netease", "com.netease.cloudmusic" -> NeteaseRed
         else -> null
     }
 }
 
 fun getPlatformThemeColor(platform: String, isDark: Boolean): PlatformThemeColor {
     return when (platform.lowercase()) {
-        "zhihu", "com.zhihu.android", "bluesky", "xyz.blueskyweb.app" -> if (isDark) {
+        "zhihu", "com.zhihu.android", "com.github.zly2006.zhplus", "com.github.zly2006.zhplus.lite",
+        "bluesky", "xyz.blueskyweb.app" -> if (isDark) {
             PlatformThemeColor(ZhihuBlue, ZhihuBlueDarkContainer, ZhihuBlueDarkText)
         } else {
             PlatformThemeColor(ZhihuBlue, ZhihuBlueLightContainer, ZhihuBlueLightText)
@@ -125,7 +134,7 @@ fun getPlatformThemeColor(platform: String, isDark: Boolean): PlatformThemeColor
         } else {
             PlatformThemeColor(DoubanGreen, DoubanGreenLightContainer, DoubanGreenLightText)
         }
-        "tieba", "com.baidu.tieba" -> if (isDark) {
+        "tieba", "com.baidu.tieba", "com.huanchengfly.tieba.post" -> if (isDark) {
             PlatformThemeColor(TiebaBlue, TiebaDarkContainer, TiebaDarkText)
         } else {
             PlatformThemeColor(TiebaBlue, TiebaLightContainer, TiebaLightText)
@@ -169,6 +178,11 @@ fun getPlatformThemeColor(platform: String, isDark: Boolean): PlatformThemeColor
             PlatformThemeColor(BilibiliPink, BilibiliDarkContainer, BilibiliDarkText)
         } else {
             PlatformThemeColor(BilibiliPink, BilibiliLightContainer, BilibiliLightText)
+        }
+        "netease", "com.netease.cloudmusic" -> if (isDark) {
+            PlatformThemeColor(NeteaseRed, NeteaseDarkContainer, NeteaseDarkText)
+        } else {
+            PlatformThemeColor(NeteaseRed, NeteaseLightContainer, NeteaseLightText)
         }
         else -> if (isDark) {
             PlatformThemeColor(IndexBlue, Color(0xFF2A2B30), Color(0xFFD0D0D5))

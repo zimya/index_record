@@ -11,12 +11,21 @@ class HookTargetUrlTest {
     @Test
     fun testZhihuTargetUrls() {
         assertTrue(ZhihuHook.isTargetUrl("https://api.zhihu.com/articles/12345"))
+        assertTrue(ZhihuHook.isTargetUrl("https://www.zhihu.com/api/v4/articles/12345"))
         assertTrue(ZhihuHook.isTargetUrl("https://api.zhihu.com/answers/67890"))
+        assertTrue(ZhihuHook.isTargetUrl("https://www.zhihu.com/api/v4/answers/67890"))
         assertTrue(ZhihuHook.isTargetUrl("https://api.zhihu.com/pins/v2/11111"))
+        assertTrue(ZhihuHook.isTargetUrl("https://www.zhihu.com/api/v4/pins/11111?include=topics"))
         assertTrue(ZhihuHook.isTargetUrl("https://api.zhihu.com/appview/v2/answer/22222"))
         assertTrue(ZhihuHook.isTargetUrl("https://api.zhihu.com/questions/33333"))
+        assertTrue(ZhihuHook.isTargetUrl("https://www.zhihu.com/api/v4/questions/33333"))
         assertTrue(ZhihuHook.isTargetUrl("https://api.zhihu.com/comment_v5/answers/67890/root_comment"))
+        assertTrue(ZhihuHook.isTargetUrl("https://www.zhihu.com/api/v4/comment_v5/answers/67890/root_comment"))
         assertTrue(ZhihuHook.isTargetUrl("https://www.zhihu.com/next-render"))
+
+        assertTrue(TiebaHook.isTargetUrl("https://tiebac.baidu.com/c/f/pb/page?cmd=302001&format=protobuf"))
+        assertTrue(TiebaHook.isTargetUrl("https://tiebac.baidu.com/c/f/pb/floor?cmd=302002&format=protobuf"))
+        assertFalse(TiebaHook.isTargetUrl("https://tiebac.baidu.com/c/f/frs/page?cmd=301001"))
 
         assertFalse(ZhihuHook.isTargetUrl("https://api.zhihu.com/user/profile"))
         assertFalse(ZhihuHook.isTargetUrl("https://example.com/answers/123"))
@@ -164,6 +173,25 @@ class HookTargetUrlTest {
         assertFalse(NgaHook.isTargetUrl("https://ngabbs.com/nuke.php?__lib=app_inter&__act=static_file_list"))
         assertFalse(NgaHook.isTargetUrl("https://example.com/app_api.php?__lib=post&__act=list"))
         assertFalse(NgaHook.isTargetUrl(null))
+    }
+
+    @Test
+    fun testNeteaseTargetUrls() {
+        assertTrue(NeteaseCloudMusicHook.isTargetUrl("https://interface3.music.163.com/eapi/batch"))
+        assertTrue(NeteaseCloudMusicHook.isTargetUrl("https://interface3.music.163.com/eapi/v2/resource/comments"))
+        assertTrue(NeteaseCloudMusicHook.isTargetUrl("https://interface3.music.163.com/eapi/v2/resource/comment/floor/get"))
+        assertTrue(NeteaseCloudMusicHook.isTargetUrl("https://interface3.music.163.com/eapi/resource/comments/reply/preload"))
+        assertTrue(NeteaseCloudMusicHook.isTargetUrl("https://interface3.music.163.com/eapi/v3/song/detail"))
+        assertTrue(NeteaseCloudMusicHook.isTargetUrl("https://interface3.music.163.com/eapi/v6/playlist/detail?id=2936255937&t=0"))
+        assertTrue(NeteaseCloudMusicHook.isTargetUrl("https://interface3.music.163.com/eapi/album/v3/detail?cache_key=abc"))
+        assertTrue(NeteaseCloudMusicHook.isTargetUrl("https://interface3.music.163.com/eapi/dj/program/detail"))
+
+        assertFalse(NeteaseCloudMusicHook.isTargetUrl("https://clientlogsf.music.163.com/api/clientlog/encrypt/upload"))
+        assertFalse(NeteaseCloudMusicHook.isTargetUrl("http://httpdns.music.163.com/httpdns/v2/d"))
+        assertFalse(NeteaseCloudMusicHook.isTargetUrl("https://interface3.music.163.com/eapi/ad/get"))
+        assertFalse(NeteaseCloudMusicHook.isTargetUrl("https://interface3.music.163.com/eapi/playlist/v4/detail?id=3779629"))
+        assertFalse(NeteaseCloudMusicHook.isTargetUrl("https://example.com/eapi/v3/song/detail"))
+        assertFalse(NeteaseCloudMusicHook.isTargetUrl(null))
     }
 
     @Test

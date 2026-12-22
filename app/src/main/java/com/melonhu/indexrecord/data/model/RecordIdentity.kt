@@ -17,6 +17,13 @@ internal data class RecordIdentity(val platform: String, val contentId: String) 
         platform == "bilibili" && BilibiliTopic.fromCommentId(contentId) != null -> RecordIdentityKind.COMMENT
         platform == "bilibili" && (contentId.startsWith("bilibili_video_") || contentId.startsWith("bilibili_opus_")) ->
             RecordIdentityKind.POST
+        platform == "netease" && NeteaseThread.fromCommentId(contentId) != null -> RecordIdentityKind.COMMENT
+        platform == "netease" && (
+            contentId.startsWith("netease_song_") ||
+            contentId.startsWith("netease_playlist_") ||
+            contentId.startsWith("netease_album_") ||
+            contentId.startsWith("netease_program_")
+        ) -> RecordIdentityKind.POST
         else -> RecordIdentityKind.CONTENT
     }
     fun storageIds(): Set<String> = when {
@@ -32,19 +39,19 @@ internal data class RecordIdentity(val platform: String, val contentId: String) 
     }
 
     companion object {
-        fun of(platform: String, platformId: String): RecordIdentity {
-            val contentId = when {
-                platform == "twitter" && platformId.startsWith("twitter_tweet_") -> "twitter_status_" + platformId.removePrefix("twitter_tweet_")
-                platform == "twitter" && platformId.startsWith("twitter_comment_") -> "twitter_status_" + platformId.removePrefix("twitter_comment_")
-                platform == "coolapk" && (
-                    platformId.startsWith("coolapk_feed_") ||
-                    platformId.startsWith("coolapk_rating_") ||
-                    platformId.startsWith("coolapk_article_")
-                ) -> "coolapk_feed_" + platformId.substringAfterLast('_')
-                else -> platformId
-            }
-            return RecordIdentity(platform, contentId)
+        fun contentIdOf(platform: String, platformId: String): String = when {
+            platform == "twitter" && platformId.startsWith("twitter_tweet_") -> "twitter_status_" + platformId.removePrefix("twitter_tweet_")
+            platform == "twitter" && platformId.startsWith("twitter_comment_") -> "twitter_status_" + platformId.removePrefix("twitter_comment_")
+            platform == "coolapk" && (
+                platformId.startsWith("coolapk_feed_") ||
+                platformId.startsWith("coolapk_rating_") ||
+                platformId.startsWith("coolapk_article_")
+            ) -> "coolapk_feed_" + platformId.substringAfterLast('_')
+            else -> platformId
         }
+
+        fun of(platform: String, platformId: String): RecordIdentity =
+            RecordIdentity(platform, contentIdOf(platform, platformId))
     }
 }
 

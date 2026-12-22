@@ -4,22 +4,27 @@ import android.app.Application
 import android.content.Context
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import io.github.libxposed.service.XposedService
-import io.github.libxposed.service.XposedServiceHelper
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.melonhu.indexrecord.logic.DataProcessor
+import com.melonhu.indexrecord.logic.StatsChartMetric
+import com.melonhu.indexrecord.logic.StatsWeekStart
+import com.melonhu.indexrecord.sync.RootQueueSyncer
+import com.melonhu.indexrecord.search.SearchIndexingState
+import com.melonhu.indexrecord.search.SearchRuntime
 import com.melonhu.indexrecord.ui.theme.ThemeColor
 import com.melonhu.indexrecord.ui.theme.ThemeMode
 import com.melonhu.indexrecord.settings.AppLanguage
 import com.melonhu.indexrecord.settings.LocaleHelper
+import com.melonhu.indexrecord.settings.ImageAutoIndexMode
 import com.melonhu.indexrecord.settings.RecordSettings
 import com.melonhu.indexrecord.settings.RedditRecordMode
+import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
+import com.melonhu.indexrecord.settings.SemanticBackendMode
 import com.melonhu.indexrecord.settings.TweetRecordMode
 import com.melonhu.indexrecord.settings.WeiboRecordMode
 import com.melonhu.indexrecord.settings.ThreadsRecordMode
@@ -37,8 +42,6 @@ sealed interface LsposedStatus {
 
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("settings", Context.MODE_PRIVATE)
-    @Volatile
-    private var boundService: XposedService? = null
 
     val syncProgress: StateFlow<DataProcessor.SyncProgress> = MutableStateFlow(
         DataProcessor.SyncProgress(isRunning = false, total = 0, processed = 0)
@@ -46,18 +49,12 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     suspend fun refreshData(): Int {
         withContext(Dispatchers.IO) {
-            val service = boundService
-            if (service != null) {
-                _lsposedStatus.value = readLsposedStatus(service)
-            } else {
-                delay(300)
-            }
+            LsposedServiceMonitor.refresh()
         }
         return 0
     }
 
-    private val _lsposedStatus = MutableStateFlow<LsposedStatus>(LsposedStatus.Checking)
-    val lsposedStatus: StateFlow<LsposedStatus> = _lsposedStatus.asStateFlow()
+    val lsposedStatus: StateFlow<LsposedStatus> = LsposedServiceMonitor.status
 
     private val _themeMode = MutableStateFlow(loadThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
@@ -83,67 +80,57 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     private val _blueskyRecordMode = MutableStateFlow(RecordSettings.blueskyRecordMode)
     val blueskyRecordMode: StateFlow<BlueskyRecordMode> = _blueskyRecordMode.asStateFlow()
 
-    init {
-        initLsposedService()
-    }
-
-    private fun initLsposedService() {
-        try {
-            XposedServiceHelper.registerListener(object : XposedServiceHelper.OnServiceListener {
-                override fun onServiceBind(service: XposedService) {
-                    boundService = service
-                    _lsposedStatus.value = readLsposedStatus(service)
-                }
-
-                override fun onServiceDied(service: XposedService) {
-                    boundService = null
-                    _lsposedStatus.value = LsposedStatus.Inactive
-                }
-            })
-        } catch (e: Throwable) {
-            _lsposedStatus.value = LsposedStatus.Inactive
-        }
-
-        viewModelScope.launch {
-            delay(1500)
-            if (_lsposedStatus.value is LsposedStatus.Checking) {
-                _lsposedStatus.value = LsposedStatus.Inactive
-            }
-        }
-    }
-
-    private fun readLsposedStatus(service: XposedService): LsposedStatus {
-        return try {
-            val scopes = try {
-                service.scope?.toList() ?: emptyList()
-            } catch (_: Throwable) {
-                emptyList()
-            }
-            val frameworkName = try {
-                service.frameworkName ?: "LSPosed"
-            } catch (_: Throwable) {
-                "LSPosed"
-            }
-            val frameworkVersion = try {
-                service.frameworkVersion
-            } catch (_: Throwable) {
-                null
-            }
-            LsposedStatus.Active(
-                frameworkName = frameworkName,
-                frameworkVersion = frameworkVersion,
-                activeScopes = scopes
-            )
-        } catch (_: Throwable) {
-            boundService = null
-            LsposedStatus.Inactive
-        }
-    }
-
     val includeRepliesAndCommentsInStats: StateFlow<Boolean> = RecordSettings.includeRepliesAndCommentsInStats
 
     fun setIncludeRepliesAndCommentsInStats(enabled: Boolean) {
         RecordSettings.setIncludeRepliesAndCommentsInStats(enabled)
+    }
+
+    val statsChartMetric: StateFlow<StatsChartMetric> = RecordSettings.statsChartMetric
+
+    fun setStatsChartMetric(metric: StatsChartMetric) {
+        RecordSettings.setStatsChartMetric(metric)
+    }
+
+    val statsWeekStart: StateFlow<StatsWeekStart> = RecordSettings.statsWeekStart
+
+    fun setStatsWeekStart(weekStart: StatsWeekStart) {
+        RecordSettings.setStatsWeekStart(weekStart)
+    }
+
+    val rootModeEnabled: StateFlow<Boolean> = RecordSettings.rootModeEnabled
+
+    private val _isCheckingRoot = MutableStateFlow(false)
+    val isCheckingRoot: StateFlow<Boolean> = _isCheckingRoot.asStateFlow()
+
+    private val _rootModeDenied = MutableStateFlow(false)
+    val rootModeDenied: StateFlow<Boolean> = _rootModeDenied.asStateFlow()
+
+    fun setRootModeEnabled(enabled: Boolean) {
+        if (!enabled) {
+            RecordSettings.setRootModeEnabled(false)
+            _rootModeDenied.value = false
+            return
+        }
+        if (_isCheckingRoot.value) return
+        _isCheckingRoot.value = true
+        _rootModeDenied.value = false
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (RootQueueSyncer.probeRoot()) {
+                    RecordSettings.setRootModeEnabled(true)
+                } else {
+                    RecordSettings.setRootModeEnabled(false)
+                    _rootModeDenied.value = true
+                }
+            } finally {
+                _isCheckingRoot.value = false
+            }
+        }
+    }
+
+    fun dismissRootModeDenied() {
+        _rootModeDenied.value = false
     }
 
     val collapseMultipleItems: StateFlow<Boolean> = RecordSettings.collapseMultipleItems
@@ -157,6 +144,46 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     fun setAppLanguage(language: AppLanguage) {
         val app = getApplication<Application>()
         LocaleHelper.setApplicationLanguage(app, language)
+    }
+
+    val semanticAutoIndexMode: StateFlow<SemanticAutoIndexMode> = RecordSettings.semanticAutoIndexMode
+
+    fun setSemanticAutoIndexMode(mode: SemanticAutoIndexMode) {
+        RecordSettings.setSemanticAutoIndexMode(mode)
+    }
+
+    val imageAutoIndexMode: StateFlow<ImageAutoIndexMode> = RecordSettings.imageAutoIndexMode
+
+    fun setImageAutoIndexMode(mode: ImageAutoIndexMode) {
+        RecordSettings.setImageAutoIndexMode(mode)
+    }
+
+    val semanticBackendMode: StateFlow<SemanticBackendMode> = RecordSettings.semanticBackendMode
+
+    val resolvedAutoBackend: StateFlow<String?> = RecordSettings.resolvedAutoBackend
+
+    internal val searchIndexingState: StateFlow<SearchIndexingState> = SearchRuntime.indexingState
+
+    fun setSemanticBackendMode(mode: SemanticBackendMode) {
+        RecordSettings.setSemanticBackendMode(mode)
+    }
+
+    val imageCacheLimitBytes: StateFlow<Long> = RecordSettings.imageCacheLimitBytes
+
+    fun setImageCacheLimitBytes(limitBytes: Long) {
+        RecordSettings.setImageCacheLimitBytes(limitBytes)
+    }
+
+    val rememberSearchFilters: StateFlow<Boolean> = RecordSettings.rememberSearchFilters
+
+    fun setRememberSearchFilters(enabled: Boolean) {
+        RecordSettings.setRememberSearchFilters(enabled)
+    }
+
+    val searchResultLimit: StateFlow<Int> = RecordSettings.searchResultLimit
+
+    fun setSearchResultLimit(limit: Int) {
+        RecordSettings.setSearchResultLimit(limit)
     }
 
     fun setRedditRecordMode(mode: RedditRecordMode) {

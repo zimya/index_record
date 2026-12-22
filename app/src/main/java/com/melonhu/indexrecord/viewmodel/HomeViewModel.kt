@@ -4,10 +4,14 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
-import com.melonhu.indexrecord.data.PlatformCatalog
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.repository.HomeRecordRepository
+import com.melonhu.indexrecord.logic.DataProcessor
 import com.melonhu.indexrecord.presentation.HomeQueryFilter
 import com.melonhu.indexrecord.presentation.RecordContentPolicy
 import com.melonhu.indexrecord.sync.HomeSyncCoordinator
@@ -17,19 +21,31 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     data class HomeFilter(
         val startMillis: Long? = null,
         val endMillis: Long? = null,
-        val apps: Set<String> = emptySet(),
+        val platforms: Set<String> = emptySet(),
         val types: Set<String> = emptySet()
     ) {
-        internal fun queryFilter() = HomeQueryFilter(startMillis, endMillis, apps, types)
+        internal fun queryFilter() = HomeQueryFilter(startMillis, endMillis, platforms, types)
         val isActive: Boolean
             get() = queryFilter().isActive
     }
 
     private val repository = HomeRecordRepository()
-    private val syncCoordinator = HomeSyncCoordinator(application, viewModelScope)
+    private val recordBox = ObjectBox.store.boxFor(UniversalRecord::class.java)
+    private val syncCoordinator = HomeSyncCoordinator(
+        application = application,
+        scope = viewModelScope,
+        drainPending = { retryRetained -> DataProcessor.processPendingData(retryRetained) }
+    )
 
     init {
+        DataProcessor.requestProcessing(retryRetained = true)
         syncCoordinator.start()
+    }
+
+    fun dismissPendingRawData() {
+        viewModelScope.launch(Dispatchers.IO) {
+            DataProcessor.dismissPendingRawData()
+        }
     }
 
     private val _filter = MutableStateFlow(HomeFilter())
@@ -39,12 +55,11 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         _filter.value = _filter.value.copy(startMillis = startMillis, endMillis = endMillis)
     }
 
-    fun updateApps(apps: Set<String>) {
-        val platforms = apps.mapNotNull { PlatformCatalog.platformForPackage(it) }.toSet()
+    fun updatePlatforms(platforms: Set<String>) {
         val validTypes = if (platforms.isEmpty()) emptySet() else {
             _filter.value.types.filter { RecordContentPolicy.platformFromFilterTypeKey(it) in platforms }.toSet()
         }
-        _filter.value = _filter.value.copy(apps = apps, types = validTypes)
+        _filter.value = _filter.value.copy(platforms = platforms, types = validTypes)
     }
 
     fun updateTypes(types: Set<String>) {
@@ -56,10 +71,10 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val isRefreshing = syncCoordinator.isRefreshing
-    val availableAppsFlow = repository.availableApps
+    val availablePlatformsFlow = repository.availablePlatforms
     val availableTypesFlow = repository.availableTypes
     val rawPendingCountFlow = repository.rawPendingCount
-    val syncProgress = syncCoordinator.syncProgress
+    val syncProgress = DataProcessor.syncProgress
 
 
     private val _isInitialLoaded = MutableStateFlow(false)
@@ -77,5 +92,9 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
             initialValue = emptyList()
         )
 
-    suspend fun refreshData(): Int = syncCoordinator.refresh()
+    suspend fun refreshData(): Int = withContext(Dispatchers.IO) {
+        val beforeCount = recordBox.count()
+        if (!syncCoordinator.refresh()) return@withContext 0
+        (recordBox.count() - beforeCount).coerceAtLeast(0).toInt()
+    }
 }

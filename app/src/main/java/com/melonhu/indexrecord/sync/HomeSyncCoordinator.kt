@@ -20,25 +20,32 @@ import kotlinx.coroutines.withContext
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
-import com.melonhu.indexrecord.data.model.UniversalRecord
-import com.melonhu.indexrecord.logic.DataProcessor
+import com.melonhu.indexrecord.data.model.RawData_
+import com.melonhu.indexrecord.settings.RecordSettings
 
 /** Owns host wake-up and the bounded foreground drain; tied to the caller's lifecycle scope. */
 class HomeSyncCoordinator(
     private val application: Application,
     private val scope: CoroutineScope,
-    store: BoxStore = ObjectBox.store
+    store: BoxStore = ObjectBox.store,
+    private val drainPending: suspend (retryRetained: Boolean) -> Unit = {},
+    private val isRootModeEnabled: () -> Boolean = { RecordSettings.rootModeEnabled.value },
+    private val pullWithRoot: suspend () -> RootQueueSyncer.SyncResult = {
+        RootQueueSyncer.syncAll(application, store)
+    }
 ) {
     private val rawBox = store.boxFor(RawData::class.java)
-    private val recordBox = store.boxFor(UniversalRecord::class.java)
     private val refreshMutex = Mutex()
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
-    val syncProgress: StateFlow<DataProcessor.SyncProgress> = DataProcessor.syncProgress
 
     fun start() {
         scope.launch(Dispatchers.IO) {
-            DataProcessor.requestProcessing()
+            if (isRootModeEnabled()) {
+                val result = pullWithRoot()
+                if (result !is RootQueueSyncer.SyncResult.RootUnavailable) return@launch
+                Log.w("HomeSyncCoordinator", "Root mode unavailable (${result.reason}); falling back to broadcast")
+            }
             sendSyncBroadcast()
         }
     }
@@ -63,50 +70,84 @@ class HomeSyncCoordinator(
                 Log.w("HomeSyncCoordinator", "Failed to request sync from $pkg", e)
             }
         }
-        try {
-            val intent = Intent("com.melonhu.indexrecord.ACTION_SYNC").apply {
-                putExtras(bundle)
-                addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
-            }
-            application.sendBroadcast(intent, null, options)
-        } catch (e: Exception) {
-            Log.w("HomeSyncCoordinator", "Failed to broadcast sync request", e)
+    }
+
+    private fun activePendingCount(): Long {
+        val query = rawBox.query(RawData_.isParsed.equal(false)).build()
+        return try {
+            query.count()
+        } finally {
+            query.close()
         }
     }
 
-    suspend fun refresh(): Int {
-        if (!refreshMutex.tryLock()) return 0
+    private fun latestActiveRawId(): Long {
+        val query = rawBox.query(RawData_.isParsed.equal(false)).orderDesc(RawData_.id).build()
+        return try {
+            query.findFirst()?.id ?: 0L
+        } finally {
+            query.close()
+        }
+    }
+
+    suspend fun refresh(): Boolean {
+        if (!refreshMutex.tryLock()) return false
         _isRefreshing.value = true
+        var lastMaxId = 0L
         try {
-            return withContext(Dispatchers.IO) {
-                val beforeCount = recordBox.count()
+            withContext(Dispatchers.IO) {
+                if (isRootModeEnabled()) {
+                    val result = pullWithRoot()
+                    if (result !is RootQueueSyncer.SyncResult.RootUnavailable) {
+                        drainPending(true)
+                        return@withContext
+                    }
+                    Log.w("HomeSyncCoordinator", "Root mode unavailable (${result.reason}); falling back to broadcast")
+                }
                 sendSyncBroadcast()
+                // Retry previously retained active items at most once per refresh.
+                drainPending(true)
                 val start = SystemClock.elapsedRealtime()
-                var hasReceivedAny = rawBox.count() > 0
-                var lastPending = -1L
+                var lastPending = activePendingCount()
+                lastMaxId = latestActiveRawId()
+                var hasReceivedNew = false
                 var stableStart = start
                 while (SystemClock.elapsedRealtime() - start < 15_000L) {
-                    DataProcessor.processPendingData()
-                    val pending = rawBox.count()
+                    delay(150)
+                    var pending = activePendingCount()
+                    val maxId = latestActiveRawId()
                     val now = SystemClock.elapsedRealtime()
-                    if (pending > 0) hasReceivedAny = true
+                    if (maxId > lastMaxId) {
+                        hasReceivedNew = true
+                        drainPending(false)
+                        pending = activePendingCount()
+                        lastMaxId = latestActiveRawId()
+                        lastPending = pending
+                        stableStart = SystemClock.elapsedRealtime()
+                        continue
+                    }
                     if (pending != lastPending) {
                         lastPending = pending
                         stableStart = now
                     }
-                    if (!hasReceivedAny) {
-                        if (now - start >= 1_500L && pending == 0L) break
-                    } else if (pending == 0L && now - stableStart >= 800L) break
-                    delay(150)
+                    if (!hasReceivedNew) {
+                        if (now - start >= 1_500L) break
+                    } else if (pending == 0L && now - stableStart >= 800L) {
+                        break
+                    } else if (now - stableStart >= 1_500L) {
+                        break
+                    }
                 }
-                DataProcessor.processPendingData()
-                (recordBox.count() - beforeCount).coerceAtLeast(0).toInt()
+                if (latestActiveRawId() > lastMaxId) {
+                    drainPending(false)
+                }
             }
+            return true
         } finally {
             _isRefreshing.value = false
             refreshMutex.unlock()
             scope.launch(Dispatchers.IO) {
-                if (rawBox.count() > 0) DataProcessor.processPendingData()
+                if (latestActiveRawId() > lastMaxId) drainPending(false)
             }
         }
     }

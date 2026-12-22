@@ -27,19 +27,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -59,6 +61,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.melonhu.indexrecord.R
+import com.melonhu.indexrecord.ui.components.MainTopAppBar
 import com.melonhu.indexrecord.ui.components.SyncPullRefreshContainer
 import com.melonhu.indexrecord.update.UpdateSettingsScreen
 import com.melonhu.indexrecord.viewmodel.SettingsViewModel
@@ -83,10 +86,20 @@ private enum class SettingsSubPage(
         subtitleRes = R.string.settings_section_record_desc,
         icon = Icons.Outlined.Tune
     ),
+    SEARCH(
+        titleRes = R.string.settings_section_search,
+        subtitleRes = R.string.settings_section_search_desc,
+        icon = Icons.Outlined.Search
+    ),
     DATA(
         titleRes = R.string.settings_section_data,
         subtitleRes = R.string.settings_section_data_desc,
         icon = Icons.Outlined.Storage
+    ),
+    DIAGNOSTICS(
+        titleRes = R.string.settings_section_diagnostics,
+        subtitleRes = R.string.settings_section_diagnostics_desc,
+        icon = Icons.Outlined.BugReport
     ),
     UPDATE(
         titleRes = R.string.settings_section_update,
@@ -105,6 +118,9 @@ private enum class SettingsSubPage(
 fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
     val lsposedStatus by viewModel.lsposedStatus.collectAsState()
     val syncProgress by viewModel.syncProgress.collectAsState()
+    val rootModeEnabled by viewModel.rootModeEnabled.collectAsState()
+    val isCheckingRoot by viewModel.isCheckingRoot.collectAsState()
+    val rootModeDenied by viewModel.rootModeDenied.collectAsState()
     val subPageStates = rememberSaveableStateHolder()
     var selectedSubPage by rememberSaveable { mutableStateOf<SettingsSubPage?>(null) }
     var lastSubPage by remember { mutableStateOf<SettingsSubPage?>(null) }
@@ -123,13 +139,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
-                TopAppBar(
-                    title = { Text(stringResource(R.string.settings_title)) },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        titleContentColor = MaterialTheme.colorScheme.primary,
-                    )
-                )
+                MainTopAppBar(title = stringResource(R.string.settings_title))
             }
         ) { padding ->
             SyncPullRefreshContainer(
@@ -146,9 +156,14 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp)
                 ) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    LsposedStatusCard(status = lsposedStatus)
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
+                    LsposedStatusCard(
+                        status = lsposedStatus,
+                        rootModeEnabled = rootModeEnabled,
+                        isCheckingRoot = isCheckingRoot,
+                        onRootModeChange = viewModel::setRootModeEnabled
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
                     SettingsSubPage.entries.forEach { subPage ->
                         SettingsCategoryRow(
                             title = stringResource(subPage.titleRes),
@@ -186,7 +201,9 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                             SettingsSubPage.APPEARANCE -> AppearanceSettingsScreen(viewModel, onBack)
                             SettingsSubPage.STATS -> StatsSettingsScreen(viewModel, onBack)
                             SettingsSubPage.RECORD -> RecordSettingsScreen(viewModel, onBack)
+                            SettingsSubPage.SEARCH -> SearchSettingsScreen(viewModel, onBack)
                             SettingsSubPage.DATA -> DataSettingsScreen(onBack = onBack)
+                            SettingsSubPage.DIAGNOSTICS -> DiagnosticsSettingsScreen(onBack = onBack)
                             SettingsSubPage.UPDATE -> UpdateSettingsScreen(onBack = onBack)
                             SettingsSubPage.ABOUT -> AboutSettingsScreen(onBack = onBack)
                         }
@@ -194,6 +211,19 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                 }
             }
         }
+    }
+
+    if (rootModeDenied) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissRootModeDenied,
+            title = { Text(stringResource(R.string.settings_root_mode_denied_title)) },
+            text = { Text(stringResource(R.string.settings_root_mode_denied_message)) },
+            confirmButton = {
+                TextButton(onClick = viewModel::dismissRootModeDenied) {
+                    Text(stringResource(R.string.common_confirm))
+                }
+            }
+        )
     }
 }
 

@@ -8,7 +8,8 @@ import android.os.Binder
 import android.os.ParcelFileDescriptor
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.RawData
-import com.melonhu.indexrecord.logic.DataProcessor
+import com.melonhu.indexrecord.diagnostics.DiagnosticProtocol
+import com.melonhu.indexrecord.logic.DiagnosticsRecorder
 import io.objectbox.Box
 import java.io.File
 import java.io.FileNotFoundException
@@ -28,6 +29,7 @@ class HookDataProvider : ContentProvider() {
         context?.let { ctx ->
             ObjectBox.init(ctx)
             rawDataBox = ObjectBox.store.boxFor(RawData::class.java)
+            DiagnosticsRecorder.init(ctx)
         }
         return true
     }
@@ -56,6 +58,11 @@ class HookDataProvider : ContentProvider() {
             enforceCallerAllowed()
             val url = values.getAsString("url") ?: ""
             val host = values.getAsString("hostApp") ?: ""
+            if (DiagnosticProtocol.isDiagnosticUrl(url)) {
+                DiagnosticsRecorder.recordFrame(url, values.getAsString("json") ?: "")
+                return Uri.withAppendedPath(uri, "diagnostic")
+            }
+            DiagnosticsRecorder.recordReceived(host)
             val timestamp = (values.getAsLong("timestamp")
                 ?: values.getAsString("timestamp")?.toLongOrNull())
                 ?: System.currentTimeMillis()
@@ -78,8 +85,7 @@ class HookDataProvider : ContentProvider() {
                 timestamp = timestamp
             )
             val id = rawDataBox.put(entity)
-            // 转存成功后异步解析，不阻塞宿主的 Binder 调用。
-            DataProcessor.requestProcessing()
+            // 转存成功后由数据库变更订阅异步触发解析，不阻塞宿主的 Binder 调用。
             return Uri.withAppendedPath(uri, id.toString())
         } catch (e: Exception) {
             e.printStackTrace()

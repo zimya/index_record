@@ -25,10 +25,12 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,7 +41,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import com.melonhu.indexrecord.R
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
 import com.melonhu.indexrecord.ui.util.rememberAppHapticFeedback
@@ -78,7 +82,8 @@ internal fun SettingsSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    description: String? = null
+    description: String? = null,
+    enabled: Boolean = true
 ) {
     val appHaptics = rememberAppHapticFeedback()
     Row(
@@ -87,12 +92,14 @@ internal fun SettingsSwitchRow(
             .clip(RoundedCornerShape(12.dp))
             .toggleable(
                 value = checked,
+                enabled = enabled,
                 role = Role.Switch,
                 onValueChange = { newValue ->
                     appHaptics.toggle(newValue)
                     onCheckedChange(newValue)
                 }
             )
+            .alpha(if (enabled) 1f else 0.38f)
             .padding(horizontal = 12.dp, vertical = 16.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
@@ -112,7 +119,7 @@ internal fun SettingsSwitchRow(
                 )
             }
         }
-        Switch(checked = checked, onCheckedChange = null)
+        Switch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
@@ -173,6 +180,72 @@ internal fun <T> SettingsDropdownRow(
                     )
                 )
             }
+        }
+    }
+}
+
+@Composable
+internal fun <T> SettingsSliderRow(
+    title: String,
+    selected: T,
+    options: List<T>,
+    label: @Composable (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    description: String? = null
+) {
+    if (options.isEmpty()) return
+    val currentIndex = options.indexOf(selected).let { if (it >= 0) it else options.lastIndex }
+    var previewIndex by remember(currentIndex) { mutableIntStateOf(currentIndex) }
+    val clampedIndex = previewIndex.coerceIn(0, options.lastIndex)
+
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 12.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = label(options[clampedIndex]),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        if (description != null) {
+            Text(
+                text = description,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+        if (options.size > 1) {
+            Slider(
+                value = clampedIndex.toFloat(),
+                onValueChange = { raw ->
+                    previewIndex = raw.roundToInt().coerceIn(0, options.lastIndex)
+                },
+                onValueChangeFinished = {
+                    val target = options[previewIndex.coerceIn(0, options.lastIndex)]
+                    if (target != selected) {
+                        onSelect(target)
+                    }
+                },
+                valueRange = 0f..options.lastIndex.toFloat(),
+                steps = (options.size - 2).coerceAtLeast(0),
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

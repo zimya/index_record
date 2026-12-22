@@ -171,6 +171,16 @@ internal class ObjectBoxRecordRepository(private val box: Box<UniversalRecord>) 
             persistedBatch[record.id] = record.copy()
         }
     }
+
+    fun putRawBatch(records: List<UniversalRecord>) {
+        if (records.isEmpty()) return
+        box.put(records)
+        for (record in records) {
+            if (record.id > 0L) {
+                persistedBatch[record.id] = record.copy()
+            }
+        }
+    }
 }
 
 /** Hooks deliberately straddle generic merging: body policy first, metadata policy last, links after put. */
@@ -377,6 +387,18 @@ private object TiebaPersistence : PlatformPersistence {
         incoming.extraMetadata = TiebaRelations.mergeExtra(existing.extraMetadata, incoming.extraMetadata)
     }
 }
+private object XiaoheihePersistence : PlatformPersistence {
+    override fun mergeExtra(existing: UniversalRecord, incoming: UniversalRecord) {
+        val prev = runCatching { metadata(existing) }.getOrNull() ?: return
+        val next = runCatching { metadata(incoming) }.getOrNull() ?: return
+        for ((key, value) in prev.entrySet()) {
+            if (!next.has(key) || next.get(key).isJsonNull) {
+                next.add(key, value)
+            }
+        }
+        incoming.extraMetadata = next.toString()
+    }
+}
 private fun metadata(record: UniversalRecord): JsonObject = JsonParser.parseString(record.extraMetadata).asJsonObject
 private fun JsonObject.text(key: String): String = get(key)?.asString ?: ""
 
@@ -414,8 +436,10 @@ private object ZhihuPersistence : PlatformPersistence {
         }
         val answerIds = runCatching { ZhihuRelations.extractAnswerIdsFromQuestionExtra(record.extraMetadata) }.getOrDefault(emptyList())
         for (answer in repository.findIds(answerIds.map { "zhihu_answer_$it" })) {
-            if (answer.parentId.isBlank()) answer.parentId = record.platformId
-            repository.put(answer)
+            if (answer.parentId.isBlank()) {
+                answer.parentId = record.platformId
+                repository.put(answer)
+            }
         }
     }
 }
@@ -423,5 +447,5 @@ private object ZhihuPersistence : PlatformPersistence {
 private fun defaultPersistencePlatforms(): Map<String, PlatformPersistence> = mapOf(
     "weibo" to WeiboPersistence, "threads" to ThreadsPersistence, "bluesky" to BlueskyPersistence, "reddit" to RedditPersistence,
     "zhihu" to ZhihuPersistence, "douban" to DoubanPersistence(),
-    "tieba" to TiebaPersistence, "twitter" to TwitterPersistence
+    "tieba" to TiebaPersistence, "twitter" to TwitterPersistence, "xiaoheihe" to XiaoheihePersistence
 )

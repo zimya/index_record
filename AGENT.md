@@ -10,7 +10,7 @@
 
 # 如何自动化验证
 
-先`adb devices`查看是否链接手机。链接了手机的话，我的手机一定存在root权限。进入 `adb shell` 后，在 `su` 环境下先 `export PATH=$PATH:/data/data/com.termux/files/usr/bin` 以使用 python3、sqlite3 等常用工具。你可以先用`adb shell su -c 'ls -la /data/user/0/com.twitter.android'`查看私有目录数据，然后可以通过 `adb shell monkey` 来启动各种App，观察cache文件夹中保存的bin、meta文件。你可以使用 `adb shell input` `adb shell uiautomator` 等命令来操作手机，观察手机屏幕。
+先`adb devices`查看是否链接手机。链接了手机的话，我的手机一定存在root权限。进入 `adb shell` 后，在 `su` 环境下先 `export PATH=$PATH:/data/data/com.termux/files/usr/bin` 以使用 python3、sqlite3 等常用工具。你可以先用`adb shell su -c 'ls -la /data/user/0/com.twitter.android'`查看私有目录数据，然后可以通过 `adb shell monkey` 来启动各种App，观察cache文件夹中保存的bin、meta文件。你可以使用 `adb shell input` `adb shell uiautomator` 等命令来操作手机，观察手机屏幕。完成后请清理临时抓包目录。
 
 # 逆向环境
 
@@ -46,6 +46,9 @@
 
 ## 解析与持久化边界
 
+- `DataProcessor.start(store)` 在应用启动时订阅 `RawData` 表变更，按已见最大 `RawData.id` 自动触发异步处理（避免坏数据保留导致的重复自激）。`HookDataProvider`、`RecordSyncBridge` 与 `HomeSyncCoordinator` 只负责唤醒宿主、写入或等待 `RawData`，不反向依赖 `DataProcessor` 或 `UniversalRecord`；`HomeViewModel` / `StatsViewModel` 在刷新时注入 `DataProcessor::processPendingData` 并直接消费 `DataProcessor.syncProgress`。
+- `logic/RecordStorageEvents.kt`（`RecordStorageObserver`）解耦持久化层与检索索引等下游消费者：`DataProcessor` 与 `DatabaseBackupManager` 提交事务后仅发布 `onRecordsPersisted` / `onDatabaseCleared` 事件，不直接引用 `SearchRuntime`；单个观察者异常不影响处理或备份主流程。
+- `network/PlatformImageInterceptor.kt` 统一图片防盗链请求头（豆瓣、酷安、知乎、微博与默认浏览器 UA）及 Bilibili `http://*.hdslb.com` HTTPS 升级策略，`App.newImageLoader()` 与 `ImageSearchProcessor` 共用同一拦截器，不在多处重复维护请求头。
 - 生产处理使用 `RawDataParser.parseResult()` / `ParserRegistry.parseResult()`，不根据列表型 `parse()` 的空结果决定原始数据删除。`Success`（包括合法空响应）与带原因的 `Ignored` 可消费原文；`Failure` 保留原文；`Partial` 写入有效记录但保留完整原文及诊断。诊断不复制原始 payload。此契约不等于完整的字段级 schema 校验，既有安全读取和主动跳过规则仍由各平台定义。
 - 保留的原文下次处理时可重试；一次处理按 ID 顺序扫描，跳过本轮已尝试的保留项，不因坏数据阻塞后续捕获。暂不提供持久化隔离、重试上限或诊断管理界面；部分成功的重试可能再次进入合并流程。
 - 默认结果入口校验 JSON 对象；知乎 appview HTML、Threads 流式响应、Reddit 批响应和贴吧二进制信封由平台入口处理，不能一律要求 JSON 对象。
@@ -66,7 +69,7 @@
 
 - `HomeViewModel` 仅协调首页搜索、筛选及加载状态；`HomeRecordRepository` 负责本地查询与订阅，`HomeQueryPolicy` 负责纯筛选，`HomeSyncCoordinator` 负责宿主唤醒和捕获同步，详情导航独立管理。
 - 首页分组身份及标签由 `HomeRecordGroupPresentation` 复用关系与平台元数据契约解释，UI 仅聚合连续同组记录；缺少目标身份时不以标题充当身份。评论归属由 Repository 选择，UI 评论树只处理结构、去重与排序，不再重复执行 Reddit 归属筛选。
-- 首页默认仅显示主内容；非空搜索或任一显式筛选（日期、应用、类型）会允许楼层、回复和评论参与匹配。类型筛选使用 `platform:recordType` 展示身份，例如知乎评论、贴吧楼层、X 评论，不修改数据库中的原始类型。
+- 首页默认仅显示主内容；非空搜索或任一显式筛选（日期、平台、类型）会允许楼层、回复和评论参与匹配。类型筛选使用 `platform:recordType` 展示身份，例如知乎评论、贴吧楼层、X 评论，不修改数据库中的原始类型。
 - `RecordContentPolicy.isPrimaryContent` 显式声明主内容资格：知乎问题/回答/文章/想法，贴吧主帖，Reddit 帖子，X 推文，微博博文，Threads 主帖，豆瓣小组话题/长评/短评/条目。未声明的平台或类型不自动获得默认资格，新增平台需同步补充策略与测试。
 - 设置中的“统计回复和评论”默认关闭；开启后将本地回复和评论纳入快照数、字数、分布和连续天数。统计页读取不可变阅读历史，按各次阅读的时间及当时内容计算；同一内容跨日或同日重复阅读均分别计数，后续更新不挪动旧日期、不重算旧快照字数。不累加平台点赞、回复等互动数字。此开关不影响采集、存储、搜索或平台计数字段映射。
 - **阅读定义**：默认将捕获记作阅读，捕获时间即阅读时间；历史列表、快照和统计统一使用此口径。Reddit READ 主帖是例外：一次详情访问只计一次阅读，评论及其他平台仍按捕获记录；各平台已有记录模式继续控制记录范围。

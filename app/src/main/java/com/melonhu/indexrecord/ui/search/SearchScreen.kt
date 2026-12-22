@@ -65,8 +65,6 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -98,8 +96,12 @@ import com.melonhu.indexrecord.search.ModelDownloadStatus
 import com.melonhu.indexrecord.search.SearchFilter
 import com.melonhu.indexrecord.search.SearchIndexingState
 import com.melonhu.indexrecord.search.SearchMatchSource
+import com.melonhu.indexrecord.settings.ImageAutoIndexMode
+import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
+import com.melonhu.indexrecord.settings.SemanticBackendDisplay
 import com.melonhu.indexrecord.ui.components.ImageViewerDialog
-import com.melonhu.indexrecord.ui.components.filterAppLabel
+import com.melonhu.indexrecord.ui.components.MainTopAppBar
+import com.melonhu.indexrecord.ui.components.filterPlatformLabel
 import com.melonhu.indexrecord.ui.detail.DetailOverlayHost
 import com.melonhu.indexrecord.viewmodel.DetailNavigationViewModel
 import com.melonhu.indexrecord.viewmodel.SearchUiState
@@ -120,11 +122,11 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
     val query by viewModel.query.collectAsState()
     val filter by viewModel.filter.collectAsState()
     val searchHistory by viewModel.searchHistory.collectAsState()
-    val availableApps by viewModel.availableAppsFlow.collectAsState(initial = emptyList())
+    val availablePlatforms by viewModel.availablePlatformsFlow.collectAsState(initial = emptyList())
     val availableTypes by viewModel.availableTypesFlow.collectAsState(initial = emptyList())
     val indexingState by viewModel.indexingState.collectAsState()
     val uiState by viewModel.searchFlow.collectAsState(initial = SearchUiState())
-    val navigation: DetailNavigationViewModel = viewModel()
+    val navigation: DetailNavigationViewModel = viewModel(key = "search_detail_nav")
     val listState = rememberLazyListState()
     val keyboardController = LocalSoftwareKeyboardController.current
     var showProgressSheet by remember { mutableStateOf(false) }
@@ -141,19 +143,15 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
-                TopAppBar(
-                    title = { Text(stringResource(R.string.nav_search)) },
+                MainTopAppBar(
+                    title = stringResource(R.string.nav_search),
                     actions = {
                         IndexingProgressEntryButton(
                             state = indexingState,
                             onClick = { showProgressSheet = true }
                         )
                         Spacer(modifier = Modifier.width(12.dp))
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = Color.Transparent,
-                        titleContentColor = MaterialTheme.colorScheme.primary
-                    )
+                    }
                 )
             }
         ) { padding ->
@@ -208,7 +206,7 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
 
                 SearchFilterBar(
                     filter = filter,
-                    availableApps = availableApps,
+                    availablePlatforms = availablePlatforms,
                     availableTypes = availableTypes,
                     onPickStartTime = {
                         keyboardController?.hide()
@@ -220,7 +218,7 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                         pickingStart = false
                         showDatePicker = true
                     },
-                    onToggleApp = viewModel::toggleApp,
+                    onTogglePlatform = viewModel::togglePlatform,
                     onToggleType = viewModel::toggleType,
                     onToggleSource = viewModel::toggleSource,
                     onClearMetadataFilter = viewModel::clearMetadataFilter
@@ -524,24 +522,24 @@ private fun SearchHistorySection(
 @Composable
 private fun SearchFilterBar(
     filter: SearchFilter,
-    availableApps: List<String>,
+    availablePlatforms: List<String>,
     availableTypes: List<String>,
     onPickStartTime: () -> Unit,
     onPickEndTime: () -> Unit,
-    onToggleApp: (String) -> Unit,
+    onTogglePlatform: (String) -> Unit,
     onToggleType: (String) -> Unit,
     onToggleSource: (SearchMatchSource) -> Unit,
     onClearMetadataFilter: () -> Unit
 ) {
-    var showAppMenu by remember { mutableStateOf(false) }
+    var showPlatformMenu by remember { mutableStateOf(false) }
     var showTypeMenu by remember { mutableStateOf(false) }
     var showSourceMenu by remember { mutableStateOf(false) }
 
-    val appLabel = remember(filter.apps) {
-        when (filter.apps.size) {
+    val platformLabel = remember(filter.platforms) {
+        when (filter.platforms.size) {
             0 -> null
-            1 -> filterAppLabel(filter.apps.first())
-            else -> "${filterAppLabel(filter.apps.first())} +${filter.apps.size - 1}"
+            1 -> filterPlatformLabel(filter.platforms.first())
+            else -> "${filterPlatformLabel(filter.platforms.first())} +${filter.platforms.size - 1}"
         }
     } ?: stringResource(R.string.search_filter_platform)
 
@@ -564,12 +562,11 @@ private fun SearchFilterBar(
         )
     }
 
-    val visibleTypes = remember(availableTypes, filter.apps) {
-        if (filter.apps.isEmpty()) {
+    val visibleTypes = remember(availableTypes, filter.platforms) {
+        if (filter.platforms.isEmpty()) {
             availableTypes
         } else {
-            val selectedPlatforms = filter.apps.mapNotNull { PlatformCatalog.platformForPackage(it) }.toSet()
-            availableTypes.filter { RecordContentPolicy.platformFromFilterTypeKey(it) in selectedPlatforms }
+            availableTypes.filter { RecordContentPolicy.platformFromFilterTypeKey(it) in filter.platforms }
         }
     }
 
@@ -636,9 +633,9 @@ private fun SearchFilterBar(
         item(key = "platform") {
             Box {
                 FilterChip(
-                    selected = filter.apps.isNotEmpty(),
-                    onClick = { showAppMenu = true },
-                    label = { Text(appLabel, maxLines = 1) },
+                    selected = filter.platforms.isNotEmpty(),
+                    onClick = { showPlatformMenu = true },
+                    label = { Text(platformLabel, maxLines = 1) },
                     trailingIcon = {
                         Icon(
                             imageVector = Icons.Default.ArrowDropDown,
@@ -649,28 +646,28 @@ private fun SearchFilterBar(
                 )
 
                 DropdownMenu(
-                    expanded = showAppMenu,
-                    onDismissRequest = { showAppMenu = false },
+                    expanded = showPlatformMenu,
+                    onDismissRequest = { showPlatformMenu = false },
                     modifier = Modifier.heightIn(max = 320.dp)
                 ) {
-                    if (availableApps.isEmpty()) {
+                    if (availablePlatforms.isEmpty()) {
                         DropdownMenuItem(
                             text = { Text(stringResource(R.string.common_no_data)) },
                             enabled = false,
                             onClick = {}
                         )
                     } else {
-                        availableApps.forEach { pkg ->
-                            val checked = pkg in filter.apps
+                        availablePlatforms.forEach { platform ->
+                            val checked = platform in filter.platforms
                             DropdownMenuItem(
-                                text = { Text(filterAppLabel(pkg)) },
+                                text = { Text(filterPlatformLabel(platform)) },
                                 leadingIcon = {
                                     Checkbox(
                                         checked = checked,
                                         onCheckedChange = null
                                     )
                                 },
-                                onClick = { onToggleApp(pkg) }
+                                onClick = { onTogglePlatform(platform) }
                             )
                         }
                     }
@@ -783,12 +780,14 @@ private fun IndexingProgressEntryButton(
     onClick: () -> Unit
 ) {
     val overallPercent = state.overallProgressPercent.roundToInt().coerceIn(0, 100)
+    val isWaitingForPolicy = !state.isRunning && !state.isPaused && state.isAnyWaitingForPolicy
+    val isCalmPending = (state.isPaused || isWaitingForPolicy) && !state.isModelDownloading
     val isActiveOrPending = state.isRunning || state.isPaused || state.pendingTotalCount > 0
 
     Surface(
         onClick = onClick,
         shape = RoundedCornerShape(16.dp),
-        color = if (state.isPaused) {
+        color = if (isCalmPending) {
             MaterialTheme.colorScheme.secondaryContainer
         } else if (isActiveOrPending) {
             MaterialTheme.colorScheme.primaryContainer
@@ -819,14 +818,16 @@ private fun IndexingProgressEntryButton(
                     }
                 }
                 Text(
-                    text = if (state.isPaused && !state.isModelDownloading) {
-                        stringResource(R.string.search_progress_paused_short, overallPercent)
-                    } else {
-                        "$overallPercent%"
+                    text = when {
+                        state.isPaused && !state.isModelDownloading ->
+                            stringResource(R.string.search_progress_paused_short, overallPercent)
+                        isWaitingForPolicy ->
+                            stringResource(R.string.search_progress_waiting_short, overallPercent)
+                        else -> "$overallPercent%"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (state.isPaused && !state.isModelDownloading) {
+                    color = if (isCalmPending) {
                         MaterialTheme.colorScheme.onSecondaryContainer
                     } else {
                         MaterialTheme.colorScheme.onPrimaryContainer
@@ -900,7 +901,19 @@ private fun IndexingProgressSheetContent(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(stringResource(R.string.search_index_resume))
                 }
-            } else if (state.isRunning || state.pendingTotalCount > 0) {
+            } else if (state.isRunning) {
+                FilledTonalButton(onClick = onPause) {
+                    Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.search_index_pause))
+                }
+            } else if (state.isAnyWaitingForPolicy) {
+                FilledTonalButton(onClick = onResume) {
+                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(stringResource(R.string.search_index_start_manual))
+                }
+            } else if (state.pendingTotalCount > 0) {
                 FilledTonalButton(onClick = onPause) {
                     Icon(Icons.Default.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -927,7 +940,9 @@ private fun IndexingProgressSheetContent(
                 !state.isModelReady -> stringResource(R.string.search_pipeline_need_model)
                 state.isPaused && state.pendingTextCount > 0 -> stringResource(R.string.search_pipeline_paused)
                 state.isModelInitializing && state.pendingTextCount > 0 -> stringResource(R.string.search_index_stage_loading_model)
-                state.isTextRunning -> stringResource(R.string.search_pipeline_running_gpu)
+                state.isTextRunning -> runningBackendSubtitle(state.activeBackend)
+                state.isSemanticWaitingForPolicy && state.pendingTextCount > 0 ->
+                    semanticWaitingSubtitle(state.autoIndexMode)
                 state.pendingTextCount == 0 -> stringResource(R.string.search_pipeline_done)
                 else -> stringResource(R.string.search_pipeline_queued)
             },
@@ -948,7 +963,9 @@ private fun IndexingProgressSheetContent(
                         state.isPaused && (state.pendingDownloadCount > 0 || state.pendingOcrCount > 0) ->
                             stringResource(R.string.search_pipeline_paused)
                         state.isDownloadRunning -> stringResource(R.string.search_pipeline_downloading_ocr)
-                        state.pendingDownloadCount == 0 -> stringResource(R.string.search_pipeline_done)
+                        state.isImageWaitingForPolicy -> imageWaitingSubtitle(state.imageAutoIndexMode)
+                        state.pendingDownloadCount == 0 && state.pendingOcrCount == 0 ->
+                            stringResource(R.string.search_pipeline_done)
                         else -> stringResource(R.string.search_pipeline_queued)
                     }
                 )
@@ -971,7 +988,9 @@ private fun IndexingProgressSheetContent(
             statusSubtitle = when {
                 !state.isModelReady -> stringResource(R.string.search_pipeline_need_model)
                 state.isPaused && state.pendingImageVecCount > 0 -> stringResource(R.string.search_pipeline_paused)
-                state.isImageVecRunning -> stringResource(R.string.search_pipeline_running_gpu)
+                state.isImageVecRunning -> runningBackendSubtitle(state.activeBackend)
+                state.isSemanticWaitingForPolicy && state.pendingImageVecCount > 0 ->
+                    semanticWaitingSubtitle(state.autoIndexMode)
                 state.isWaitingForTextBeforeImageVec -> stringResource(R.string.search_pipeline_waiting_text)
                 state.pendingImageVecCount == 0 -> stringResource(R.string.search_pipeline_done)
                 else -> stringResource(R.string.search_pipeline_waiting_download)
@@ -1036,6 +1055,28 @@ private fun IndexingProgressSheetContent(
         }
         Spacer(modifier = Modifier.height(16.dp))
     }
+}
+
+@Composable
+private fun runningBackendSubtitle(activeBackend: String): String {
+    val backend = SemanticBackendDisplay.normalizeResolvedBackend(activeBackend)
+    return if (backend != null) {
+        stringResource(R.string.search_pipeline_running_backend, backend)
+    } else {
+        stringResource(R.string.search_pipeline_running)
+    }
+}
+
+@Composable
+private fun semanticWaitingSubtitle(mode: SemanticAutoIndexMode): String = when (mode) {
+    SemanticAutoIndexMode.CHARGING_ONLY -> stringResource(R.string.search_pipeline_waiting_charging)
+    SemanticAutoIndexMode.OFF, SemanticAutoIndexMode.ON -> stringResource(R.string.search_pipeline_auto_off)
+}
+
+@Composable
+private fun imageWaitingSubtitle(mode: ImageAutoIndexMode): String = when (mode) {
+    ImageAutoIndexMode.WIFI_ONLY -> stringResource(R.string.search_pipeline_waiting_wifi)
+    ImageAutoIndexMode.OFF, ImageAutoIndexMode.ON -> stringResource(R.string.search_pipeline_image_auto_off)
 }
 
 @Composable

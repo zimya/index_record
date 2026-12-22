@@ -20,12 +20,12 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
     val records by viewModel.recordsFlow.collectAsState()
     val isInitialLoaded by viewModel.isInitialLoaded.collectAsState()
     val filter by viewModel.filter.collectAsState()
-    val availableApps by viewModel.availableAppsFlow.collectAsState(initial = emptyList())
+    val availablePlatforms by viewModel.availablePlatformsFlow.collectAsState(initial = emptyList())
     val availableTypes by viewModel.availableTypesFlow.collectAsState(initial = emptyList())
     val rawPendingCount by viewModel.rawPendingCountFlow.collectAsState(initial = 0L)
     val syncProgress by viewModel.syncProgress.collectAsState()
 
-    val navigation: DetailNavigationViewModel = viewModel()
+    val navigation: DetailNavigationViewModel = viewModel(key = "home_detail_nav")
     val homeListState = rememberLazyListState()
     var showFilterSheet by remember { mutableStateOf(false) }
 
@@ -39,6 +39,7 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
             listState = homeListState,
             rawPendingCount = rawPendingCount,
             syncProgress = syncProgress,
+            onDismissPending = viewModel::dismissPendingRawData,
             onItemClick = { navigation.push(it) }
         )
     }
@@ -46,13 +47,13 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
     if (showFilterSheet) {
         FilterBottomSheet(
             filter = filter,
-            availableApps = availableApps,
+            availablePlatforms = availablePlatforms,
             availableTypes = availableTypes,
             onDismiss = { showFilterSheet = false },
-            onApply = { start, end, apps, types ->
+            onApply = { start, end, platforms, types ->
                 val normalized = if (start != null && end != null && start > end) end to start else start to end
                 viewModel.updateTimeRange(normalized.first, normalized.second)
-                viewModel.updateApps(apps)
+                viewModel.updatePlatforms(platforms)
                 viewModel.updateTypes(types)
                 showFilterSheet = false
             },

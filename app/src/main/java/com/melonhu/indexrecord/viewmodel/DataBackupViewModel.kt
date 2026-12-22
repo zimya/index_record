@@ -2,9 +2,11 @@ package com.melonhu.indexrecord.viewmodel
 
 import android.app.Application
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.melonhu.indexrecord.BuildConfig
+import com.melonhu.indexrecord.logic.AutoBackupRunner
 import com.melonhu.indexrecord.logic.BackupErrorReason
 import com.melonhu.indexrecord.logic.BackupException
 import com.melonhu.indexrecord.logic.DataProcessor
@@ -13,34 +15,88 @@ import com.melonhu.indexrecord.logic.DatabaseClearResult
 import com.melonhu.indexrecord.logic.DatabaseExportResult
 import com.melonhu.indexrecord.logic.DatabaseImportResult
 import com.melonhu.indexrecord.logic.DatabaseOverview
+import com.melonhu.indexrecord.logic.RecordExportManager
+import com.melonhu.indexrecord.logic.export.ArchiveExportResult
+import com.melonhu.indexrecord.logic.export.MarkdownZipExportResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 internal sealed interface DataBackupError {
     data class Backup(val reason: BackupErrorReason) : DataBackupError
     data class Io(val message: String) : DataBackupError
 }
 
+internal data class BackupProgress(val processed: Int, val total: Int)
+
+internal enum class ExportKind {
+    DATABASE,
+    MARKDOWN,
+    DELTA_ARCHIVE
+}
+
+internal sealed interface StagedExportPayload {
+    data class Database(val result: DatabaseExportResult) : StagedExportPayload
+    data class Markdown(val result: MarkdownZipExportResult) : StagedExportPayload
+    data class Archive(val result: ArchiveExportResult) : StagedExportPayload
+}
+
+internal data class StagedExport(
+    val kind: ExportKind,
+    val suggestedFileName: String,
+    val file: File,
+    val sizeBytes: Long,
+    val payload: StagedExportPayload
+)
+
+internal enum class ImportStage {
+    COPYING,
+    IMPORTING
+}
+
 internal sealed interface DataBackupOperationState {
     object Idle : DataBackupOperationState
-    object Exporting : DataBackupOperationState
-    object Importing : DataBackupOperationState
+    data class Preparing(val kind: ExportKind, val progress: BackupProgress? = null) : DataBackupOperationState
+    data class ReadyToSave(val staged: StagedExport, val autoLaunch: Boolean = true) : DataBackupOperationState
+    data class Saving(
+        val kind: ExportKind,
+        val copiedBytes: Long = 0L,
+        val totalBytes: Long = 0L
+    ) : DataBackupOperationState
+    data class Importing(
+        val stage: ImportStage = ImportStage.COPYING,
+        val progress: BackupProgress? = null,
+        val copiedBytes: Long = 0L,
+        val totalBytes: Long = 0L
+    ) : DataBackupOperationState
     object Clearing : DataBackupOperationState
     data class ExportSuccess(val result: DatabaseExportResult) : DataBackupOperationState
     data class ImportSuccess(val result: DatabaseImportResult) : DataBackupOperationState
     data class ClearSuccess(val result: DatabaseClearResult) : DataBackupOperationState
-    data class Error(val error: DataBackupError) : DataBackupOperationState
+    data class FailedRawCleared(val count: Long) : DataBackupOperationState
+    data class MarkdownExported(val result: MarkdownZipExportResult) : DataBackupOperationState
+    data class ArchiveExported(val result: ArchiveExportResult) : DataBackupOperationState
+    data class Error(val error: DataBackupError) : DataBackupErrorStateMarker, DataBackupOperationState
 
-    val isBusy: Boolean get() = this is Exporting || this is Importing || this is Clearing
+    val isBusy: Boolean
+        get() = this is Preparing || this is Saving || this is Importing || this is Clearing
 }
+
+private interface DataBackupErrorStateMarker
 
 internal class DataBackupViewModel(application: Application) : AndroidViewModel(application) {
     private val manager = DatabaseBackupManager()
+    private val exportManager = RecordExportManager(application)
 
     private val _overview = MutableStateFlow<DatabaseOverview?>(null)
     val overview: StateFlow<DatabaseOverview?> = _overview.asStateFlow()
@@ -48,11 +104,222 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
     private val _includeRawData = MutableStateFlow(false)
     val includeRawData: StateFlow<Boolean> = _includeRawData.asStateFlow()
 
+    private val _autoBackupEnabled = MutableStateFlow(false)
+    val autoBackupEnabled: StateFlow<Boolean> = _autoBackupEnabled.asStateFlow()
+
     private val _operationState = MutableStateFlow<DataBackupOperationState>(DataBackupOperationState.Idle)
     val operationState: StateFlow<DataBackupOperationState> = _operationState.asStateFlow()
 
     init {
+        _autoBackupEnabled.value = AutoBackupRunner.isEnabled(application)
         refreshOverview()
+    }
+
+    fun setAutoBackupEnabled(enabled: Boolean) {
+        AutoBackupRunner.setEnabled(getApplication(), enabled)
+        _autoBackupEnabled.value = enabled
+    }
+
+    /** 三种 zip 导出统一走「先打包到私有 cacheDir -> 完成后打开 CreateDocument 写入」。 */
+    fun startDatabaseExport() {
+        val includeRaw = _includeRawData.value
+        startStagedExport(
+            kind = ExportKind.DATABASE,
+            fileNamePrefix = "index_record_backup"
+        ) { stream, onProgress ->
+            val result = manager.exportZip(
+                outputStream = stream,
+                includeRawData = includeRaw,
+                appVersionName = BuildConfig.VERSION_NAME,
+                appVersionCode = BuildConfig.VERSION_CODE,
+                onProgress = onProgress
+            )
+            StagedExportPayload.Database(result)
+        }
+    }
+
+    fun startMarkdownExport() {
+        startStagedExport(
+            kind = ExportKind.MARKDOWN,
+            fileNamePrefix = "index_record_markdown"
+        ) { stream, onProgress ->
+            val result = exportManager.exportMarkdownZip(stream, onProgress = onProgress)
+            StagedExportPayload.Markdown(result)
+        }
+    }
+
+    fun startDeltaArchiveExport() {
+        val includeRaw = _includeRawData.value
+        startStagedExport(
+            kind = ExportKind.DELTA_ARCHIVE,
+            fileNamePrefix = "index_record_backup_delta"
+        ) { stream, onProgress ->
+            val result = exportManager.exportArchive(
+                outputStream = stream,
+                incremental = true,
+                includeRawData = includeRaw,
+                saveCursor = false,
+                onProgress = onProgress
+            )
+            StagedExportPayload.Archive(result)
+        }
+    }
+
+    fun markSavePickerLaunched() {
+        val current = _operationState.value
+        if (current is DataBackupOperationState.ReadyToSave && current.autoLaunch) {
+            _operationState.value = current.copy(autoLaunch = false)
+        }
+    }
+
+    fun saveStagedToUri(uri: Uri) {
+        val ready = _operationState.value as? DataBackupOperationState.ReadyToSave ?: return
+        val staged = ready.staged
+        _operationState.value = DataBackupOperationState.Saving(staged.kind, 0L, staged.sizeBytes)
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                try {
+                    runCatching {
+                        val resolver = getApplication<Application>().contentResolver
+                        val output = resolver.openOutputStream(uri)
+                            ?: throw IOException("Unable to open target file")
+                        output.use { dest ->
+                            staged.file.inputStream().use { src ->
+                                copyStreamWithProgress(src, dest, staged.sizeBytes) { copied, total ->
+                                    _operationState.value = DataBackupOperationState.Saving(
+                                        kind = staged.kind,
+                                        copiedBytes = copied,
+                                        totalBytes = total
+                                    )
+                                }
+                            }
+                        }
+                        if (staged.payload is StagedExportPayload.Archive) {
+                            exportManager.commitArchiveCursor(staged.payload.result.cursor)
+                        }
+                        staged.payload
+                    }
+                } finally {
+                    runCatching { staged.file.delete() }
+                }
+            }
+            outcome.fold(
+                onSuccess = { payload ->
+                    _operationState.value = when (payload) {
+                        is StagedExportPayload.Database -> DataBackupOperationState.ExportSuccess(payload.result)
+                        is StagedExportPayload.Markdown -> DataBackupOperationState.MarkdownExported(payload.result)
+                        is StagedExportPayload.Archive -> DataBackupOperationState.ArchiveExported(payload.result)
+                    }
+                    refreshOverview()
+                },
+                onFailure = { error ->
+                    _operationState.value = DataBackupOperationState.Error(mapError(error))
+                }
+            )
+        }
+    }
+
+    fun discardStaged() {
+        val ready = _operationState.value as? DataBackupOperationState.ReadyToSave ?: return
+        _operationState.value = DataBackupOperationState.Idle
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { ready.staged.file.delete() }
+        }
+    }
+
+    private fun startStagedExport(
+        kind: ExportKind,
+        fileNamePrefix: String,
+        build: (java.io.OutputStream, (Int, Int) -> Unit) -> StagedExportPayload
+    ) {
+        val current = _operationState.value
+        if (current.isBusy) return
+        if (current is DataBackupOperationState.ReadyToSave) {
+            runCatching { current.staged.file.delete() }
+        }
+
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val suggestedName = "${fileNamePrefix}_$stamp.zip"
+        _operationState.value = DataBackupOperationState.Preparing(kind)
+        val reporter = throttledProgress { DataBackupOperationState.Preparing(kind, it) }
+
+        viewModelScope.launch {
+            val outcome = withContext(Dispatchers.IO) {
+                val dir = stagingDir()
+                cleanupDirectory(dir)
+                val tempFile = File(dir, "staged_${System.nanoTime()}.zip")
+                runCatching {
+                    tempFile.outputStream().use { stream ->
+                        val payload = build(stream, reporter)
+                        stream.flush()
+                        StagedExport(
+                            kind = kind,
+                            suggestedFileName = suggestedName,
+                            file = tempFile,
+                            sizeBytes = tempFile.length(),
+                            payload = payload
+                        )
+                    }
+                }.onFailure {
+                    runCatching { tempFile.delete() }
+                }
+            }
+            outcome.fold(
+                onSuccess = { staged ->
+                    _operationState.value = DataBackupOperationState.ReadyToSave(staged, autoLaunch = true)
+                },
+                onFailure = { error ->
+                    _operationState.value = DataBackupOperationState.Error(mapError(error))
+                }
+            )
+        }
+    }
+
+    private fun copyStreamWithProgress(
+        source: InputStream,
+        dest: OutputStream,
+        totalBytes: Long,
+        onProgress: (Long, Long) -> Unit
+    ) {
+        val buffer = ByteArray(COPY_BUFFER_BYTES)
+        var copied = 0L
+        var lastEmitAt = 0L
+        var lastEmitBytes = -1L
+        while (true) {
+            val read = source.read(buffer)
+            if (read < 0) break
+            dest.write(buffer, 0, read)
+            copied += read
+            val now = System.currentTimeMillis()
+            val isEnd = totalBytes > 0L && copied >= totalBytes
+            if (isEnd || copied - lastEmitBytes >= COPY_PROGRESS_STEP || now - lastEmitAt >= 120L) {
+                lastEmitAt = now
+                lastEmitBytes = copied
+                onProgress(copied, totalBytes)
+            }
+        }
+        dest.flush()
+        onProgress(copied, if (totalBytes > 0L) maxOf(totalBytes, copied) else copied)
+    }
+
+    private fun queryFileSize(uri: Uri): Long {
+        val resolver = getApplication<Application>().contentResolver
+        return runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) return@use 0L
+                val index = cursor.getColumnIndex(OpenableColumns.SIZE)
+                if (index >= 0 && !cursor.isNull(index)) cursor.getLong(index).coerceAtLeast(0L) else 0L
+            } ?: 0L
+        }.getOrDefault(0L)
+    }
+
+    private fun stagingDir(): File =
+        File(getApplication<Application>().cacheDir, STAGING_DIR_NAME).apply { mkdirs() }
+
+    private fun cleanupDirectory(dir: File) {
+        dir.listFiles()?.forEach { file ->
+            runCatching { file.delete() }
+        }
     }
 
     fun setIncludeRawData(enabled: Boolean) {
@@ -70,29 +337,63 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun exportToUri(uri: Uri) {
+    private fun throttledProgress(
+        buildState: (BackupProgress) -> DataBackupOperationState
+    ): (Int, Int) -> Unit {
+        var lastEmitAt = 0L
+        var lastEmitCount = -1
+        return { processed, total ->
+            val now = System.currentTimeMillis()
+            val isEdge = processed == 0 || (total > 0 && processed >= total)
+            if (isEdge || processed - lastEmitCount >= 100 || now - lastEmitAt >= 120L) {
+                lastEmitAt = now
+                lastEmitCount = processed
+                _operationState.value = buildState(BackupProgress(processed, total))
+            }
+        }
+    }
+
+    fun importFromUri(uri: Uri) {
         if (_operationState.value.isBusy) return
-        val includeRaw = _includeRawData.value
-        _operationState.value = DataBackupOperationState.Exporting
+        val totalBytes = queryFileSize(uri)
+        _operationState.value = DataBackupOperationState.Importing(
+            stage = ImportStage.COPYING,
+            copiedBytes = 0L,
+            totalBytes = totalBytes
+        )
+        val reporter = throttledProgress {
+            DataBackupOperationState.Importing(stage = ImportStage.IMPORTING, progress = it)
+        }
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                runCatching {
-                    val resolver = getApplication<Application>().contentResolver
-                    val output = resolver.openOutputStream(uri)
-                        ?: throw IOException("Unable to open target file")
-                    output.use { stream ->
-                        manager.exportZip(
-                            outputStream = stream,
-                            includeRawData = includeRaw,
-                            appVersionName = BuildConfig.VERSION_NAME,
-                            appVersionCode = BuildConfig.VERSION_CODE
-                        )
+                val dir = stagingDir()
+                cleanupDirectory(dir)
+                val tempFile = File(dir, "import_${System.nanoTime()}.zip")
+                try {
+                    runCatching {
+                        val resolver = getApplication<Application>().contentResolver
+                        val input = resolver.openInputStream(uri)
+                            ?: throw IOException("Unable to open selected file")
+                        input.use { src ->
+                            tempFile.outputStream().use { dest ->
+                                copyStreamWithProgress(src, dest, totalBytes) { copied, total ->
+                                    _operationState.value = DataBackupOperationState.Importing(
+                                        stage = ImportStage.COPYING,
+                                        copiedBytes = copied,
+                                        totalBytes = total
+                                    )
+                                }
+                            }
+                        }
+                        manager.importZipFile(tempFile, onProgress = reporter)
                     }
+                } finally {
+                    runCatching { tempFile.delete() }
                 }
             }
             outcome.fold(
                 onSuccess = { result ->
-                    _operationState.value = DataBackupOperationState.ExportSuccess(result)
+                    _operationState.value = DataBackupOperationState.ImportSuccess(result)
                     refreshOverview()
                 },
                 onFailure = { error ->
@@ -102,25 +403,16 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun importFromUri(uri: Uri) {
+    fun clearFailedRawData() {
         if (_operationState.value.isBusy) return
-        _operationState.value = DataBackupOperationState.Importing
+        _operationState.value = DataBackupOperationState.Clearing
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                runCatching {
-                    val resolver = getApplication<Application>().contentResolver
-                    manager.importZip {
-                        resolver.openInputStream(uri)
-                            ?: throw IOException("Unable to open selected file")
-                    }
-                }
+                runCatching { DataProcessor.clearFailedRawData() }
             }
             outcome.fold(
-                onSuccess = { result ->
-                    if (result.rawDataInserted > 0) {
-                        DataProcessor.requestProcessing()
-                    }
-                    _operationState.value = DataBackupOperationState.ImportSuccess(result)
+                onSuccess = { count ->
+                    _operationState.value = DataBackupOperationState.FailedRawCleared(count)
                     refreshOverview()
                 },
                 onFailure = { error ->
@@ -150,13 +442,28 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
     }
 
     fun dismissResult() {
-        if (!_operationState.value.isBusy) {
+        val current = _operationState.value
+        if (!current.isBusy && current !is DataBackupOperationState.ReadyToSave) {
             _operationState.value = DataBackupOperationState.Idle
+        }
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        val ready = _operationState.value as? DataBackupOperationState.ReadyToSave
+        if (ready != null) {
+            runCatching { ready.staged.file.delete() }
         }
     }
 
     private fun mapError(error: Throwable): DataBackupError = when (error) {
         is BackupException -> DataBackupError.Backup(error.reason)
         else -> DataBackupError.Io(error.message ?: error.javaClass.simpleName)
+    }
+
+    private companion object {
+        const val STAGING_DIR_NAME = "export_staging"
+        const val COPY_BUFFER_BYTES = 256 * 1024
+        const val COPY_PROGRESS_STEP = 512 * 1024L
     }
 }

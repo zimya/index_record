@@ -66,21 +66,28 @@
     >待处理 %1$d（文本 %2$d · 图片 %3$d）</string>
     <string name="search_index_pause">暂停索引</string>
     <string name="search_index_resume">继续索引</string>
+    <string name="search_index_start_manual">开始索引</string>
     <string name="search_index_recheck">重试失败</string>
     <string name="search_index_retry_count">重试失败 (%1$d)</string>
     <string name="search_clear_image_cache">清除图片缓存 (%1$s)</string>
     <string name="search_progress_title">索引进度</string>
     <string name="search_progress_ready_short">已就绪</string>
     <string name="search_progress_paused_short">已暂停 %1$d%%</string>
+    <string name="search_progress_waiting_short">待索引 %1$d%%</string>
     <string name="search_pipeline_text_semantic">文本语义</string>
     <string name="search_pipeline_image_download">图片下载与 OCR</string>
     <string name="search_pipeline_image_semantic">图片语义</string>
-    <string name="search_pipeline_running_gpu">GPU 推理中…</string>
+    <string name="search_pipeline_running">正在推理…</string>
+    <string name="search_pipeline_running_backend">%1$s 推理中…</string>
     <string name="search_pipeline_downloading_ocr">并发下载与 OCR 中…</string>
     <string name="search_pipeline_waiting_text">等待文本语义完成后开始</string>
     <string name="search_pipeline_waiting_download">等待图片下载完成</string>
     <string name="search_pipeline_queued">等待处理</string>
     <string name="search_pipeline_paused">已暂停</string>
+    <string name="search_pipeline_auto_off">自动索引已关闭</string>
+    <string name="search_pipeline_waiting_charging">等待充电时自动索引</string>
+    <string name="search_pipeline_image_auto_off">自动下载与 OCR 已关闭</string>
+    <string name="search_pipeline_waiting_wifi">等待 Wi-Fi 时自动下载与 OCR</string>
     <string name="search_pipeline_done">已完成</string>
     <string name="search_pipeline_ocr_count">OCR %1$d/%2$d</string>
     <string name="search_pipeline_pending_only">待处理 %1$d</string>
@@ -118,8 +125,8 @@
     <string name="filter_time_end">结束：%1$s</string>
     <string name="filter_time_unlimited">不限</string>
     <string name="filter_type">类型</string>
-    <string name="filter_app">应用</string>
-    <string name="filter_select_app_first">请先选择应用</string>
+    <string name="filter_platform">平台</string>
+    <string name="filter_select_platform_first">请先选择平台</string>
     <string name="filter_clear">清除</string>
     <string name="filter_apply">确定</string>
     <string name="filter_select_all">全选</string>
@@ -133,6 +140,7 @@
     <string
         name="sync_retry_pending"
     >待重试：剩余 %1$d 条原始数据已保留</string>
+    <string name="sync_retry_dismiss">关闭提示并忽略这批数据</string>
     <string name="sync_completed">同步完成：本轮已加载 %1$d 条</string>
     <string
         name="sync_in_progress_with_pending"
@@ -165,6 +173,15 @@
     <string name="settings_theme_color_mint_green">薄荷绿</string>
     <string name="settings_theme_color_cyan">天青色</string>
     <string name="settings_theme_color_ice_blue">冰蓝色</string>
+    <string name="settings_app_icon">桌面图标</string>
+    <string name="settings_app_icon_classic">经典修女服</string>
+    <string name="settings_app_icon_christmas">圣诞装</string>
+    <string name="settings_app_icon_nt22r">晚宴礼服</string>
+    <string name="settings_app_icon_pajamas">兔耳睡衣</string>
+    <string name="settings_app_icon_kimono">新年和服</string>
+    <string name="settings_app_icon_cheerleader">大霸星祭</string>
+    <string name="settings_app_icon_applied">图标已切换，部分桌面需要稍等片刻才会刷新</string>
+    <string name="settings_app_icon_failed">无法切换桌面图标，请重试</string>
     <string name="settings_language">语言</string>
     <string name="settings_language_system">跟随系统</string>
     <string name="settings_language_zh_cn">简体中文</string>
@@ -177,6 +194,10 @@
         name="settings_include_replies_stats_desc"
     >开启后将回复和评论纳入本地条目、字数、分布和连续天数统计。</string>
     <string name="settings_section_record">记录</string>
+    <string name="settings_root_mode">Root 模式</string>
+    <string name="settings_root_mode_desc">开启后可以更快地拉取数据</string>
+    <string name="settings_root_mode_denied_title">无法开启 Root 模式</string>
+    <string name="settings_root_mode_denied_message">未获取到 Root 权限，请在 Magisk、KernelSU 或 APatch 中授权后重试。</string>
     <string name="settings_tweet_record_mode">记录推文的形式</string>
     <string name="settings_weibo_record_mode">记录微博的形式</string>
     <string name="settings_threads_record_mode">记录 Threads 的形式</string>
@@ -187,8 +208,37 @@
     <string
         name="settings_section_appearance_desc"
     >主题、语言、多条目默认收起</string>
-    <string name="settings_section_stats_desc">回复和评论统计口径</string>
+    <string name="settings_section_stats_desc">统计口径、图表维度与每周起始日</string>
+    <string name="settings_stats_chart_metric">图表统计维度</string>
+    <string name="settings_stats_metric_count">条目数</string>
+    <string name="settings_stats_metric_words">字数</string>
+    <string name="settings_stats_metric_avg_words">平均字数</string>
+    <string name="settings_stats_week_start">每周起始日</string>
+    <string name="settings_stats_week_start_sunday">周日</string>
+    <string name="settings_stats_week_start_monday">周一</string>
     <string name="settings_section_record_desc">各平台记录形式</string>
+    <string name="settings_section_search">搜索</string>
+    <string name="settings_section_search_desc">搜索索引与图片搜索缓存</string>
+    <string name="settings_search_auto_index">自动索引</string>
+    <string name="settings_search_auto_index_off">关闭</string>
+    <string name="settings_search_auto_index_on">打开</string>
+    <string name="settings_search_auto_index_charging_only">仅充电时</string>
+    <string name="settings_search_image_auto_index">图片自动下载与 OCR</string>
+    <string name="settings_search_image_auto_index_off">关闭</string>
+    <string name="settings_search_image_auto_index_on">开启</string>
+    <string name="settings_search_image_auto_index_wifi_only">仅 Wi-Fi</string>
+    <string name="settings_search_backend">推理加速后端</string>
+    <string name="settings_search_backend_auto">自动</string>
+    <string name="settings_search_backend_auto_with_backend">自动（%1$s）</string>
+    <string name="settings_search_backend_cpu_only">仅 CPU</string>
+    <string name="settings_search_image_cache_limit">图片搜索缓存上限</string>
+    <string name="settings_search_image_cache_unlimited">不限制</string>
+    <string name="settings_search_remember_filters">记住上次筛选条件</string>
+    <string
+        name="settings_search_remember_filters_desc"
+    >开启后将在搜索页自动记住上次选择的平台、类型与搜索来源。</string>
+    <string name="settings_search_result_limit">单次结果数量上限</string>
+    <string name="settings_search_result_limit_value">%1$d 条</string>
 
     <!-- LSPosed Card -->
     <string name="lsposed_active">%1$s 已激活</string>
@@ -249,6 +299,8 @@
     <string name="stats_distribution_records">条目统计分布</string>
     <string name="stats_distribution_records_content_desc">条目分布</string>
     <string name="stats_distribution_total">总量 %1$d 条</string>
+    <string name="stats_distribution_total_words">总量 %1$s 字</string>
+    <string name="stats_distribution_avg_words">均 %1$s 字/条</string>
     <string name="stats_distribution_time">时段分布</string>
     <string name="stats_distribution_time_content_desc">时段分布</string>
     <string name="stats_chart_no_record_period">此时段无阅读记录</string>
@@ -256,8 +308,18 @@
     <string name="stats_range_year">近一年</string>
     <string name="stats_range_month">近一月</string>
     <string name="stats_range_week">近一周</string>
+    <string name="stats_range_12_weeks">近12周</string>
     <string name="stats_other_app">其他</string>
     <string name="stats_chart_count_format">%1$s: %2$d 条 (%3$s%%)</string>
+    <string name="stats_chart_words_format">%1$s: %2$s 字 (%3$s%%)</string>
+    <string name="stats_chart_avg_words_format">%1$s: %2$s 字/条 (%3$d 条)</string>
+    <string name="stats_chart_bar_total_format">%1$s · 共 %2$d 条</string>
+    <string name="stats_chart_bar_total_words_format">%1$s · 共 %2$s 字</string>
+    <string name="stats_chart_bar_avg_words_format">%1$s · 均 %2$s 字/条 (%3$d 条)</string>
+    <string name="stats_peak_hour_format">%1$02d:00 - %2$02d:59 (高峰 %3$d 条)</string>
+    <string name="stats_peak_hour_words_format">%1$02d:00 - %2$02d:59 (高峰 %3$s 字)</string>
+    <string name="stats_peak_hour_avg_words_format">%1$02d:00 - %2$02d:59 (最高均值 %3$s 字/条)</string>
+    <string name="stats_peak_hour_none">暂无时段高峰</string>
 
     <!-- Details -->
     <string name="detail_reading_local">正在读取本地记录…</string>
@@ -329,6 +391,11 @@
     <string name="platform_bilibili">Bilibili</string>
     <string name="type_video">视频</string>
     <string name="type_opus">图文</string>
+    <string name="platform_netease">网易云音乐</string>
+    <string name="type_song">歌曲</string>
+    <string name="type_playlist">歌单</string>
+    <string name="type_album">专辑</string>
+    <string name="type_program">播客</string>
 
     <string name="type_question">问题</string>
     <string name="type_answer">回答</string>
@@ -386,17 +453,46 @@
     <string name="data_export_title">导出数据库</string>
     <string
         name="data_export_desc"
-    >导出为压缩备份文件（.zip），可用于跨设备迁移或存档</string>
+    >导出为 zip 文件，可用于存档</string>
     <string name="data_exporting">正在导出备份…</string>
+    <string name="data_export_saving_file">正在写入所选文件…</string>
+    <string name="data_export_saving_progress">正在写入：%1$s / %2$s (%3$d%%)</string>
+    <string name="data_export_ready_title">压缩包已就绪</string>
+    <string name="data_export_ready_message">已生成 %1$s（%2$s），请选择保存位置。</string>
+    <string name="data_export_choose_location">选择保存位置</string>
+    <string name="data_export_discard">放弃</string>
+    <string name="data_export_markdown_title">导出为 Markdown</string>
+    <string
+        name="data_export_markdown_desc"
+    >每篇内容生成带有 YAML 头信息的 md 文件并打包成 zip</string>
+    <string name="data_exporting_markdown">正在打包 Markdown 压缩包…</string>
+    <string name="data_export_markdown_success_title">Markdown 导出完成</string>
+    <string
+        name="data_export_markdown_success_message"
+    >已导出 %1$d 篇 Markdown（共 %2$d 条，失败 %3$d 篇）。</string>
+    <string name="data_export_delta_title">导出增量备份</string>
+    <string
+        name="data_export_delta_desc"
+    >只打包上次导出之后的新增与变更，体积更小；恢复时需要先导入最近一次完整备份</string>
+    <string name="data_exporting_archive">正在导出增量备份…</string>
+    <string name="data_export_delta_success_title">增量备份完成</string>
+    <string
+        name="data_export_delta_success_message"
+    >记录 %1$d 条、快照 %2$d 条，跳过未变更记录 %3$d 条。\n恢复时请先导入最近一次完整备份，再导入本文件。</string>
+    <string name="data_auto_backup_title">启动时自动备份</string>
+    <string
+        name="data_auto_backup_desc"
+    >距上次备份满 24 小时，启动时自动增量备份到应用目录</string>
     <string name="data_import_title">导入数据库</string>
     <string
         name="data_import_desc"
-    >从备份压缩包增量合并记录与历史快照，不会覆盖现有数据</string>
+    >从备份的 zip 文件导入</string>
     <string name="data_importing">正在导入并合并…</string>
+    <string name="data_import_reading_progress">正在读取：%1$s / %2$s (%3$d%%)</string>
     <string name="data_include_raw_title">导出包含待重试原始数据</string>
     <string
         name="data_include_raw_desc"
-    >开启后一并导出尚未解析或保留重试的原始网络响应，文件体积可能较大。</string>
+    >导出尚未解析的原始网络响应</string>
     <string name="data_export_success_title">导出完成</string>
     <string
         name="data_export_success_message"
@@ -419,6 +515,13 @@
         name="data_error_corrupt_data"
     >备份内容校验失败或已损坏，已回滚本次导入。</string>
     <string name="data_error_io">读写文件失败：%1$s</string>
+    <string name="data_clear_failed_title">清除解析失败数据</string>
+    <string name="data_clear_failed_desc">共 %1$d 条，清除后不会影响已保存的记录和历史快照</string>
+    <string name="data_clear_failed_empty">当前没有解析失败的数据</string>
+    <string name="data_clear_failed_confirm_title">清除解析失败数据？</string>
+    <string name="data_clear_failed_confirm_message">将删除 %1$d 条未解析或解析失败的原始数据，已保存的记录和历史快照不会受到影响。</string>
+    <string name="data_clear_failed_success_title">已清除</string>
+    <string name="data_clear_failed_success_message">已删除 %1$d 条解析失败的原始数据。</string>
     <string name="data_clear_title">清空所有数据</string>
     <string
         name="data_clear_desc"
@@ -459,4 +562,33 @@
     <string name="about_third_party_licenses_title">第三方开源库</string>
     <string name="about_index_image_desc">茵蒂克丝</string>
     <string name="about_link_copied">链接已复制到剪贴板</string>
+    <string name="settings_section_diagnostics">采集诊断</string>
+    <string name="settings_section_diagnostics_desc">漏斗数字与平台健康状态</string>
+    <string name="diagnostics_intro">这里只统计数量和结局，不保存正文。链接在写入前已去掉查询串和数字 ID，导出的诊断包可以直接发给作者。</string>
+    <string name="diagnostics_funnel_title">采集漏斗</string>
+    <string name="diagnostics_stage_hit">命中目标请求</string>
+    <string name="diagnostics_stage_enqueued">写入采集队列</string>
+    <string name="diagnostics_stage_received">应用侧接收</string>
+    <string name="diagnostics_stage_parsed">解析成功</string>
+    <string name="diagnostics_stage_written">写入记录</string>
+    <string name="diagnostics_loss_hint">命中未入队 %1$d · 入队未接收 %2$d · 尚未解析 %3$d</string>
+    <string name="diagnostics_platforms_title">平台状态</string>
+    <string name="diagnostics_platforms_empty">还没有采集记录。回宿主 App 刷一会儿，再回来刷新。</string>
+    <string name="diagnostics_last_success">最后成功 %1$s</string>
+    <string name="diagnostics_host_version">宿主 %1$s</string>
+    <string name="diagnostics_state_ok">正常</string>
+    <string name="diagnostics_state_never">从未成功</string>
+    <string name="diagnostics_state_failing">连续失败</string>
+    <string name="diagnostics_state_empty">解析为空</string>
+    <string name="diagnostics_state_version">升级后待适配</string>
+    <string name="diagnostics_state_stale">长期无成功</string>
+    <string name="diagnostics_export_title">导出诊断包</string>
+    <string name="diagnostics_export_desc">生成 zip（报告 + 日志尾部），链接已脱敏，可直接发给作者</string>
+    <string name="diagnostics_exported">诊断包已导出</string>
+    <string name="diagnostics_export_failed">导出失败：%1$s</string>
+    <string name="diagnostics_clear_title">清空诊断日志</string>
+    <string name="diagnostics_clear_desc">只删除诊断日志，不影响已保存的记录</string>
+    <string name="diagnostics_journal_size">当前诊断日志 %1$s</string>
+    <string name="diagnostics_enabled_title">记录采集日志</string>
+    <string name="diagnostics_enabled_desc">关闭后不再写入新事件，已有日志保留</string>
 </resources>

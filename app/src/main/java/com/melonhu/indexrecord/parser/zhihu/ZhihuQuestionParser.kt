@@ -19,7 +19,9 @@ object ZhihuQuestionParser {
     private val PATTERN_ZHIHU_QUESTION_DETAIL = Pattern.compile(
         "(?:https?://(?:www\\.)?zhihu\\.com/api/v4/questions/(\\d+)/?)|(?:https?://api\\.zhihu\\.com/(?:api/v4/)?questions/(\\d+)/?)"
     )
-    private val PATTERN_ZHIHU_QUESTION_FEEDS = Pattern.compile("https?://api\\.zhihu\\.com/questions/(\\d+)/feeds/?")
+    private val PATTERN_ZHIHU_QUESTION_FEEDS = Pattern.compile(
+        "(?:https?://(?:www\\.)?zhihu\\.com/api/v4/questions/(\\d+)/feeds/?)|(?:https?://api\\.zhihu\\.com/questions/(\\d+)/feeds/?)"
+    )
 
     private val gson = Gson()
 
@@ -32,13 +34,31 @@ object ZhihuQuestionParser {
         return PATTERN_ZHIHU_QUESTION_FEEDS.matcher(cleanUrl).matches()
     }
 
-    fun isAuxiliaryQuestion(record: UniversalRecord): Boolean {
-        if (record.platform != "zhihu" || record.recordType != "question") return false
-        val cleanUrl = record.sourceUrl.substringBefore("?")
+    fun isAuxiliaryQuestion(record: UniversalRecord): Boolean = isAuxiliaryQuestion(
+        platform = record.platform,
+        recordType = record.recordType,
+        sourceUrl = record.sourceUrl,
+        extraMetadata = record.extraMetadata,
+        content = record.content,
+        authorId = record.authorId,
+        authorName = record.authorName
+    )
+
+    internal fun isAuxiliaryQuestion(
+        platform: String,
+        recordType: String,
+        sourceUrl: String,
+        extraMetadata: String,
+        content: String,
+        authorId: String,
+        authorName: String
+    ): Boolean {
+        if (platform != "zhihu" || recordType != "question") return false
+        val cleanUrl = sourceUrl.substringBefore("?")
         if (isQuestionFeeds(cleanUrl)) return true
-        val meta = runCatching { JsonParser.parseString(record.extraMetadata).asJsonObject }.getOrNull()
+        val meta = runCatching { JsonParser.parseString(extraMetadata).asJsonObject }.getOrNull()
         if (meta?.has("is_auxiliary") == true || meta?.has("is_feed_response") == true) return true
-        return record.content.isBlank() && record.authorId.isBlank() && record.authorName.isBlank() && meta?.has("answer_refs") == true
+        return content.isBlank() && authorId.isBlank() && authorName.isBlank() && meta?.has("answer_refs") == true
     }
 
     fun parse(raw: RawData, cleanUrl: String): List<UniversalRecord> {
@@ -112,7 +132,8 @@ object ZhihuQuestionParser {
     private fun parseZhihuQuestionFeeds(raw: RawData, cleanUrl: String): UniversalRecord {
         val matcher = PATTERN_ZHIHU_QUESTION_FEEDS.matcher(cleanUrl)
         if (!matcher.find()) throw Exception("Question feed id not found")
-        val questionId = matcher.group(1) ?: throw Exception("Question feed id not found")
+        val questionId = (matcher.group(1) ?: "").ifBlank { matcher.group(2) ?: "" }
+            .ifBlank { throw Exception("Question feed id not found") }
 
         val jsonParams = JsonParser.parseString(raw.json).asJsonObject
         val dataArray = jsonParams.getAsJsonArray("data")

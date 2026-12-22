@@ -47,7 +47,7 @@ android {
         minSdk = 26
         targetSdk = 34
         versionCode = getGitCommitCount()
-        versionName = "0.9.0"
+        versionName = "0.12.0"
         externalNativeBuild {
             ndkBuild {
                 // Only the bridge is arm64; keep the existing APK ABI splits.

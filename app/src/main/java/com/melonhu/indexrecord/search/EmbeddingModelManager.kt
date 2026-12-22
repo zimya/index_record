@@ -7,6 +7,9 @@ import com.google.ai.edge.litertlm.EmbeddingEngine
 import com.google.ai.edge.litertlm.EmbeddingEngineConfig
 import com.google.ai.edge.litertlm.EmbeddingOptions
 import com.google.ai.edge.litertlm.InputData
+import com.melonhu.indexrecord.settings.RecordSettings
+import com.melonhu.indexrecord.settings.SemanticBackendDisplay
+import com.melonhu.indexrecord.settings.SemanticBackendMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -51,12 +54,17 @@ internal data class ModelDownloadState(
         get() = if (totalBytes <= 0L) 0f else (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
 }
 
-internal class EmbeddingModelManager(private val context: Context) : AutoCloseable {
+internal class EmbeddingModelManager(
+    private val context: Context,
+    private val backendModeFlow: StateFlow<SemanticBackendMode> = RecordSettings.semanticBackendMode
+) : AutoCloseable {
 
     private val inferenceMutex = Mutex()
     private val downloadMutex = Mutex()
     private val downloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var engine: EmbeddingEngine? = null
+    @Volatile
+    private var initializedBackendMode: SemanticBackendMode? = null
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -82,9 +90,11 @@ internal class EmbeddingModelManager(private val context: Context) : AutoCloseab
     private val _downloadState = MutableStateFlow(initialDownloadState())
     val downloadState: StateFlow<ModelDownloadState> = _downloadState.asStateFlow()
 
-    @Volatile
-    var activeBackend: String = BACKEND_UNINITIALIZED
-        private set
+    private val _activeBackend = MutableStateFlow(BACKEND_UNINITIALIZED)
+    val activeBackendFlow: StateFlow<String> = _activeBackend.asStateFlow()
+
+    val activeBackend: String
+        get() = _activeBackend.value
 
     @Volatile
     var lastInitError: String? = null
@@ -229,7 +239,9 @@ internal class EmbeddingModelManager(private val context: Context) : AutoCloseab
                 withContext(Dispatchers.IO) {
                     runCatching { engine?.close() }
                     engine = null
-                    activeBackend = BACKEND_UNINITIALIZED
+                    initializedBackendMode = null
+                    _activeBackend.value = BACKEND_UNINITIALIZED
+                    RecordSettings.setResolvedAutoBackend(null)
                     lastInitError = null
                     lastInferenceError = null
                     modelFile().delete()
@@ -397,8 +409,30 @@ internal class EmbeddingModelManager(private val context: Context) : AutoCloseab
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
+    suspend fun resetIfBackendMismatch() {
+        inferenceMutex.withLock {
+            val desiredMode = backendModeFlow.value
+            if (engine != null && initializedBackendMode != desiredMode) {
+                runCatching { engine?.close() }
+                engine = null
+                initializedBackendMode = null
+                _activeBackend.value = BACKEND_UNINITIALIZED
+            }
+        }
+    }
+
     suspend fun ensureInitialized(): Boolean = inferenceMutex.withLock {
-        if (engine?.isInitialized() == true) return true
+        val desiredMode = backendModeFlow.value
+        val currentEngine = engine
+        if (currentEngine?.isInitialized() == true && initializedBackendMode == desiredMode) {
+            return true
+        }
+        if (currentEngine != null && initializedBackendMode != desiredMode) {
+            runCatching { currentEngine.close() }
+            engine = null
+            initializedBackendMode = null
+            _activeBackend.value = BACKEND_UNINITIALIZED
+        }
         if (!isModelDownloaded()) {
             lastInitError = null
             return false
@@ -407,13 +441,22 @@ internal class EmbeddingModelManager(private val context: Context) : AutoCloseab
             try {
                 val modelFile = modelFile()
                 val cacheDir = File(context.cacheDir, "litert_cache").apply { mkdirs() }
-                val initialized = tryInitializeWithBackend(modelFile, cacheDir, useGpu = true)
-                    ?: tryInitializeWithBackend(modelFile, cacheDir, useGpu = false)
+                val initialized = when (desiredMode) {
+                    SemanticBackendMode.AUTO ->
+                        tryInitializeWithBackend(modelFile, cacheDir, useGpu = true)
+                            ?: tryInitializeWithBackend(modelFile, cacheDir, useGpu = false)
+                    SemanticBackendMode.CPU_ONLY ->
+                        tryInitializeWithBackend(modelFile, cacheDir, useGpu = false)
+                }
                 if (initialized != null) {
                     engine = initialized.first
-                    activeBackend = initialized.second
+                    _activeBackend.value = initialized.second
+                    initializedBackendMode = desiredMode
                     lastInitError = null
-                    Log.i(TAG, "EmbeddingGemma 2 initialized on backend=$activeBackend")
+                    if (desiredMode == SemanticBackendMode.AUTO) {
+                        RecordSettings.setResolvedAutoBackend(initialized.second)
+                    }
+                    Log.i(TAG, "EmbeddingGemma 2 initialized on backend=$activeBackend (mode=$desiredMode)")
                     true
                 } else {
                     false
@@ -453,12 +496,15 @@ internal class EmbeddingModelManager(private val context: Context) : AutoCloseab
         }
     }
 
-    suspend fun embedDocument(title: String, body: String): FloatArray? {
+    suspend fun embedDocument(title: String, body: String): FloatArray? =
+        embedDocumentChunk(title, body)
+
+    suspend fun embedDocumentChunk(title: String, chunkText: String): FloatArray? {
         if (!ensureInitialized()) return null
         val cleanTitle = title.trim().take(MAX_TITLE_CHARS).ifBlank { "none" }
-        val cleanBody = body.trim()
-        for (limit in intArrayOf(MAX_DOC_CHARS, 360, 160)) {
-            val prompt = "title: $cleanTitle | text: ${cleanBody.take(limit)}"
+        val cleanChunk = chunkText.trim()
+        for (limit in intArrayOf(MAX_DOC_CHARS, 320, 160)) {
+            val prompt = "title: $cleanTitle | text: ${cleanChunk.take(limit)}"
             val result = computeSingle(listOf(InputData.Text(prompt)))
             if (result != null) return result
         }
@@ -505,7 +551,8 @@ internal class EmbeddingModelManager(private val context: Context) : AutoCloseab
         downloadScope.cancel()
         runCatching { engine?.close() }
         engine = null
-        activeBackend = BACKEND_UNINITIALIZED
+        initializedBackendMode = null
+        _activeBackend.value = BACKEND_UNINITIALIZED
     }
 
     companion object {
@@ -517,11 +564,11 @@ internal class EmbeddingModelManager(private val context: Context) : AutoCloseab
         const val EXPECTED_MODEL_SHA256 =
             "92dcbea108899e5d6e30d919b0744f90d9967e80c67a4ab5503ac16d54f62eb0"
         private const val MAX_TITLE_CHARS = 120
-        private const val MAX_DOC_CHARS = 700
+        private const val MAX_DOC_CHARS = TextChunker.CHUNK_SIZE
         private const val MAX_QUERY_CHARS = 300
 
         const val BACKEND_UNINITIALIZED = "UNINITIALIZED"
-        const val BACKEND_GPU = "GPU"
-        const val BACKEND_CPU = "CPU"
+        const val BACKEND_GPU = SemanticBackendDisplay.BACKEND_GPU
+        const val BACKEND_CPU = SemanticBackendDisplay.BACKEND_CPU
     }
 }

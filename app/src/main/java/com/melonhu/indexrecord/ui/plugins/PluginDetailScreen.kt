@@ -1,7 +1,14 @@
 package com.melonhu.indexrecord.ui.plugins
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -9,26 +16,35 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.CheckCircle
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.material.icons.outlined.HourglassEmpty
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.VerifiedUser
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -36,12 +52,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.plugin.InstalledPlugin
 import com.melonhu.indexrecord.plugin.PluginPreferencesStore
+import com.melonhu.indexrecord.plugin.PluginTrustLevel
+import com.melonhu.indexrecord.ui.components.DetailTopAppBar
 import com.melonhu.indexrecord.ui.settings.SettingsDropdownRow
+import com.melonhu.indexrecord.ui.settings.SettingsSwitchRow
+import com.melonhu.indexrecord.ui.util.rememberAppHapticFeedback
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PluginDetailScreen(
     plugin: InstalledPlugin,
@@ -56,110 +81,324 @@ fun PluginDetailScreen(
     onUninstall: () -> Unit
 ) {
     var confirmUninstall by remember { mutableStateOf(false) }
+    val appHaptics = rememberAppHapticFeedback()
+    val context = LocalContext.current
+
+    val copyWithToast: (String, String) -> Unit = { label, value ->
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, value))
+        Toast.makeText(context, "已复制$label", Toast.LENGTH_SHORT).show()
+    }
+
+    val trustLabel = when (plugin.trustLevel) {
+        PluginTrustLevel.OFFICIAL -> "官方"
+        PluginTrustLevel.VERIFIED -> "认证"
+        PluginTrustLevel.LOCAL -> "本地"
+    }
+    val isEnabled = plugin.enabled && plugin.trustConfirmed
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            TopAppBar(
-                title = { Text(plugin.manifest.name) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
+            DetailTopAppBar(
+                title = "插件详情",
+                onBack = onBack,
+                actions = {
+                    IconButton(onClick = { confirmUninstall = true }) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "卸载插件",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             )
         }
     ) { padding ->
         Column(
-            verticalArrangement = Arrangement.spacedBy(12.dp),
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
                 .verticalScroll(rememberScrollState())
-                .padding(16.dp)
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // 1. Overview & Enable
-            Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // 1. Expressive Hero Header Card
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.36f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("版本 v${plugin.versionName} (${plugin.versionCode})", style = MaterialTheme.typography.titleSmall)
-                            Text("作者：${plugin.manifest.author.ifBlank { "未知" }} · 协议 v${plugin.manifest.protocolVersion}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        InstalledPluginIcon(
+                            packageName = plugin.packageName,
+                            size = 64.dp,
+                            cornerRadius = 18.dp
+                        )
+                        Spacer(Modifier.width(16.dp))
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = plugin.manifest.name,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                ExpressivePill(
+                                    text = trustLabel,
+                                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                    contentColor = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = "v${plugin.versionName}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (plugin.manifest.author.isNotBlank()) {
+                                    Text(
+                                        text = "· ${plugin.manifest.author}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
                         }
+                        Spacer(Modifier.width(8.dp))
                         Switch(
-                            checked = plugin.enabled && plugin.trustConfirmed,
-                            onCheckedChange = onToggleEnabled,
+                            checked = isEnabled,
+                            onCheckedChange = {
+                                appHaptics.toggle(it)
+                                onToggleEnabled(it)
+                            },
                             enabled = plugin.protocolCompatible
                         )
                     }
+
                     if (plugin.manifest.description.isNotBlank()) {
-                        Text(plugin.manifest.description, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            text = plugin.manifest.description,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(onClick = onSyncNow, enabled = plugin.enabled && plugin.trustConfirmed) {
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Button(
+                            onClick = onSyncNow,
+                            enabled = isEnabled,
+                            shape = RoundedCornerShape(20.dp),
+                            contentPadding = PaddingValues(vertical = 12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
                             Text("立即同步")
                         }
-                        OutlinedButton(onClick = { confirmUninstall = true }) {
-                            Text("卸载插件")
-                        }
-                    }
-                }
-            }
-
-            // 2. LSPosed Scope Status
-            Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    val statusTitle = when {
-                        !plugin.runtimeStatus.reachable -> "LSPosed 状态未知（待唤醒插件查询）"
-                        plugin.runtimeStatus.lsposedActive -> "LSPosed 已激活 (${plugin.runtimeStatus.frameworkName.ifBlank { "LSPosed" }})"
-                        else -> "未在 LSPosed 中激活该插件"
-                    }
-                    Text(statusTitle, style = MaterialTheme.typography.titleSmall)
-                    plugin.manifest.platforms.flatMap { it.targetPackages }.forEach { target ->
-                        val installed = target.packageName in installedTargetPackages
-                        val scoped = target.packageName in plugin.runtimeStatus.activeScopes
-                        Row(
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth()
+                        FilledTonalButton(
+                            onClick = onOpenLsposed,
+                            shape = RoundedCornerShape(20.dp),
+                            contentPadding = PaddingValues(vertical = 12.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(target.label.ifBlank { target.packageName }, style = MaterialTheme.typography.bodyMedium)
-                                Text(target.packageName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            }
-                            Text(
-                                text = when {
-                                    scoped -> "已勾选作用域"
-                                    !installed -> "目标应用未安装"
-                                    else -> "未勾选"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (scoped) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Icon(Icons.Outlined.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("LSPosed")
                         }
-                    }
-                    OutlinedButton(onClick = onOpenLsposed) {
-                        Text("打开 LSPosed 管理器配置作用域")
                     }
                 }
             }
 
-            // 3. Declarative Plugin Settings
-            if (plugin.manifest.settings.isNotEmpty()) {
-                Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("采集与解析设置", style = MaterialTheme.typography.titleSmall)
-                        plugin.manifest.settings.forEach { setting ->
-                            val currentVal = PluginPreferencesStore.getPluginSetting(
-                                plugin.pluginId, setting.key, setting.defaultValue
+            // Optional Circuit Breaker / Error Alert Banner
+            if (plugin.circuitOpen || plugin.lastError != null) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (plugin.circuitOpen) "解析已熔断" else "解析异常",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                fontWeight = FontWeight.SemiBold
                             )
-                            if (setting.options.isNotEmpty()) {
-                                val selectedOpt = setting.options.firstOrNull { it.value == currentVal }
-                                    ?: setting.options.first()
+                            plugin.lastError?.takeIf { it.isNotBlank() }?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = onResetCircuit,
+                            shape = RoundedCornerShape(16.dp),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("重置")
+                        }
+                    }
+                }
+            }
+
+            // 2. Scope & LSPosed Section
+            DetailSectionGroup(title = "作用域") {
+                val (statusIcon, statusLabel, statusTint) = when {
+                    !plugin.runtimeStatus.reachable -> Triple(
+                        Icons.Outlined.HourglassEmpty,
+                        "待连接",
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    plugin.runtimeStatus.lsposedActive -> Triple(
+                        Icons.Outlined.CheckCircle,
+                        "已激活",
+                        MaterialTheme.colorScheme.primary
+                    )
+                    else -> Triple(
+                        Icons.Outlined.WarningAmber,
+                        "未激活",
+                        MaterialTheme.colorScheme.error
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = statusIcon,
+                            contentDescription = null,
+                            tint = statusTint,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = plugin.runtimeStatus.frameworkName.ifBlank { "LSPosed" },
+                            style = MaterialTheme.typography.bodyLarge,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                    ExpressivePill(
+                        text = statusLabel,
+                        containerColor = statusTint.copy(alpha = 0.12f),
+                        contentColor = statusTint
+                    )
+                }
+
+                val targets = plugin.manifest.platforms.flatMap { it.targetPackages }
+                targets.forEach { target ->
+                    HorizontalDivider(
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    )
+                    val installed = target.packageName in installedTargetPackages
+                    val scoped = target.packageName in plugin.runtimeStatus.activeScopes
+                    val (pillText, pillBg, pillFg) = when {
+                        scoped -> Triple(
+                            "已勾选",
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        !installed -> Triple(
+                            "未安装",
+                            MaterialTheme.colorScheme.surfaceContainerHighest,
+                            MaterialTheme.colorScheme.outline
+                        )
+                        else -> Triple(
+                            "未勾选",
+                            MaterialTheme.colorScheme.surfaceContainerHighest,
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = target.label.ifBlank { target.packageName },
+                                style = MaterialTheme.typography.bodyLarge,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = target.packageName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        ExpressivePill(text = pillText, containerColor = pillBg, contentColor = pillFg)
+                    }
+                }
+            }
+
+            // 3. Declarative Plugin Settings (when present)
+            if (plugin.manifest.settings.isNotEmpty()) {
+                DetailSectionGroup(title = "采集设置") {
+                    plugin.manifest.settings.forEachIndexed { index, setting ->
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            )
+                        }
+                        val currentVal = PluginPreferencesStore.getPluginSetting(
+                            plugin.pluginId, setting.key, setting.defaultValue
+                        )
+                        if (setting.options.isNotEmpty()) {
+                            val selectedOpt = setting.options.firstOrNull { it.value == currentVal }
+                                ?: setting.options.first()
+                            Box(modifier = Modifier.padding(horizontal = 4.dp)) {
                                 SettingsDropdownRow(
                                     title = setting.title.ifBlank { setting.key },
                                     selected = selectedOpt,
@@ -167,86 +406,93 @@ fun PluginDetailScreen(
                                     label = { it.label.ifBlank { it.value } },
                                     onSelect = { onSettingChanged(setting.key, it.value) }
                                 )
-                            } else if (setting.type.equals("BOOLEAN", ignoreCase = true)) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(setting.title.ifBlank { setting.key }, style = MaterialTheme.typography.bodyMedium)
-                                    Switch(
-                                        checked = currentVal.equals("true", ignoreCase = true),
-                                        onCheckedChange = { onSettingChanged(setting.key, it.toString()) }
-                                    )
-                                }
+                            }
+                        } else if (setting.type.equals("BOOLEAN", ignoreCase = true)) {
+                            SettingsSwitchRow(
+                                title = setting.title.ifBlank { setting.key },
+                                description = null,
+                                checked = currentVal.equals("true", ignoreCase = true),
+                                onCheckedChange = { onSettingChanged(setting.key, it.toString()) },
+                                modifier = Modifier.padding(horizontal = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 4. Sync Policy
+            DetailSectionGroup(title = "同步") {
+                val rootSupported = plugin.manifest.capabilities.rootPullSupported
+                SettingsSwitchRow(
+                    title = "Root 直拉",
+                    description = if (rootSupported) "后台直接拉取采集队列" else "仅支持广播同步",
+                    checked = plugin.rootPullAuthorized && rootSupported,
+                    enabled = rootSupported,
+                    onCheckedChange = onToggleRootPull,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+
+            // 5. Compact Security & Info
+            DetailSectionGroup(title = "信息") {
+                InfoKeyValueRow(
+                    label = "权限",
+                    trailing = {
+                        if (plugin.hasInternetPermission) {
+                            ExpressivePill(
+                                text = "联网权限",
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.VerifiedUser,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "零权限",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
                     }
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                )
+                InfoCopyRow(
+                    label = "包名",
+                    value = plugin.packageName,
+                    onClick = { copyWithToast("包名", plugin.packageName) }
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                )
+                val shortSha = if (plugin.signingCertSha256.length > 20) {
+                    "${plugin.signingCertSha256.take(11)}…${plugin.signingCertSha256.takeLast(8)}"
+                } else {
+                    plugin.signingCertSha256.ifBlank { "未知" }
                 }
-            }
-
-            // 4. Sync & Root Mode Policy
-            Card(shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("同步与 Root 模式", style = MaterialTheme.typography.titleSmall)
-                    Text(
-                        "采集管线：${plugin.manifest.capabilities.pipelineMode}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("允许 Root 模式直拉队列", style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                if (plugin.manifest.capabilities.rootPullSupported) {
-                                    "开启后在全局 Root 模式下无需唤醒目标应用即可批量拉取"
-                                } else {
-                                    "该插件声明不支持 Root 直拉，将自动使用标准广播同步"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                InfoCopyRow(
+                    label = "签名",
+                    value = shortSha,
+                    monospace = true,
+                    onClick = {
+                        if (plugin.signingCertSha256.isNotBlank()) {
+                            copyWithToast("签名指纹", plugin.signingCertSha256)
                         }
-                        Switch(
-                            checked = plugin.rootPullAuthorized && plugin.manifest.capabilities.rootPullSupported,
-                            onCheckedChange = onToggleRootPull,
-                            enabled = plugin.manifest.capabilities.rootPullSupported
-                        )
                     }
-                }
-            }
-
-            // 5. Security & Circuit Breaker
-            Card(
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("安全审计与运行状态", style = MaterialTheme.typography.titleSmall)
-                    Text("包名：${plugin.packageName}", style = MaterialTheme.typography.bodySmall)
-                    Text("签名 SHA-256：${plugin.signingCertSha256}", style = MaterialTheme.typography.labelSmall)
-                    Text(
-                        if (plugin.declaredPermissions.isEmpty()) "声明权限：无（零权限安全）"
-                        else "声明权限：${plugin.declaredPermissions.joinToString(", ")}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = if (plugin.hasInternetPermission) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (plugin.circuitOpen || plugin.lastError != null) {
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Text(
-                            "解析器状态：${if (plugin.circuitOpen) "已熔断（连续失败 ${plugin.consecutiveFailures} 次）" else "最近错误"}",
-                            color = MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                        plugin.lastError?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
-                        OutlinedButton(onClick = onResetCircuit) { Text("重置熔断状态") }
-                    }
-                }
+                )
             }
 
             Spacer(Modifier.height(16.dp))
@@ -257,16 +503,133 @@ fun PluginDetailScreen(
         AlertDialog(
             onDismissRequest = { confirmUninstall = false },
             title = { Text("卸载「${plugin.manifest.name}」？") },
-            text = { Text("卸载插件仅停止后续采集，不会删除主应用中已存档的历史记录、快照与统计数据。") },
+            text = { Text("仅停止后续采集，已保存的历史记录不会被删除。") },
             confirmButton = {
-                Button(onClick = {
-                    confirmUninstall = false
-                    onUninstall()
-                }) { Text("前往卸载") }
+                Button(
+                    onClick = {
+                        confirmUninstall = false
+                        onUninstall()
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
+                ) { Text("卸载") }
             },
             dismissButton = {
                 TextButton(onClick = { confirmUninstall = false }) { Text("取消") }
             }
+        )
+    }
+}
+
+@Composable
+private fun DetailSectionGroup(
+    title: String,
+    content: @Composable () -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 8.dp)
+        )
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoKeyValueRow(
+    label: String,
+    trailing: @Composable () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        trailing()
+    }
+}
+
+@Composable
+private fun InfoCopyRow(
+    label: String,
+    value: String,
+    monospace: Boolean = false,
+    onClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        Spacer(Modifier.width(16.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f, fill = false)
+        ) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Icon(
+                imageVector = Icons.Outlined.ContentCopy,
+                contentDescription = "复制",
+                tint = MaterialTheme.colorScheme.outline,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+    }
+}
+
+@Composable
+internal fun ExpressivePill(
+    text: String,
+    containerColor: Color,
+    contentColor: Color
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = containerColor
+    ) {
+        Text(
+            text = text,
+            color = contentColor,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
         )
     }
 }

@@ -3,7 +3,15 @@ package com.melonhu.indexrecord.ui.plugins
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -23,23 +31,24 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FileOpen
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Source
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -47,16 +56,16 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -70,14 +79,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.melonhu.indexrecord.R
 import com.melonhu.indexrecord.plugin.InstalledPlugin
 import com.melonhu.indexrecord.plugin.PluginHealthState
 import com.melonhu.indexrecord.plugin.PluginRepoClient
 import com.melonhu.indexrecord.plugin.PluginRepoSource
 import com.melonhu.indexrecord.plugin.PluginTrustLevel
+import com.melonhu.indexrecord.plugin.RemotePluginEntry
+import com.melonhu.indexrecord.ui.components.DetailTopAppBar
+import com.melonhu.indexrecord.ui.util.rememberAppHapticFeedback
 import com.melonhu.indexrecord.viewmodel.BrowseFilter
 import com.melonhu.indexrecord.viewmodel.PluginManagerViewModel
 
@@ -101,9 +119,11 @@ fun PluginManagerScreen(
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var selectedPluginId by rememberSaveable { mutableStateOf<String?>(null) }
+    var lastPlugin by remember { mutableStateOf<InstalledPlugin?>(null) }
     var showRepoDialog by remember { mutableStateOf(false) }
     var trustDialogPlugin by remember { mutableStateOf<InstalledPlugin?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val appHaptics = rememberAppHapticFeedback()
 
     val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.inspectLocalApk(uri)
@@ -123,47 +143,30 @@ fun PluginManagerScreen(
     }
 
     val selectedPlugin = selectedPluginId?.let { id -> installed.firstOrNull { it.pluginId == id } }
-    if (selectedPlugin != null) {
-        BackHandler { selectedPluginId = null }
-        PluginDetailScreen(
-            plugin = selectedPlugin,
-            installedTargetPackages = installedTargets,
-            onBack = { selectedPluginId = null },
-            onToggleEnabled = { enabled ->
-                if (enabled && !selectedPlugin.trustConfirmed) {
-                    trustDialogPlugin = selectedPlugin
-                } else {
-                    viewModel.setPluginEnabled(selectedPlugin.pluginId, enabled)
-                }
-            },
-            onToggleRootPull = { viewModel.setRootPullAuthorized(selectedPlugin.pluginId, it) },
-            onSettingChanged = { key, value -> viewModel.setPluginSetting(selectedPlugin.pluginId, key, value) },
-            onResetCircuit = { viewModel.resetCircuitBreaker(selectedPlugin.pluginId) },
-            onSyncNow = { viewModel.syncSinglePlugin(selectedPlugin) },
-            onOpenLsposed = { viewModel.openLsposedManager() },
-            onUninstall = {
-                viewModel.uninstallPlugin(selectedPlugin.packageName)
-                selectedPluginId = null
-            }
-        )
-    } else {
+    LaunchedEffect(selectedPlugin) {
+        if (selectedPlugin != null) {
+            lastPlugin = selectedPlugin
+        }
+    }
+
+    BackHandler(enabled = selectedPlugin != null) {
+        selectedPluginId = null
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
-                TopAppBar(
-                    title = { Text("插件管理") },
-                    navigationIcon = {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "返回")
-                        }
-                    },
+                DetailTopAppBar(
+                    title = "插件管理",
+                    onBack = onBack,
                     actions = {
                         IconButton(onClick = { apkPicker.launch(arrayOf("application/vnd.android.package-archive")) }) {
-                            Icon(Icons.Outlined.FileOpen, contentDescription = "从本地 APK 安装")
+                            Icon(Icons.Outlined.FileOpen, contentDescription = "导入本地 APK")
                         }
                         IconButton(onClick = { showRepoDialog = true }) {
-                            Icon(Icons.Outlined.Source, contentDescription = "仓库源管理")
+                            Icon(Icons.Outlined.Source, contentDescription = "仓库源")
                         }
                         IconButton(onClick = {
                             viewModel.refreshInstalled()
@@ -180,27 +183,49 @@ fun PluginManagerScreen(
                     .fillMaxSize()
                     .padding(padding)
             ) {
-                TabRow(selectedTabIndex = selectedTab) {
+                PrimaryTabRow(
+                    selectedTabIndex = selectedTab,
+                    containerColor = Color.Transparent
+                ) {
                     Tab(
                         selected = selectedTab == 0,
-                        onClick = { selectedTab = 0 },
+                        onClick = {
+                            if (selectedTab != 0) appHaptics.tabSwitch()
+                            selectedTab = 0
+                        },
                         text = { Text("已安装 (${installed.size})") }
                     )
                     Tab(
                         selected = selectedTab == 1,
-                        onClick = { selectedTab = 1 },
+                        onClick = {
+                            if (selectedTab != 1) appHaptics.tabSwitch()
+                            selectedTab = 1
+                        },
                         text = { Text("插件市场") }
                     )
                 }
 
                 downloadState?.let { dl ->
-                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Text("正在下载 ${dl.pluginId} (${dl.progress}%)", style = MaterialTheme.typography.labelMedium)
-                        Spacer(Modifier.height(4.dp))
-                        LinearProgressIndicator(
-                            progress = { dl.progress / 100f },
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 8.dp)
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
+                            Text(
+                                text = "正在下载 ${dl.pluginId.substringAfterLast('.')} (${dl.progress}%)",
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                            Spacer(Modifier.height(6.dp))
+                            LinearProgressIndicator(
+                                progress = { dl.progress / 100f },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                        }
                     }
                 }
 
@@ -236,21 +261,73 @@ fun PluginManagerScreen(
                 }
             }
         }
+
+        // Slide-in Plugin Detail overlay matching SettingsScreen sub-page transitions
+        AnimatedVisibility(
+            visible = selectedPlugin != null,
+            enter = slideInHorizontally(
+                animationSpec = tween(300, easing = FastOutSlowInEasing),
+                initialOffsetX = { it }
+            ) + fadeIn(animationSpec = tween(300)),
+            exit = slideOutHorizontally(
+                animationSpec = tween(300, easing = FastOutSlowInEasing),
+                targetOffsetX = { it }
+            ) + fadeOut(animationSpec = tween(300))
+        ) {
+            val detailPlugin = selectedPlugin ?: lastPlugin
+            if (detailPlugin != null) {
+                Surface(
+                    modifier = Modifier.fillMaxSize(),
+                    color = MaterialTheme.colorScheme.background,
+                    shadowElevation = 8.dp
+                ) {
+                    PluginDetailScreen(
+                        plugin = detailPlugin,
+                        installedTargetPackages = installedTargets,
+                        onBack = { selectedPluginId = null },
+                        onToggleEnabled = { enabled ->
+                            if (enabled && !detailPlugin.trustConfirmed) {
+                                trustDialogPlugin = detailPlugin
+                            } else {
+                                viewModel.setPluginEnabled(detailPlugin.pluginId, enabled)
+                            }
+                        },
+                        onToggleRootPull = { viewModel.setRootPullAuthorized(detailPlugin.pluginId, it) },
+                        onSettingChanged = { key, value -> viewModel.setPluginSetting(detailPlugin.pluginId, key, value) },
+                        onResetCircuit = { viewModel.resetCircuitBreaker(detailPlugin.pluginId) },
+                        onSyncNow = { viewModel.syncSinglePlugin(detailPlugin) },
+                        onOpenLsposed = { viewModel.openLsposedManager() },
+                        onUninstall = {
+                            viewModel.uninstallPlugin(detailPlugin.packageName)
+                            selectedPluginId = null
+                        }
+                    )
+                }
+            }
+        }
     }
 
     trustDialogPlugin?.let { plugin ->
         var allowRoot by remember(plugin.pluginId) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { trustDialogPlugin = null },
-            title = { Text("信任并启用第三方插件？") },
+            title = { Text("启用第三方插件？") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("插件「${plugin.manifest.name}」并非官方签名，启用前请核对以下信息：")
-                    Text("目标应用：${plugin.manifest.allTargetPackages().joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
-                    Text("签名 SHA-256：${plugin.signingCertSha256.take(29)}...", style = MaterialTheme.typography.bodySmall)
+                    Text("「${plugin.manifest.name}」为非官方签名插件。")
+                    Text(
+                        "目标应用：${plugin.manifest.allTargetPackages().joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "签名：${plugin.signingCertSha256.take(23)}…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     if (plugin.hasInternetPermission) {
                         Text(
-                            "⚠ 警告：该插件声明了 INTERNET 联网权限，存在数据外传风险！",
+                            "⚠ 声明了联网权限，请确认来源可信。",
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -261,7 +338,7 @@ fun PluginManagerScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("允许 Root 模式直拉队列", style = MaterialTheme.typography.bodyMedium)
+                            Text("允许 Root 直拉", style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = allowRoot, onCheckedChange = { allowRoot = it })
                         }
                     }
@@ -285,23 +362,34 @@ fun PluginManagerScreen(
             title = { Text("安装本地插件") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("${preview.manifest.name} (${preview.versionName})", style = MaterialTheme.typography.titleSmall)
-                    Text("插件 ID：${preview.manifest.pluginId}", style = MaterialTheme.typography.bodySmall)
-                    Text("目标应用：${preview.manifest.allTargetPackages().joinToString(", ")}", style = MaterialTheme.typography.bodySmall)
-                    Text("签名指纹：${preview.signingCertSha256.take(29)}...", style = MaterialTheme.typography.bodySmall)
+                    Text("${preview.manifest.name} v${preview.versionName}", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        "目标：${preview.manifest.allTargetPackages().joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        "签名：${preview.signingCertSha256.take(23)}…",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     if (preview.hasInternetPermission) {
                         Text(
-                            "⚠ 该安装包声明了 INTERNET 联网权限，请确认来源可信。",
+                            "⚠ 声明了联网权限，请确认来源可信。",
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall
                         )
                     } else {
-                        Text("✓ 无联网或高危权限", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "✓ 零敏感权限",
+                            color = MaterialTheme.colorScheme.primary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
                     }
                 }
             },
             confirmButton = {
-                Button(onClick = viewModel::confirmSideloadInstall) { Text("继续安装") }
+                Button(onClick = viewModel::confirmSideloadInstall) { Text("安装") }
             },
             dismissButton = {
                 TextButton(onClick = viewModel::dismissSideloadPreview) { Text("取消") }
@@ -329,21 +417,43 @@ private fun InstalledPluginsTab(
     onGoBrowse: () -> Unit
 ) {
     if (plugins.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Icon(
-                    Icons.Outlined.Extension,
-                    contentDescription = null,
-                    modifier = Modifier.size(48.dp),
-                    tint = MaterialTheme.colorScheme.outline
-                )
-                Text("尚未安装采集插件", style = MaterialTheme.typography.titleMedium)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.size(64.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            Icons.Outlined.Extension,
+                            contentDescription = null,
+                            modifier = Modifier.size(32.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text("尚未安装插件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 Text(
-                    "小茵记录现在通过独立 LSPosed 插件进行数据采集。你可以从插件市场下载，或点击右上角导入本地 APK。",
+                    "可从插件市场下载，或点击右上角导入本地 APK。",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
                 )
-                Button(onClick = onGoBrowse) { Text("浏览插件市场") }
+                FilledTonalButton(
+                    onClick = onGoBrowse,
+                    shape = RoundedCornerShape(20.dp)
+                ) {
+                    Text("前往插件市场")
+                }
             }
         }
         return
@@ -372,6 +482,8 @@ private fun InstalledPluginCard(
     onClick: () -> Unit,
     onToggle: (Boolean) -> Unit
 ) {
+    val appHaptics = rememberAppHapticFeedback()
+    val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
     val dotColor = when (plugin.healthState) {
         PluginHealthState.ACTIVE -> Color(0xFF2E963D)
         PluginHealthState.INACTIVE_LSPOSED, PluginHealthState.PENDING_TRUST -> Color(0xFFE68A00)
@@ -383,52 +495,55 @@ private fun InstalledPluginCard(
         PluginTrustLevel.VERIFIED -> "认证"
         PluginTrustLevel.LOCAL -> "本地"
     }
-    Card(
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
-        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).clickable(onClick = onClick)
+
+    Surface(
+        shape = RoundedCornerShape(20.dp),
+        color = cardColor,
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .clickable(onClick = onClick)
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 12.dp)
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp)
         ) {
-            Box(modifier = Modifier.size(40.dp), contentAlignment = Alignment.Center) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Outlined.Extension, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                    }
-                }
+            Box(modifier = Modifier.size(50.dp), contentAlignment = Alignment.Center) {
+                InstalledPluginIcon(
+                    packageName = plugin.packageName,
+                    size = 46.dp,
+                    cornerRadius = 13.dp
+                )
                 Box(
                     modifier = Modifier
-                        .size(11.dp)
+                        .size(13.dp)
                         .align(Alignment.BottomEnd)
                         .clip(CircleShape)
                         .background(dotColor)
+                        .border(2.dp, cardColor, CircleShape)
                 )
             }
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Spacer(Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
                         text = plugin.manifest.name,
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
-                    Surface(
-                        shape = RoundedCornerShape(4.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
-                        Text(
-                            text = trustText,
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                        )
-                    }
+                    ExpressivePill(
+                        text = trustText,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
                     Text(
                         text = "v${plugin.versionName}",
                         style = MaterialTheme.typography.labelSmall,
@@ -447,16 +562,16 @@ private fun InstalledPluginCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 if (plugin.hasInternetPermission || plugin.circuitOpen || plugin.healthState == PluginHealthState.INACTIVE_LSPOSED) {
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(3.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (plugin.hasInternetPermission) {
-                            BadgeText("⚠ 联网权限", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+                            ExpressivePill("联网权限", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
                         }
                         if (plugin.circuitOpen) {
-                            BadgeText("解析已熔断", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+                            ExpressivePill("已熔断", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
                         }
                         if (plugin.healthState == PluginHealthState.INACTIVE_LSPOSED) {
-                            BadgeText("未在 LSPosed 激活", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+                            ExpressivePill("未激活", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
                         }
                     }
                 }
@@ -464,22 +579,13 @@ private fun InstalledPluginCard(
             Spacer(Modifier.width(8.dp))
             Switch(
                 checked = plugin.enabled && plugin.trustConfirmed,
-                onCheckedChange = onToggle,
+                onCheckedChange = {
+                    appHaptics.toggle(it)
+                    onToggle(it)
+                },
                 enabled = plugin.protocolCompatible
             )
         }
-    }
-}
-
-@Composable
-private fun BadgeText(text: String, bg: Color, fg: Color) {
-    Surface(shape = RoundedCornerShape(4.dp), color = bg) {
-        Text(
-            text = text,
-            color = fg,
-            style = MaterialTheme.typography.labelSmall,
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-        )
     }
 }
 
@@ -495,9 +601,10 @@ private fun BrowsePluginsTab(
     isDownloading: Boolean,
     onSearchChange: (String) -> Unit,
     onFilterChange: (BrowseFilter) -> Unit,
-    onInstall: (com.melonhu.indexrecord.plugin.RemotePluginEntry) -> Unit,
+    onInstall: (RemotePluginEntry) -> Unit,
     onRefresh: () -> Unit
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
     val installedById = remember(installed) { installed.associateBy { it.pluginId } }
     val filtered = remember(catalog, searchQuery, filter, installedTargets) {
         val q = searchQuery.trim().lowercase()
@@ -519,13 +626,52 @@ private fun BrowsePluginsTab(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        // Search box matching SearchScreen.kt's exact UI
         OutlinedTextField(
             value = searchQuery,
             onValueChange = onSearchChange,
-            placeholder = { Text("搜索平台、插件名或包名") },
-            leadingIcon = { Icon(Icons.Outlined.Search, contentDescription = null) },
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            placeholder = {
+                Text(
+                    text = "搜索插件、平台或包名",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    tint = if (searchQuery.isNotEmpty()) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                )
+            },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { onSearchChange("") }) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = stringResource(R.string.common_clear)
+                        )
+                    }
+                }
+            },
             singleLine = true,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+            shape = RoundedCornerShape(24.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                unfocusedBorderColor = Color.Transparent,
+            ),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(
+                onSearch = { keyboardController?.hide() }
+            )
         )
 
         LazyRow(
@@ -533,31 +679,66 @@ private fun BrowsePluginsTab(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
-                FilterChip(selected = filter == BrowseFilter.ALL, onClick = { onFilterChange(BrowseFilter.ALL) }, label = { Text("全部") })
+                FilterChip(
+                    selected = filter == BrowseFilter.ALL,
+                    onClick = { onFilterChange(BrowseFilter.ALL) },
+                    label = { Text("全部") },
+                    shape = RoundedCornerShape(20.dp)
+                )
             }
             item {
-                FilterChip(selected = filter == BrowseFilter.RECOMMENDED, onClick = { onFilterChange(BrowseFilter.RECOMMENDED) }, label = { Text("已装应用推荐") })
+                FilterChip(
+                    selected = filter == BrowseFilter.RECOMMENDED,
+                    onClick = { onFilterChange(BrowseFilter.RECOMMENDED) },
+                    label = { Text("已装应用推荐") },
+                    shape = RoundedCornerShape(20.dp)
+                )
             }
             item {
-                FilterChip(selected = filter == BrowseFilter.OFFICIAL, onClick = { onFilterChange(BrowseFilter.OFFICIAL) }, label = { Text("官方") })
+                FilterChip(
+                    selected = filter == BrowseFilter.OFFICIAL,
+                    onClick = { onFilterChange(BrowseFilter.OFFICIAL) },
+                    label = { Text("官方") },
+                    shape = RoundedCornerShape(20.dp)
+                )
             }
             item {
-                FilterChip(selected = filter == BrowseFilter.COMMUNITY, onClick = { onFilterChange(BrowseFilter.COMMUNITY) }, label = { Text("社区") })
+                FilterChip(
+                    selected = filter == BrowseFilter.COMMUNITY,
+                    onClick = { onFilterChange(BrowseFilter.COMMUNITY) },
+                    label = { Text("社区") },
+                    shape = RoundedCornerShape(20.dp)
+                )
             }
         }
 
         if (errors.isNotEmpty()) {
-            Card(
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(10.dp)
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                 ) {
-                    Icon(Icons.Outlined.WarningAmber, contentDescription = null, tint = MaterialTheme.colorScheme.error)
-                    Spacer(Modifier.width(8.dp))
-                    Text(errors.joinToString("\n"), style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                    Icon(
+                        Icons.Outlined.WarningAmber,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        text = errors.joinToString("\n"),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis
+                    )
                     TextButton(onClick = onRefresh) { Text("重试") }
                 }
             }
@@ -568,8 +749,17 @@ private fun BrowsePluginsTab(
                 CircularProgressIndicator()
             }
         } else if (filtered.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text("暂无匹配的远程插件，可尝试刷新或添加自定义仓库源", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "暂无匹配插件",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         } else {
             LazyColumn(
@@ -581,37 +771,94 @@ private fun BrowsePluginsTab(
                     val entry = item.entry
                     val local = installedById[entry.pluginId]
                     val hasUpdate = local != null && entry.latestVersion.versionCode > local.versionCode
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.fillMaxWidth().padding(14.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 14.dp)
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Text(entry.name, style = MaterialTheme.typography.titleSmall)
-                                    Text("v${entry.latestVersion.versionName}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (local != null) {
+                                InstalledPluginIcon(
+                                    packageName = local.packageName,
+                                    size = 46.dp,
+                                    cornerRadius = 13.dp
+                                )
+                            } else {
+                                RemotePluginIcon(
+                                    iconUrl = entry.iconUrl,
+                                    size = 46.dp,
+                                    cornerRadius = 13.dp
+                                )
+                            }
+                            Spacer(Modifier.width(14.dp))
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = entry.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    Text(
+                                        text = "v${entry.latestVersion.versionName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
                                 }
-                                Text(entry.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2)
+                                if (entry.summary.isNotBlank()) {
+                                    Text(
+                                        text = entry.summary,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                                 Text(
-                                    "来源：${item.source.name} · 作者：${entry.author}",
+                                    text = "${item.source.name} · ${entry.author}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.outline,
-                                    modifier = Modifier.padding(top = 4.dp)
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             Spacer(Modifier.width(10.dp))
                             when {
-                                local == null -> Button(enabled = !isDownloading, onClick = { onInstall(entry) }) {
+                                local == null -> FilledTonalButton(
+                                    enabled = !isDownloading,
+                                    onClick = { onInstall(entry) },
+                                    shape = RoundedCornerShape(20.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                ) {
                                     Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
                                     Text("安装")
                                 }
-                                hasUpdate -> Button(enabled = !isDownloading, onClick = { onInstall(entry) }) { Text("更新") }
-                                else -> OutlinedButton(enabled = false, onClick = {}) { Text("已安装") }
+                                hasUpdate -> Button(
+                                    enabled = !isDownloading,
+                                    onClick = { onInstall(entry) },
+                                    shape = RoundedCornerShape(20.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                ) { Text("更新") }
+                                else -> OutlinedButton(
+                                    enabled = false,
+                                    onClick = {},
+                                    shape = RoundedCornerShape(20.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                ) { Text("已安装") }
                             }
                         }
                     }
@@ -634,7 +881,7 @@ private fun RepoSourcesDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("插件仓库源管理") },
+        title = { Text("插件仓库源") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 sources.forEach { source ->
@@ -642,9 +889,15 @@ private fun RepoSourcesDialog(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(source.name, style = MaterialTheme.typography.bodyMedium)
-                            Text(source.url, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(source.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                source.url,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         Switch(checked = source.enabled, onCheckedChange = { onToggle(source.id, it) })
                         if (!source.official) {
@@ -657,18 +910,20 @@ private fun RepoSourcesDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("源名称（可选）") },
+                    label = { Text("名称（可选）") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("index.json 地址 (https://...)") },
+                    label = { Text("index.json 地址") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = {
                         if (url.isNotBlank()) {
                             onAdd(name, url)
@@ -676,11 +931,12 @@ private fun RepoSourcesDialog(
                             url = ""
                         }
                     },
+                    shape = RoundedCornerShape(20.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Outlined.Add, contentDescription = null)
+                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("添加仓库源")
+                    Text("添加源")
                 }
             }
         },

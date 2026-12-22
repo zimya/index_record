@@ -10,6 +10,8 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.util.Log
+import com.melonhu.indexrecord.settings.RecordSettings
+import com.melonhu.indexrecord.sync.RootQueueSyncer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -149,7 +151,7 @@ object PluginDiscoveryManager {
                     circuitOpen = failures >= PluginProtocol.CIRCUIT_BREAKER_THRESHOLD,
                     consecutiveFailures = failures,
                     lastError = lastErrors[manifest.pluginId],
-                    runtimeStatus = runtimeStatuses[manifest.pluginId] ?: PluginRuntimeStatus()
+                    runtimeStatus = resolveRuntimeStatus(manifest.pluginId)
                 )
             )
         }
@@ -160,22 +162,70 @@ object PluginDiscoveryManager {
         DynamicPlatformRegistry.update(sorted)
     }
 
-    suspend fun refreshRuntimeStatuses() {
-        val ctx = appContext ?: return
-        val currentList = _plugins.value
-        var changed = false
-        for (plugin in currentList) {
-            if (!plugin.protocolCompatible) continue
-            val status = PluginParserClient.queryRuntimeStatus(ctx, plugin)
-            runtimeStatuses[plugin.pluginId] = status
-            changed = true
+    private fun resolveRuntimeStatus(pluginId: String): PluginRuntimeStatus {
+        val cached = runtimeStatuses[pluginId]
+        val observed = PluginPreferencesStore.getObservedScopes(pluginId)
+        val observedFw = PluginPreferencesStore.getObservedFramework(pluginId).ifBlank { "LSPosed" }
+        return when {
+            cached != null && cached.statusSource == RuntimeStatusSource.LIVE_LSPOSED -> {
+                if (cached.lsposedActive && observed.isNotEmpty()) {
+                    cached.copy(activeScopes = cached.activeScopes + observed)
+                } else {
+                    cached
+                }
+            }
+            observed.isNotEmpty() -> PluginRuntimeStatus(
+                lsposedActive = true,
+                frameworkName = observedFw,
+                activeScopes = observed,
+                reachable = true,
+                statusSource = RuntimeStatusSource.HOOK_HEARTBEAT
+            )
+            else -> cached ?: PluginRuntimeStatus()
         }
-        if (changed) {
+    }
+
+    fun recordObservedScope(pluginId: String, targetPackage: String, frameworkName: String? = null) {
+        if (pluginId.isBlank() || targetPackage.isBlank()) return
+        val changed = PluginPreferencesStore.recordObservedScope(pluginId, targetPackage, frameworkName)
+        val updated = resolveRuntimeStatus(pluginId)
+        val prev = runtimeStatuses.put(pluginId, updated)
+        if (changed || prev != updated) {
             _plugins.value = _plugins.value.map { plugin ->
-                runtimeStatuses[plugin.pluginId]?.let { plugin.copy(runtimeStatus = it) } ?: plugin
+                if (plugin.pluginId == pluginId) plugin.copy(runtimeStatus = updated) else plugin
             }
             DynamicPlatformRegistry.update(_plugins.value)
         }
+    }
+
+    suspend fun refreshRuntimeStatuses() {
+        val ctx = appContext ?: return
+        val currentList = _plugins.value
+        var anyUnreachable = false
+        for (plugin in currentList) {
+            if (!plugin.protocolCompatible) continue
+            val live = PluginParserClient.queryRuntimeStatus(ctx, plugin)
+            if (live.reachable) {
+                runtimeStatuses[plugin.pluginId] = live
+            } else {
+                anyUnreachable = true
+            }
+        }
+        if (anyUnreachable && RecordSettings.rootModeEnabled.value) {
+            val probed = runCatching { RootQueueSyncer.probeObservedHookDirs(ctx) }.getOrDefault(emptyMap())
+            for ((pluginId, pkgs) in probed) {
+                for (pkg in pkgs) {
+                    PluginPreferencesStore.recordObservedScope(pluginId, pkg)
+                }
+            }
+        }
+        val refreshed = _plugins.value.map { plugin ->
+            val resolved = resolveRuntimeStatus(plugin.pluginId)
+            runtimeStatuses[plugin.pluginId] = resolved
+            plugin.copy(runtimeStatus = resolved)
+        }
+        _plugins.value = refreshed
+        DynamicPlatformRegistry.update(refreshed)
     }
 
     fun setPluginEnabled(pluginId: String, enabled: Boolean) {

@@ -6,6 +6,7 @@ import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.diagnostics.DiagnosticProtocol
 import com.melonhu.indexrecord.logic.DiagnosticsRecorder
 import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
+import com.melonhu.indexrecord.plugin.PluginDiscoveryManager
 import com.melonhu.indexrecord.plugin.PluginProtocol
 import io.objectbox.BoxStore
 import kotlinx.coroutines.sync.Mutex
@@ -150,6 +151,9 @@ object RootQueueSyncer {
                     }
                     val hostApp = item.meta.hostApp.ifBlank { item.pkg }
                     val resolvedPluginId = item.pluginId.ifBlank { item.meta.pluginId }
+                    if (resolvedPluginId.isNotBlank() && hostApp.isNotBlank()) {
+                        PluginDiscoveryManager.recordObservedScope(resolvedPluginId, hostApp)
+                    }
                     val encoded = RawPayloadCodec.encodeWithMetadata(
                         bytes = item.payloadBytes,
                         contentType = item.meta.contentType,
@@ -177,6 +181,52 @@ object RootQueueSyncer {
                 committedRefs
             }
         )
+    }
+
+    fun probeObservedHookDirs(context: Context): Map<String, Set<String>> {
+        val dataRoot = File(context.applicationInfo.dataDir).parentFile ?: return emptyMap()
+        val targets = collectAuthorizedTargets(context).filter(::isSafeTarget)
+        if (targets.isEmpty()) return emptyMap()
+
+        val specs = targets.joinToString(" ") { "${it.pkg}:${it.pluginId}" }
+        val script = """
+            DATA_ROOT=${shellQuote(dataRoot.absolutePath.trimEnd('/'))}
+            QDIR='$QUEUE_DIR'
+            for spec in $specs; do
+              pkg="${'$'}{spec%%:*}"
+              pid="${'$'}{spec#*:}"
+              cdir="${'$'}DATA_ROOT/${'$'}pkg/cache"
+              qroot="${'$'}cdir/${'$'}QDIR"
+              d="${'$'}qroot/${'$'}pid"
+              if [ -d "${'$'}d" ] && [ ! -L "${'$'}cdir" ] && [ ! -L "${'$'}qroot" ] && [ ! -L "${'$'}d" ]; then
+                echo "${'$'}pid ${'$'}pkg"
+              fi
+            done
+        """.trimIndent()
+
+        val process = try {
+            ProcessBuilder("su", "-M", "-c", script).start()
+        } catch (_: Exception) {
+            return emptyMap()
+        }
+        val timer = watchdog.schedule({ process.destroyForcibly() }, 8_000L, TimeUnit.MILLISECONDS)
+        return try {
+            val out = process.inputStream.use { it.readBytes().toString(StandardCharsets.UTF_8) }
+            process.waitFor(8_000L, TimeUnit.MILLISECONDS)
+            val result = HashMap<String, MutableSet<String>>()
+            for (line in out.lineSequence()) {
+                val parts = line.trim().split(' ')
+                if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                    result.getOrPut(parts[0]) { LinkedHashSet() }.add(parts[1])
+                }
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        } finally {
+            timer.cancel(false)
+            process.destroyForcibly()
+        }
     }
 
     /** Backwards-compatible facade for legacy 4-segment queue tests. */

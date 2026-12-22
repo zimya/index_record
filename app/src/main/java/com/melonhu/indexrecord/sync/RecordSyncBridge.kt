@@ -104,6 +104,9 @@ object RecordSyncBridge : Binder() {
                 Log.w(TAG, "Rejected unauthorized Binder sync caller host=$hostApp plugin=$pluginId")
                 return false
             }
+            if (pluginId.isNotBlank() && hostApp.isNotBlank()) {
+                PluginDiscoveryManager.recordObservedScope(pluginId, hostApp)
+            }
             val bytes = FileInputStream(pfd.fileDescriptor).use { it.readBytes() }
             if (DiagnosticProtocol.isDiagnosticUrl(url)) {
                 DiagnosticsRecorder.recordFrame(url, String(bytes, Charsets.UTF_8))

@@ -23,6 +23,7 @@ class HookDataProvider : ContentProvider() {
         const val AUTHORITY = "com.melonhu.indexrecord.provider"
         val URI: Uri = Uri.parse("content://$AUTHORITY/raw_data")
         val PAYLOAD_URI: Uri = Uri.parse("content://$AUTHORITY/raw_payload")
+        val HEARTBEAT_URI: Uri = Uri.parse("content://$AUTHORITY/heartbeat")
     }
 
     private lateinit var rawDataBox: Box<RawData>
@@ -63,8 +64,18 @@ class HookDataProvider : ContentProvider() {
         try {
             val pluginId = values.getAsString("pluginId").orEmpty()
             enforceCallerAllowed(pluginId.ifBlank { null })
-            val url = values.getAsString("url") ?: ""
             val host = values.getAsString("hostApp") ?: ""
+            if (uri.lastPathSegment == "heartbeat") {
+                if (pluginId.isNotBlank() && host.isNotBlank()) {
+                    val fw = values.getAsString("frameworkName")
+                    PluginDiscoveryManager.recordObservedScope(pluginId, host, fw)
+                }
+                return Uri.withAppendedPath(uri, "ok")
+            }
+            if (pluginId.isNotBlank() && host.isNotBlank()) {
+                PluginDiscoveryManager.recordObservedScope(pluginId, host)
+            }
+            val url = values.getAsString("url") ?: ""
             val contentType = values.getAsString("contentType") ?: ""
             if (DiagnosticProtocol.isDiagnosticUrl(url)) {
                 DiagnosticsRecorder.recordFrame(url, values.getAsString("json") ?: "")

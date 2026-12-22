@@ -110,4 +110,28 @@ object PluginPreferencesStore {
         }
         store.edit().putString(KEY_DESCRIPTOR_CACHE, gson.toJson(merged)).apply()
     }
+
+    fun getObservedScopes(pluginId: String): Set<String> =
+        ready()?.getStringSet("observed_scopes:$pluginId", null)?.toSet().orEmpty()
+
+    fun getObservedFramework(pluginId: String): String =
+        ready()?.getString("observed_fw:$pluginId", null).orEmpty()
+
+    fun recordObservedScope(pluginId: String, targetPackage: String, frameworkName: String? = null): Boolean {
+        val store = ready() ?: return false
+        if (pluginId.isBlank() || targetPackage.isBlank()) return false
+        val current = store.getStringSet("observed_scopes:$pluginId", null)?.toMutableSet() ?: HashSet()
+        val added = current.add(targetPackage)
+        val editor = store.edit()
+        if (added) {
+            editor.putStringSet("observed_scopes:$pluginId", current)
+        }
+        if (!frameworkName.isNullOrBlank()) {
+            editor.putString("observed_fw:$pluginId", frameworkName.trim())
+        }
+        if (added || !frameworkName.isNullOrBlank()) {
+            editor.apply()
+        }
+        return added
+    }
 }

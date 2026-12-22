@@ -62,13 +62,14 @@ object PluginParserClient {
             val service = acquireService(context, plugin) ?: return PluginRuntimeStatus(reachable = false)
             val bundle = withTimeout(5_000L) { service.runtimeStatus }
             scheduleIdleUnbind(context, plugin.pluginId)
-            if (bundle == null) return PluginRuntimeStatus(reachable = true)
+            if (bundle == null) return PluginRuntimeStatus(reachable = true, statusSource = RuntimeStatusSource.LIVE_LSPOSED)
             PluginRuntimeStatus(
                 lsposedActive = bundle.getBoolean(PluginProtocol.KEY_LSPOSED_ACTIVE, false),
                 frameworkName = bundle.getString(PluginProtocol.KEY_LSPOSED_FRAMEWORK).orEmpty(),
                 frameworkVersion = bundle.getString(PluginProtocol.KEY_LSPOSED_VERSION),
                 activeScopes = bundle.getStringArrayList(PluginProtocol.KEY_ACTIVE_SCOPES)?.toSet().orEmpty(),
-                reachable = true
+                reachable = true,
+                statusSource = RuntimeStatusSource.LIVE_LSPOSED
             )
         } catch (e: Exception) {
             Log.w(TAG, "queryRuntimeStatus failed for ${plugin.pluginId}: ${e.message}")

@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.plugin.InstalledPlugin
 import com.melonhu.indexrecord.plugin.PluginPreferencesStore
 import com.melonhu.indexrecord.plugin.PluginTrustLevel
+import com.melonhu.indexrecord.plugin.RuntimeStatusSource
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
 import com.melonhu.indexrecord.ui.settings.SettingsDropdownRow
 import com.melonhu.indexrecord.ui.settings.SettingsSwitchRow
@@ -284,21 +285,27 @@ fun PluginDetailScreen(
 
             // 2. Scope & LSPosed Section
             DetailSectionGroup(title = "作用域") {
+                val statusSource = plugin.runtimeStatus.statusSource
                 val (statusIcon, statusLabel, statusTint) = when {
-                    !plugin.runtimeStatus.reachable -> Triple(
-                        Icons.Outlined.HourglassEmpty,
-                        "待连接",
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    plugin.runtimeStatus.lsposedActive -> Triple(
+                    statusSource == RuntimeStatusSource.LIVE_LSPOSED && plugin.runtimeStatus.lsposedActive -> Triple(
                         Icons.Outlined.CheckCircle,
                         "已激活",
                         MaterialTheme.colorScheme.primary
                     )
-                    else -> Triple(
+                    statusSource == RuntimeStatusSource.LIVE_LSPOSED -> Triple(
                         Icons.Outlined.WarningAmber,
                         "未激活",
                         MaterialTheme.colorScheme.error
+                    )
+                    statusSource == RuntimeStatusSource.HOOK_HEARTBEAT -> Triple(
+                        Icons.Outlined.CheckCircle,
+                        "已生效",
+                        MaterialTheme.colorScheme.primary
+                    )
+                    else -> Triple(
+                        Icons.Outlined.HourglassEmpty,
+                        "待检测",
+                        MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -309,7 +316,10 @@ fun PluginDetailScreen(
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 14.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.weight(1f).padding(end = 12.dp)
+                    ) {
                         Icon(
                             imageVector = statusIcon,
                             contentDescription = null,
@@ -317,11 +327,20 @@ fun PluginDetailScreen(
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = plugin.runtimeStatus.frameworkName.ifBlank { "LSPosed" },
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Medium
-                        )
+                        Column {
+                            Text(
+                                text = plugin.runtimeStatus.frameworkName.ifBlank { "LSPosed" },
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (statusSource == RuntimeStatusSource.UNREACHABLE) {
+                                Text(
+                                    text = "打开目标应用或允许插件自启动后更新",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                     ExpressivePill(
                         text = statusLabel,
@@ -339,18 +358,33 @@ fun PluginDetailScreen(
                     val installed = target.packageName in installedTargetPackages
                     val scoped = target.packageName in plugin.runtimeStatus.activeScopes
                     val (pillText, pillBg, pillFg) = when {
-                        scoped -> Triple(
-                            "已勾选",
-                            MaterialTheme.colorScheme.primaryContainer,
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        )
                         !installed -> Triple(
                             "未安装",
                             MaterialTheme.colorScheme.surfaceContainerHighest,
                             MaterialTheme.colorScheme.outline
                         )
-                        else -> Triple(
+                        scoped && statusSource == RuntimeStatusSource.HOOK_HEARTBEAT -> Triple(
+                            "已生效",
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        scoped -> Triple(
+                            "已勾选",
+                            MaterialTheme.colorScheme.primaryContainer,
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        statusSource == RuntimeStatusSource.LIVE_LSPOSED -> Triple(
                             "未勾选",
+                            MaterialTheme.colorScheme.surfaceContainerHighest,
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        statusSource == RuntimeStatusSource.HOOK_HEARTBEAT -> Triple(
+                            "待触发",
+                            MaterialTheme.colorScheme.surfaceContainerHighest,
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        else -> Triple(
+                            "待检测",
                             MaterialTheme.colorScheme.surfaceContainerHighest,
                             MaterialTheme.colorScheme.onSurfaceVariant
                         )

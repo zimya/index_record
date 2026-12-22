@@ -206,12 +206,19 @@ data class PluginManifest(
         platforms.flatMap { p -> p.targetPackages.map { it.packageName } }.distinct()
 }
 
+enum class RuntimeStatusSource {
+    UNREACHABLE,
+    LIVE_LSPOSED,
+    HOOK_HEARTBEAT
+}
+
 data class PluginRuntimeStatus(
     val lsposedActive: Boolean = false,
     val frameworkName: String = "",
     val frameworkVersion: String? = null,
     val activeScopes: Set<String> = emptySet(),
-    val reachable: Boolean = false
+    val reachable: Boolean = false,
+    val statusSource: RuntimeStatusSource = RuntimeStatusSource.UNREACHABLE
 )
 
 data class InstalledPlugin(

@@ -64,6 +64,22 @@ object PluginRepoClient {
     }
 
     fun fetchIndex(url: String): PluginRepoIndex {
+        return try {
+            fetchIndexDirect(url)
+        } catch (directError: Exception) {
+            if (url.startsWith("https://github.com/") || url.startsWith("https://raw.githubusercontent.com/")) {
+                try {
+                    fetchIndexDirect("$PROXY_PREFIX$url")
+                } catch (_: Exception) {
+                    throw directError
+                }
+            } else {
+                throw directError
+            }
+        }
+    }
+
+    private fun fetchIndexDirect(url: String): PluginRepoIndex {
         val request = Request.Builder()
             .url(url)
             .header("Accept", "application/json")

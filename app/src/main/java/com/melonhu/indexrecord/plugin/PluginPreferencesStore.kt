@@ -78,7 +78,18 @@ object PluginPreferencesStore {
         if (raw.isNullOrBlank()) return defaultRepoSources()
         val type = object : TypeToken<List<PluginRepoSource>>() {}.type
         val parsed = runCatching { gson.fromJson<List<PluginRepoSource>>(raw, type) }.getOrNull()
-        return if (parsed.isNullOrEmpty()) defaultRepoSources() else parsed
+        if (parsed.isNullOrEmpty()) return defaultRepoSources()
+        var migrated = false
+        val normalized = parsed.map { src ->
+            if (src.official && src.url == PluginProtocol.LEGACY_OFFICIAL_REPO_URL) {
+                migrated = true
+                src.copy(url = PluginProtocol.DEFAULT_OFFICIAL_REPO_URL)
+            } else {
+                src
+            }
+        }
+        if (migrated) saveRepoSources(normalized)
+        return normalized
     }
 
     fun saveRepoSources(sources: List<PluginRepoSource>) {

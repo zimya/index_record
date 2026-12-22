@@ -1,7 +1,7 @@
 # Index Record 插件系统设计方案
 
-> **文档状态**：设计草案（仅设计，暂未进入开发阶段）
-> **适用基线**：Index Record v0.12.0+（LibXposed API 102、ObjectBox、Jetpack Compose）
+> **文档状态**：已落地实现（主应用已迁移至多插件宿主架构，全部 15 个官方插件已独立维护于 [index_record_plugins_repo](https://github.com/nanguaguag/index_record_plugins_repo)）
+> **适用基线**：Index Record v0.12.0+（LibXposed API 102、ObjectBox、Jetpack Compose MD3 Expressive）
 
 ## 1. 背景与目标
 
@@ -91,19 +91,17 @@ flowchart TB
 
 ---
 
-## 4. 建议演进路线图（分阶段落地）
+## 4. 实现状态与演进路线
 
-为降低改造风险并保证老用户数据零迁移成本，建议按 4 个阶段推进后续开发：
+已完成全部 4 个阶段落地并经实机验证：
 
-1. **Phase 1：抽象底座与协议就绪（主 App 内部重构）**
-   - 引入 `DynamicPlatformRegistry` 抽象，将 `PlatformCatalog`、`RecordContentPolicy`、`PlatformMetadataAdapters`、`PlatformImageInterceptor`、`RecordRelations` 改为“内置注册 + 动态插件注册”双源合并。
-   - 升级 `CaptureQueue` 至 v2（支持 `<pluginId>` 子目录与 5 行 `.meta`），扩展 `RawData` 记录 `pluginId` 与二进制编码标识；改造 `RootQueueSyncer` v2。
-   - 抽取并发布 `indexrecord-plugin-sdk`（`plugin-api`、`plugin-hook-core`、`plugin-parser-core`）。
-2. **Phase 2：插件运行时与管理界面（增量开放生态）**
-   - 实现 `PluginDiscoveryManager`、`PluginParserClient`（AIDL 绑定 + 超时熔断）、动态鉴权及 `PluginManagerScreen`（浏览、安装、启停、配置、诊断）。
-   - 发布 `index-record-plugin-template` 模板仓库与正式版开发文档，先用 1~2 个新平台或实验平台（如微信读书 / Mastodon / PiliPlus）跑通完整外置插件闭环。
-3. **Phase 3：官方插件包拆分（可选解耦）**
-   - 将现有 15 个内置平台按生态或单平台拆分为官方维护的插件 APK（同步发布至官方插件仓库与 LSPosed Repo）。
-   - 主 App 保留一段时间过渡期（检测到同平台外部插件启用时自动让渡内置 Hook/Parser，避免重复抓取）。
-4. **Phase 4：主 App 纯净化（终态）**
-   - 主 App 彻底移除 Xposed 模块声明与 NDK Hook 代码（安装包体积进一步精简、不再绑定 NDK/LSPosed 作用域），转型为纯粹的本地社交阅读档案馆与插件宿主。
+1. **Phase 1：抽象底座与协议就绪（已完成）**
+   - 已引入 `DynamicPlatformRegistry`、`PluginDiscoveryManager`、`PluginPreferencesStore`、`CaptureQueue` v2 及 `RootQueueSyncer` v2（含多插件隔离队列、UID 校验与 Symlink 防护）。
+   - 已独立维护插件 SDK（`:sdk:plugin-api`、`:sdk:plugin-hook-core`、`:sdk:plugin-parser-core`、`:sdk:plugin-testing`）。
+2. **Phase 2：插件运行时与管理界面（已完成）**
+   - 已实现 `PluginParserClient`（优先隔离 `PathClassLoader` 快速解析以绕过 HyperOS/MIUI `WakePathChecker` 拦截，并保留 AIDL 回退与熔断器）、主进程 `XposedService` + Hook 被动心跳 + Root 队列目录探测。
+   - 已完成 MD3 Expressive 风格的插件管理页、插件市场（官方源 `https://github.com/nanguaguag/index_record_plugins_repo/releases/latest/download/index.json`）与插件详情页。
+3. **Phase 3：15 个官方插件独立拆分（已完成）**
+   - 全部 15 个平台已拆分为独立 APK（统一命名为「XX记录插件」，配套统一风格图标），托管于 [nanguaguag/index_record_plugins_repo](https://github.com/nanguaguag/index_record_plugins_repo)，通过 GitHub Actions 统一测试、零 `INTERNET` 权限审计并发布 Release 与 `index.json`。
+4. **Phase 4：主 App 纯净化（已完成）**
+   - 主 App 已移除内置 Hook、Parser、NDK 代码及 Xposed 模块声明，转型为纯粹的本地社交阅读档案馆与插件宿主。

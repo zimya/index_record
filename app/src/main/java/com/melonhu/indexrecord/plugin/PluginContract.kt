@@ -34,8 +34,10 @@ object PluginProtocol {
     const val IDLE_UNBIND_MS = 15_000L
     const val CIRCUIT_BREAKER_THRESHOLD = 3
 
-    const val DEFAULT_OFFICIAL_REPO_URL =
+    const val LEGACY_OFFICIAL_REPO_URL =
         "https://indexrecord.melonhu.com/plugins/index.json"
+    const val DEFAULT_OFFICIAL_REPO_URL =
+        "https://github.com/nanguaguag/index_record_plugins_repo/releases/latest/download/index.json"
 
     val SAFE_PLUGIN_ID_REGEX = Regex("^[a-z][a-z0-9._-]{2,63}$")
     val SAFE_PLATFORM_ID_REGEX = Regex("^[a-z][a-z0-9_]{1,31}$")

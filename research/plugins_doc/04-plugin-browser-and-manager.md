@@ -103,7 +103,7 @@ flowchart TD
 
 ### 3.4 仓库源管理与本地侧载
 - **多仓库源支持（去中心化生态）**：
-  - 默认内置 **官方插件源**（例如 `https://indexrecord.melonhu.com/plugins/index.json`）。
+  - 默认内置 **官方插件源**（`https://github.com/nanguaguag/index_record_plugins_repo/releases/latest/download/index.json`）。
   - 用户可在「仓库源管理」中添加/启用/禁用/删除第三方社区仓库 URL（仅允许 HTTPS，调试模式下允许本地 HTTP），类似 F-Droid / Tachiyomi 扩展仓库模式。
   - 每个插件卡片明确标注所属仓库源名称，避免混淆官方与社区插件。
 - **本地 APK 侧载导入**：
@@ -157,8 +157,8 @@ stateDiagram-v2
       "summary": "支持知乎、知乎++ 的问题、回答、文章、想法与评论记录",
       "author": "melonhu",
       "trustLevel": "OFFICIAL",
-      "iconUrl": "https://indexrecord.melonhu.com/plugins/icons/zhihu.png",
-      "homepageUrl": "https://github.com/zimya/index-record-plugins",
+      "iconUrl": "https://raw.githubusercontent.com/nanguaguag/index_record_plugins_repo/main/icons/zhihu.png",
+      "homepageUrl": "https://github.com/nanguaguag/index_record_plugins_repo",
       "platforms": ["zhihu"],
       "targetPackages": [
         "com.zhihu.android",

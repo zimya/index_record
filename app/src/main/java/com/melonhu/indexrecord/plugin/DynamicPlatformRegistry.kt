@@ -51,10 +51,23 @@ object DynamicPlatformRegistry {
             }
         }
 
-        // Enabled plugins take precedence.
-        for (plugin in active) {
+        // Enabled plugins take precedence. Order non-native/official plugins before native/secondary
+        // ones so shared platformIds (e.g. bilibili + piliplus) preserve primary defaultPackage.
+        val orderedActive = active.sortedWith(
+            compareBy<InstalledPlugin>(
+                { it.trustLevel != PluginTrustLevel.OFFICIAL },
+                { it.manifest.capabilities.requiresNativeHook },
+                { it.pluginId }
+            )
+        )
+        for (plugin in orderedActive) {
             for (platform in plugin.manifest.platforms) {
-                byId[platform.platformId] = platform
+                val existing = byId[platform.platformId]
+                byId[platform.platformId] = if (existing == null) {
+                    platform
+                } else {
+                    mergePlatformDescriptors(existing, platform)
+                }
                 rules.addAll(platform.imageRules)
                 for (target in platform.targetPackages) {
                     pkgToPlatform[target.packageName] = platform.platformId

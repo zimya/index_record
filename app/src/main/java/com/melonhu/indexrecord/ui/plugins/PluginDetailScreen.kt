@@ -140,6 +140,7 @@ fun PluginDetailScreen(
                     ) {
                         InstalledPluginIcon(
                             packageName = plugin.packageName,
+                            versionCode = plugin.versionCode,
                             size = 64.dp,
                             cornerRadius = 18.dp
                         )
@@ -472,29 +473,44 @@ fun PluginDetailScreen(
                 InfoKeyValueRow(
                     label = "权限",
                     trailing = {
-                        if (plugin.hasInternetPermission) {
-                            ExpressivePill(
-                                text = "联网权限",
-                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                contentColor = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                        } else {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.VerifiedUser,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
+                        when {
+                            plugin.sensitivePermissions.isNotEmpty() -> {
+                                val label = if (plugin.hasInternetPermission && plugin.sensitivePermissions.size == 1) {
+                                    "联网权限"
+                                } else {
+                                    "${plugin.sensitivePermissions.size} 项敏感权限"
+                                }
+                                ExpressivePill(
+                                    text = label,
+                                    containerColor = MaterialTheme.colorScheme.errorContainer,
+                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
                                 )
-                                Text(
-                                    text = "零权限",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    fontWeight = FontWeight.Medium
+                            }
+                            plugin.declaredPermissions.isNotEmpty() -> {
+                                ExpressivePill(
+                                    text = "${plugin.declaredPermissions.size} 项普通权限",
+                                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
+                            }
+                            else -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.VerifiedUser,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "零权限",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
                             }
                         }
                     }

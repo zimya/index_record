@@ -35,11 +35,6 @@ object LsposedServiceMonitor {
                         frameworkVersion = version,
                         activeScopes = allScopes
                     )
-                    enabled.any { it.healthState == PluginHealthState.ACTIVE } -> LsposedStatus.Active(
-                        frameworkName = "插件已就绪 (${enabled.size} 个)",
-                        frameworkVersion = null,
-                        activeScopes = enabled.flatMap { it.manifest.allTargetPackages() }.distinct()
-                    )
                     else -> LsposedStatus.Inactive
                 }
             }

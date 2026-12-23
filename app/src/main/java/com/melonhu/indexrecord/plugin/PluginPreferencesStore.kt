@@ -16,14 +16,19 @@ object PluginPreferencesStore {
     private const val KEY_DESCRIPTOR_CACHE = "platform_descriptor_cache_json"
 
     private val gson = Gson()
-    private lateinit var prefs: SharedPreferences
+    @Volatile
+    private var prefs: SharedPreferences? = null
 
     fun init(context: Context) {
-        if (::prefs.isInitialized) return
-        prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (prefs != null) return
+        synchronized(this) {
+            if (prefs == null) {
+                prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            }
+        }
     }
 
-    private fun ready(): SharedPreferences? = if (::prefs.isInitialized) prefs else null
+    private fun ready(): SharedPreferences? = prefs
 
     fun isPluginEnabled(pluginId: String, defaultEnabled: Boolean): Boolean =
         ready()?.getBoolean("enabled:$pluginId", defaultEnabled) ?: defaultEnabled
@@ -76,8 +81,10 @@ object PluginPreferencesStore {
     fun getRepoSources(): List<PluginRepoSource> {
         val raw = ready()?.getString(KEY_REPO_SOURCES, null)
         if (raw.isNullOrBlank()) return defaultRepoSources()
-        val type = object : TypeToken<List<PluginRepoSource>>() {}.type
-        val parsed = runCatching { gson.fromJson<List<PluginRepoSource>>(raw, type) }.getOrNull()
+        val parsed = runCatching {
+            val type = TypeToken.getParameterized(List::class.java, PluginRepoSource::class.java).type
+            gson.fromJson<List<PluginRepoSource>>(raw, type)
+        }.getOrNull()
         if (parsed.isNullOrEmpty()) return defaultRepoSources()
         var migrated = false
         val normalized = parsed.map { src ->
@@ -92,6 +99,7 @@ object PluginPreferencesStore {
         return normalized
     }
 
+    @Synchronized
     fun saveRepoSources(sources: List<PluginRepoSource>) {
         ready()?.edit()?.putString(KEY_REPO_SOURCES, gson.toJson(sources))?.apply()
     }
@@ -108,16 +116,25 @@ object PluginPreferencesStore {
 
     fun loadCachedPlatformDescriptors(): Map<String, PlatformDescriptor> {
         val raw = ready()?.getString(KEY_DESCRIPTOR_CACHE, null) ?: return emptyMap()
-        val type = object : TypeToken<Map<String, PlatformDescriptor>>() {}.type
-        return runCatching { gson.fromJson<Map<String, PlatformDescriptor>>(raw, type) }.getOrDefault(emptyMap())
+        return runCatching {
+            val type = TypeToken.getParameterized(
+                Map::class.java,
+                String::class.java,
+                PlatformDescriptor::class.java
+            ).type
+            gson.fromJson<Map<String, PlatformDescriptor>>(raw, type)
+        }.getOrNull().orEmpty()
     }
 
+    @Synchronized
     fun cachePlatformDescriptors(descriptors: List<PlatformDescriptor>) {
         val store = ready() ?: return
         if (descriptors.isEmpty()) return
         val merged = loadCachedPlatformDescriptors().toMutableMap()
         for (d in descriptors) {
-            if (d.platformId.isNotBlank()) merged[d.platformId] = d
+            if (d.platformId.isBlank()) continue
+            val existing = merged[d.platformId]
+            merged[d.platformId] = if (existing == null) d else mergePlatformDescriptors(existing, d)
         }
         store.edit().putString(KEY_DESCRIPTOR_CACHE, gson.toJson(merged)).apply()
     }
@@ -128,6 +145,7 @@ object PluginPreferencesStore {
     fun getObservedFramework(pluginId: String): String =
         ready()?.getString("observed_fw:$pluginId", null).orEmpty()
 
+    @Synchronized
     fun recordObservedScope(pluginId: String, targetPackage: String, frameworkName: String? = null): Boolean {
         val store = ready() ?: return false
         if (pluginId.isBlank() || targetPackage.isBlank()) return false
@@ -145,4 +163,81 @@ object PluginPreferencesStore {
         }
         return added
     }
+
+    @Synchronized
+    fun replaceObservedScopes(pluginId: String, scopes: Set<String>, frameworkName: String? = null) {
+        val store = ready() ?: return
+        if (pluginId.isBlank()) return
+        val editor = store.edit()
+        if (scopes.isEmpty()) {
+            editor.remove("observed_scopes:$pluginId")
+        } else {
+            editor.putStringSet("observed_scopes:$pluginId", HashSet(scopes))
+        }
+        if (!frameworkName.isNullOrBlank()) {
+            editor.putString("observed_fw:$pluginId", frameworkName.trim())
+        }
+        editor.apply()
+    }
+
+    @Synchronized
+    fun clearObservedState(pluginId: String) {
+        val store = ready() ?: return
+        if (pluginId.isBlank()) return
+        store.edit()
+            .remove("observed_scopes:$pluginId")
+            .remove("observed_fw:$pluginId")
+            .apply()
+    }
+}
+
+internal fun mergePlatformDescriptors(
+    existing: PlatformDescriptor,
+    incoming: PlatformDescriptor
+): PlatformDescriptor {
+    val mergedTargets = LinkedHashMap<String, TargetPackageDescriptor>()
+    existing.targetPackages.forEach { if (it.packageName.isNotBlank()) mergedTargets[it.packageName] = it }
+    incoming.targetPackages.forEach {
+        if (it.packageName.isNotBlank()) mergedTargets.putIfAbsent(it.packageName, it)
+    }
+
+    val mergedTypes = LinkedHashMap<String, RecordTypeDescriptor>()
+    existing.recordTypes.forEach { if (it.type.isNotBlank()) mergedTypes[it.type] = it }
+    incoming.recordTypes.forEach {
+        if (it.type.isNotBlank()) mergedTypes.putIfAbsent(it.type, it)
+    }
+
+    val mergedTabs = LinkedHashMap<String, RelatedFilterTabDescriptor>()
+    existing.relatedFilterTabs.forEach { if (it.recordType.isNotBlank()) mergedTabs[it.recordType] = it }
+    incoming.relatedFilterTabs.forEach {
+        if (it.recordType.isNotBlank()) mergedTabs.putIfAbsent(it.recordType, it)
+    }
+
+    val mergedImageRules = LinkedHashMap<String, ImageRuleDescriptor>()
+    existing.imageRules.forEach { if (it.hostSuffix.isNotBlank()) mergedImageRules[it.hostSuffix] = it }
+    incoming.imageRules.forEach {
+        if (it.hostSuffix.isNotBlank()) mergedImageRules.putIfAbsent(it.hostSuffix, it)
+    }
+
+    val mergedSchemes = (existing.deepLinkSchemes + incoming.deepLinkSchemes)
+        .map { it.trim().lowercase() }
+        .filter { it.isNotBlank() }
+        .distinct()
+
+    val mergedI18n = LinkedHashMap(existing.displayNameI18n)
+    incoming.displayNameI18n.forEach { (k, v) -> if (v.isNotBlank()) mergedI18n.putIfAbsent(k, v) }
+
+    return existing.copy(
+        displayName = existing.displayName.ifBlank { incoming.displayName },
+        displayNameI18n = mergedI18n,
+        brandColor = existing.brandColor.ifBlank { incoming.brandColor },
+        badgeBgColor = existing.badgeBgColor.ifBlank { incoming.badgeBgColor },
+        badgeTextColor = existing.badgeTextColor.ifBlank { incoming.badgeTextColor },
+        defaultPackage = existing.defaultPackage.ifBlank { incoming.defaultPackage },
+        targetPackages = mergedTargets.values.toList(),
+        recordTypes = mergedTypes.values.toList(),
+        relatedFilterTabs = mergedTabs.values.toList(),
+        imageRules = mergedImageRules.values.toList(),
+        deepLinkSchemes = mergedSchemes.ifEmpty { listOf("https", "http") }
+    )
 }

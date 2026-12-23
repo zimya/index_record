@@ -46,7 +46,13 @@ object PluginRepoClient {
         val versionCode: Long,
         val signingCertSha256: String,
         val declaredPermissions: List<String>,
-        val hasInternetPermission: Boolean
+        val hasInternetPermission: Boolean,
+        val sensitivePermissions: List<String> = emptyList()
+    )
+
+    data class VerifiedDownload(
+        val apkFile: File,
+        val signingCertSha256: String
     )
 
     fun fetchAllEnabledRepos(sources: List<PluginRepoSource>): Pair<List<CatalogPlugin>, List<String>> {
@@ -108,18 +114,35 @@ object PluginRepoClient {
         context: Context,
         pluginId: String,
         apk: RemotePluginApk,
+        expectedSigningCertSha256: String = "",
         useProxy: Boolean = false,
         onProgress: (Int) -> Unit = {}
-    ): File {
+    ): VerifiedDownload {
+        if (!PluginProtocol.SAFE_PLUGIN_ID_REGEX.matches(pluginId)) {
+            throw IOException("Invalid pluginId: $pluginId")
+        }
+        val expectedSha = apk.sha256.trim()
+        if (expectedSha.length != 64 || !expectedSha.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
+            throw IOException("Missing or invalid APK SHA-256 checksum")
+        }
+        val rawUrl = apk.downloadUrl.trim()
+        if (!rawUrl.startsWith("https://")) {
+            throw IOException("Plugin APK download URL must use https://")
+        }
+
         val dir = File(context.cacheDir, "plugin_downloads").apply { mkdirs() }
         val target = File(dir, "${pluginId.replace('.', '_')}.apk")
+        val canonicalRoot = dir.canonicalPath + File.separator
+        if (!target.canonicalPath.startsWith(canonicalRoot)) {
+            throw IOException("Unsafe download path for pluginId: $pluginId")
+        }
         val temp = File(dir, "${target.name}.tmp")
         temp.delete()
 
-        val finalUrl = if (useProxy && apk.downloadUrl.startsWith("https://github.com/")) {
-            "$PROXY_PREFIX${apk.downloadUrl}"
+        val finalUrl = if (useProxy && rawUrl.startsWith("https://github.com/")) {
+            "$PROXY_PREFIX$rawUrl"
         } else {
-            apk.downloadUrl
+            rawUrl
         }
 
         val request = Request.Builder().url(finalUrl).build()
@@ -151,21 +174,61 @@ object PluginRepoClient {
             }
         }
 
-        if (apk.sha256.isNotBlank()) {
-            val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
-            if (!actual.equals(apk.sha256.trim(), ignoreCase = true)) {
+        val actual = digest.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+        if (!actual.equals(expectedSha, ignoreCase = true)) {
+            temp.delete()
+            throw IOException("SHA-256 mismatch: expected $expectedSha, got $actual")
+        }
+
+        val actualCert = readArchiveSigningCertSha256(context, temp)
+            ?: run {
                 temp.delete()
-                throw IOException("SHA-256 mismatch: expected ${apk.sha256}, got $actual")
+                throw IOException("Cannot read APK signing certificate")
             }
+        val normalizedExpectedCert = expectedSigningCertSha256.trim()
+        if (normalizedExpectedCert.isNotEmpty() && !actualCert.equals(normalizedExpectedCert, ignoreCase = true)) {
+            temp.delete()
+            throw IOException("APK signing certificate mismatch")
         }
 
         if (target.exists()) target.delete()
-        if (!temp.renameTo(target)) throw IOException("Cannot finalize downloaded APK")
-        return target
+        if (!temp.renameTo(target)) {
+            temp.delete()
+            throw IOException("Cannot finalize downloaded APK")
+        }
+        return VerifiedDownload(apkFile = target, signingCertSha256 = actualCert)
+    }
+
+    @Suppress("DEPRECATION")
+    private fun readArchiveSigningCertSha256(context: Context, apkFile: File): String? = runCatching {
+        val pm = context.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            PackageManager.GET_SIGNATURES
+        }
+        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
+        } ?: return null
+        PluginDiscoveryManager.extractSigningCertSha256(pkgInfo)
+    }.getOrNull()
+
+    fun cleanupStaleSideloadApks(context: Context) {
+        val dir = File(context.cacheDir, "plugin_sideload")
+        if (!dir.exists() || !dir.isDirectory) return
+        val cutoff = System.currentTimeMillis() - 15L * 60 * 1000L
+        dir.listFiles()?.forEach { f ->
+            if (f.isFile && f.name.startsWith("sideload_") && f.lastModified() < cutoff) {
+                runCatching { f.delete() }
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
     fun inspectLocalApk(context: Context, uri: Uri): Result<SideloadPreview> = runCatching {
+        cleanupStaleSideloadApks(context)
         val dir = File(context.cacheDir, "plugin_sideload").apply { mkdirs() }
         val tempApk = File(dir, "sideload_${System.currentTimeMillis()}.apk")
         context.contentResolver.openInputStream(uri)?.use { input ->
@@ -195,13 +258,9 @@ object PluginRepoClient {
                 throw IOException("Invalid plugin manifest: ${decoded.errors.joinToString("; ")}")
         }
 
-        val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            pkgInfo.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
-        } else {
-            pkgInfo.signatures?.firstOrNull()?.toByteArray()
-        }
-        val certSha256 = certBytes?.let { PluginDiscoveryManager.sha256ColonHex(it) }.orEmpty()
+        val certSha256 = PluginDiscoveryManager.extractSigningCertSha256(pkgInfo).orEmpty()
         val permissions = pkgInfo.requestedPermissions?.toList().orEmpty()
+        val sensitivePermissions = PluginDiscoveryManager.classifySensitivePermissions(pm, permissions)
         val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             pkgInfo.longVersionCode
         } else {
@@ -215,11 +274,12 @@ object PluginRepoClient {
             versionCode = versionCode,
             signingCertSha256 = certSha256,
             declaredPermissions = permissions,
-            hasInternetPermission = permissions.any { it == Manifest.permission.INTERNET }
+            hasInternetPermission = permissions.any { it == Manifest.permission.INTERNET },
+            sensitivePermissions = sensitivePermissions
         )
     }
 
-    fun launchSystemInstaller(context: Context, apkFile: File) {
+    fun launchSystemInstaller(context: Context, apkFile: File): Result<Unit> = runCatching {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -238,10 +298,23 @@ object PluginRepoClient {
     }
 
     fun installSilentlyWithRoot(apkFile: File): Boolean = runCatching {
-        val quoted = "'${apkFile.absolutePath.replace("'", "'\\''")}'"
-        val process = ProcessBuilder("su", "-c", "pm install -r $quoted").start()
-        val finished = process.waitFor(30, TimeUnit.SECONDS)
-        val output = process.inputStream.bufferedReader().readText()
-        finished && process.exitValue() == 0 && output.contains("Success", ignoreCase = true)
+        val size = apkFile.length()
+        if (size <= 0L) return false
+        val process = ProcessBuilder("su", "-c", "pm install -r -S $size")
+            .redirectErrorStream(true)
+            .start()
+        try {
+            process.outputStream.use { out ->
+                apkFile.inputStream().use { input ->
+                    input.copyTo(out)
+                }
+                out.flush()
+            }
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            val finished = process.waitFor(30, TimeUnit.SECONDS)
+            finished && process.exitValue() == 0 && output.contains("Success", ignoreCase = true)
+        } finally {
+            process.destroyForcibly()
+        }
     }.getOrDefault(false)
 }

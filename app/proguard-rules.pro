@@ -50,8 +50,13 @@
 
 # Gson 核心与自定义 TypeAdapter
 -keep class com.google.gson.** { *; }
+-keep,allowobfuscation class * extends com.google.gson.reflect.TypeToken
 -keepclassmembers class * implements com.google.gson.TypeAdapterFactory { *; }
 -keepclassmembers class * extends com.google.gson.TypeAdapter { *; }
+
+# 插件跨进程 AIDL 接口与协议 DTO
+-keep class com.melonhu.indexrecord.plugin.ipc.** { *; }
+-keepclassmembers class com.melonhu.indexrecord.plugin.ipc.** { *; }
 
 # 解析器内部用于 JSON 反序列化的结构模型
 -keep class com.melonhu.indexrecord.parser.** { *; }

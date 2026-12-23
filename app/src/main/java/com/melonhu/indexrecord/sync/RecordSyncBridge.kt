@@ -12,8 +12,11 @@ import com.melonhu.indexrecord.diagnostics.DiagnosticProtocol
 import com.melonhu.indexrecord.logic.DiagnosticsRecorder
 import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
 import com.melonhu.indexrecord.plugin.PluginDiscoveryManager
+import com.melonhu.indexrecord.plugin.PluginProtocol
 import io.objectbox.Box
+import java.io.ByteArrayOutputStream
 import java.io.FileInputStream
+import java.io.IOException
 
 object RecordSyncBridge : Binder() {
     private const val TAG = "RecordSyncBridge"
@@ -107,7 +110,7 @@ object RecordSyncBridge : Binder() {
             if (pluginId.isNotBlank() && hostApp.isNotBlank()) {
                 PluginDiscoveryManager.recordObservedScope(pluginId, hostApp)
             }
-            val bytes = FileInputStream(pfd.fileDescriptor).use { it.readBytes() }
+            val bytes = readBoundedPfd(pfd, PluginProtocol.MAX_SINGLE_PAYLOAD_BYTES)
             if (DiagnosticProtocol.isDiagnosticUrl(url)) {
                 DiagnosticsRecorder.recordFrame(url, String(bytes, Charsets.UTF_8))
                 return true
@@ -122,19 +125,44 @@ object RecordSyncBridge : Binder() {
         }
     }
 
+    private fun readBoundedPfd(pfd: ParcelFileDescriptor, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        FileInputStream(pfd.fileDescriptor).use { input ->
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = input.read(buf)
+                if (n == -1) break
+                total += n
+                if (total > maxBytes) {
+                    throw IOException("PFD payload exceeds limit ($total > $maxBytes)")
+                }
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toByteArray()
+    }
+
     private fun isCallerAuthorized(hostApp: String, pluginId: String): Boolean {
-        val ctx = appContext ?: return true
+        val ctx = appContext ?: return false
         val uid = Binder.getCallingUid()
         if (uid == android.os.Process.myUid()) return true
         val callerPkgs = ctx.packageManager.getPackagesForUid(uid)?.toSet().orEmpty()
         if (callerPkgs.isEmpty()) return false
         if (pluginId.isNotBlank()) {
             val plugin = DynamicPlatformRegistry.findActivePluginForId(pluginId) ?: return false
-            val validTargets = plugin.manifest.allTargetPackages().toSet() + plugin.packageName
-            return callerPkgs.any { it in validTargets }
+            val targetPkgs = plugin.manifest.allTargetPackages().toSet()
+            val isPluginSelf = plugin.packageName in callerPkgs
+            val isTarget = callerPkgs.any { it in targetPkgs }
+            if (!isPluginSelf && !isTarget) return false
+            if (!isPluginSelf && hostApp.isNotBlank() && hostApp !in callerPkgs) return false
+            return true
         }
         val allowed = DynamicPlatformRegistry.allowedCallerPackages(ctx.packageName)
-        return callerPkgs.any { it in allowed }
+        if (callerPkgs.none { it in allowed }) return false
+        val isActivePlugin = DynamicPlatformRegistry.current.activePlugins.any { it.packageName in callerPkgs }
+        if (!isActivePlugin && hostApp.isNotBlank() && hostApp !in callerPkgs) return false
+        return true
     }
 
     private fun saveRawData(

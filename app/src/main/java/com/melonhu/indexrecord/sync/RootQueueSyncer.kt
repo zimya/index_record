@@ -171,6 +171,9 @@ object RootQueueSyncer {
                                 payloadEncoding = encoded.encoding
                             ) to ref
                         )
+                    } else {
+                        // Commit empty/zero-byte payloads so they are deleted instead of re-pulled forever.
+                        committedRefs.add(ref)
                     }
                 }
                 if (toStore.isNotEmpty()) {
@@ -188,6 +191,7 @@ object RootQueueSyncer {
         val targets = collectAuthorizedTargets(context).filter(::isSafeTarget)
         if (targets.isEmpty()) return emptyMap()
 
+        val minActiveEpochMs = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000L
         val specs = targets.joinToString(" ") { "${it.pkg}:${it.pluginId}" }
         val script = """
             DATA_ROOT=${shellQuote(dataRoot.absolutePath.trimEnd('/'))}
@@ -198,14 +202,18 @@ object RootQueueSyncer {
               cdir="${'$'}DATA_ROOT/${'$'}pkg/cache"
               qroot="${'$'}cdir/${'$'}QDIR"
               d="${'$'}qroot/${'$'}pid"
-              if [ -d "${'$'}d" ] && [ ! -L "${'$'}cdir" ] && [ ! -L "${'$'}qroot" ] && [ ! -L "${'$'}d" ]; then
-                echo "${'$'}pid ${'$'}pkg"
+              hb="${'$'}d/.hook_active"
+              if [ -d "${'$'}d" ] && [ ! -L "${'$'}cdir" ] && [ ! -L "${'$'}qroot" ] && [ ! -L "${'$'}d" ] && [ -f "${'$'}hb" ] && [ ! -L "${'$'}hb" ]; then
+                ts=${'$'}(cat "${'$'}hb" 2>/dev/null | tr -dc '0-9' | head -c 16)
+                if [ -n "${'$'}ts" ]; then
+                  echo "${'$'}pid ${'$'}pkg ${'$'}ts"
+                fi
               fi
             done
         """.trimIndent()
 
         val process = try {
-            ProcessBuilder("su", "-M", "-c", script).start()
+            ProcessBuilder("su", "-M", "-c", script).redirectErrorStream(true).start()
         } catch (_: Exception) {
             return emptyMap()
         }
@@ -216,8 +224,11 @@ object RootQueueSyncer {
             val result = HashMap<String, MutableSet<String>>()
             for (line in out.lineSequence()) {
                 val parts = line.trim().split(' ')
-                if (parts.size == 2 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
-                    result.getOrPut(parts[0]) { LinkedHashSet() }.add(parts[1])
+                if (parts.size == 3 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                    val ts = parts[2].toLongOrNull() ?: continue
+                    if (ts >= minActiveEpochMs) {
+                        result.getOrPut(parts[0]) { LinkedHashSet() }.add(parts[1])
+                    }
                 }
             }
             result
@@ -399,7 +410,7 @@ object RootQueueSyncer {
                 return SyncResult.Success(pulled = 0, deleted = 0, skippedLocked = skippedLocked)
             }
 
-            // Phase 2: validate regular non-symlink files + expected UID owner + size, stream tar.
+            // Phase 2: re-verify non-symlink parent dirs, validate regular files + strict filenames + UID + size, stream tar.
             val eligibleSpecs = eligibleTargets.joinToString(" ") { t ->
                 "${t.pkg}:${t.pluginId}:${t.expectedUid?.toString() ?: ""}"
             }
@@ -411,23 +422,32 @@ object RootQueueSyncer {
                   rest="${'$'}{spec#*:}"
                   pid="${'$'}{rest%%:*}"
                   euid="${'$'}{rest#*:}"
+                  cdir="${'$'}DATA_ROOT/${'$'}pkg/cache"
+                  qroot="${'$'}cdir/${'$'}QDIR"
                   if [ -n "${'$'}pid" ]; then
                     rel="${'$'}pkg/cache/${'$'}QDIR/${'$'}pid"
+                    d="${'$'}qroot/${'$'}pid"
+                    [ ! -L "${'$'}cdir" ] && [ ! -L "${'$'}qroot" ] && [ ! -L "${'$'}d" ] || continue
                   else
                     rel="${'$'}pkg/cache/${'$'}QDIR"
+                    d="${'$'}qroot"
+                    [ ! -L "${'$'}cdir" ] && [ ! -L "${'$'}qroot" ] || continue
                   fi
-                  d="${'$'}DATA_ROOT/${'$'}rel"
                   for m in "${'$'}d"/*.meta; do
                     [ -f "${'$'}m" ] && [ ! -L "${'$'}m" ] || continue
+                    mname="${'$'}{m##*/}"
+                    case "${'$'}mname" in ''|-*|*[!A-Za-z0-9._-]*) continue ;; esac
                     b="${'$'}{m%.meta}.bin"
                     [ -f "${'$'}b" ] && [ ! -L "${'$'}b" ] || continue
+                    bsize=${'$'}(wc -c < "${'$'}b" 2>/dev/null | tr -dc '0-9')
+                    [ -n "${'$'}bsize" ] && [ "${'$'}bsize" -le $MAX_BIN_BYTES ] || continue
                     if [ -n "${'$'}euid" ]; then
                       muid=${'$'}(stat -c '%u' "${'$'}m" 2>/dev/null) || continue
                       buid=${'$'}(stat -c '%u' "${'$'}b" 2>/dev/null) || continue
                       [ "${'$'}muid" = "${'$'}euid" ] && [ "${'$'}buid" = "${'$'}euid" ] || continue
                     fi
-                    echo "${'$'}rel/${'$'}{m##*/}"
-                    echo "${'$'}rel/${'$'}{b##*/}"
+                    echo "${'$'}rel/${'$'}mname"
+                    echo "${'$'}rel/${'$'}{mname%.meta}.bin"
                   done
                 done | {
                   if IFS= read -r first; then
@@ -494,20 +514,29 @@ object RootQueueSyncer {
                 }
                 if (unlockedToDelete.isNotEmpty()) {
                     val script = buildString {
-                        for (suffix in listOf(".meta", ".bin")) {
-                            unlockedToDelete.chunked(DELETE_CHUNK_SIZE).forEach { chunk ->
-                                append("rm -f --")
-                                chunk.forEach { ref ->
-                                    val fullPath = if (ref.pluginId.isBlank()) {
-                                        "$normalizedRoot/${ref.pkg}/cache/$QUEUE_DIR/${ref.token}$suffix"
-                                    } else {
-                                        "$normalizedRoot/${ref.pkg}/cache/$QUEUE_DIR/${ref.pluginId}/${ref.token}$suffix"
-                                    }
-                                    append(' ')
-                                    append(shellQuote(fullPath))
-                                }
-                                append(" 2>/dev/null || true\n")
+                        val groupedByDir = unlockedToDelete.groupBy { it.pkg to it.pluginId }
+                        for ((dirKey, refs) in groupedByDir) {
+                            val (pkg, pid) = dirKey
+                            val cdir = "$normalizedRoot/$pkg/cache"
+                            val qroot = "$cdir/$QUEUE_DIR"
+                            val targetDir = if (pid.isBlank()) qroot else "$qroot/$pid"
+                            val guard = if (pid.isBlank()) {
+                                "[ ! -L ${shellQuote(cdir)} ] && [ ! -L ${shellQuote(qroot)} ]"
+                            } else {
+                                "[ ! -L ${shellQuote(cdir)} ] && [ ! -L ${shellQuote(qroot)} ] && [ ! -L ${shellQuote(targetDir)} ]"
                             }
+                            append("if ").append(guard).append("; then\n")
+                            for (suffix in listOf(".meta", ".bin")) {
+                                refs.chunked(DELETE_CHUNK_SIZE).forEach { chunk ->
+                                    append("  rm -f --")
+                                    chunk.forEach { ref ->
+                                        append(' ')
+                                        append(shellQuote("$targetDir/${ref.token}$suffix"))
+                                    }
+                                    append(" 2>/dev/null || true\n")
+                                }
+                            }
+                            append("fi\n")
                         }
                         append("echo IR_DELETED\n")
                     }

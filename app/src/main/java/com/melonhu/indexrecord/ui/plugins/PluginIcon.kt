@@ -12,7 +12,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,6 +32,7 @@ import coil.compose.SubcomposeAsyncImage
 @Composable
 fun InstalledPluginIcon(
     packageName: String,
+    versionCode: Long = 0L,
     size: Dp = 48.dp,
     cornerRadius: Dp = 14.dp,
     modifier: Modifier = Modifier
@@ -36,24 +40,26 @@ fun InstalledPluginIcon(
     val context = LocalContext.current
     val pxSize = with(LocalDensity.current) { size.roundToPx().coerceAtLeast(96) }
 
-    val bitmap: ImageBitmap? = remember(packageName, pxSize) {
-        runCatching {
-            val pm = context.packageManager
-            val appInfo = pm.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
-            // Only load the APK icon when the plugin explicitly declared one; otherwise show our default badge
-            if (appInfo.icon == 0) {
-                null
-            } else {
-                pm.getApplicationIcon(appInfo)
-                    .toBitmap(width = pxSize, height = pxSize)
-                    .asImageBitmap()
-            }
-        }.getOrNull()
+    val bitmap: ImageBitmap? by produceState<ImageBitmap?>(initialValue = null, packageName, versionCode, pxSize) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val pm = context.packageManager
+                val appInfo = pm.getApplicationInfo(packageName, PackageManager.GET_META_DATA)
+                if (appInfo.icon == 0) {
+                    null
+                } else {
+                    pm.getApplicationIcon(appInfo)
+                        .toBitmap(width = pxSize, height = pxSize)
+                        .asImageBitmap()
+                }
+            }.getOrNull()
+        }
     }
 
-    if (bitmap != null) {
+    val loaded = bitmap
+    if (loaded != null) {
         Image(
-            bitmap = bitmap,
+            bitmap = loaded,
             contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = modifier

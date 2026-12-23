@@ -255,7 +255,7 @@ fun PluginManagerScreen(
                         isDownloading = downloadState != null,
                         onSearchChange = viewModel::setSearchQuery,
                         onFilterChange = viewModel::setBrowseFilter,
-                        onInstall = { entry -> viewModel.installRemotePlugin(entry) },
+                        onInstall = { item -> viewModel.installRemotePlugin(item) },
                         onRefresh = viewModel::refreshCatalog
                     )
                 }
@@ -373,15 +373,22 @@ fun PluginManagerScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (preview.hasInternetPermission) {
+                    if (preview.sensitivePermissions.isNotEmpty()) {
+                        val labels = preview.sensitivePermissions.joinToString(", ") { it.substringAfterLast('.') }
                         Text(
-                            "⚠ 声明了联网权限，请确认来源可信。",
+                            "⚠ 声明了敏感权限（$labels），请确认来源可信。",
                             color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    } else if (preview.declaredPermissions.isNotEmpty()) {
+                        Text(
+                            "声明权限：${preview.declaredPermissions.joinToString(", ") { it.substringAfterLast('.') }}",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
                     } else {
                         Text(
-                            "✓ 零敏感权限",
+                            "✓ 零权限",
                             color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -486,6 +493,7 @@ private fun InstalledPluginCard(
     val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
     val dotColor = when (plugin.healthState) {
         PluginHealthState.ACTIVE -> Color(0xFF2E963D)
+        PluginHealthState.UNKNOWN_UNREACHABLE -> MaterialTheme.colorScheme.outlineVariant
         PluginHealthState.INACTIVE_LSPOSED, PluginHealthState.PENDING_TRUST -> Color(0xFFE68A00)
         PluginHealthState.CIRCUIT_OPEN, PluginHealthState.INCOMPATIBLE -> MaterialTheme.colorScheme.error
         PluginHealthState.DISABLED -> MaterialTheme.colorScheme.outline
@@ -513,6 +521,7 @@ private fun InstalledPluginCard(
             Box(modifier = Modifier.size(50.dp), contentAlignment = Alignment.Center) {
                 InstalledPluginIcon(
                     packageName = plugin.packageName,
+                    versionCode = plugin.versionCode,
                     size = 46.dp,
                     cornerRadius = 13.dp
                 )
@@ -561,11 +570,13 @@ private fun InstalledPluginCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (plugin.hasInternetPermission || plugin.circuitOpen || plugin.healthState == PluginHealthState.INACTIVE_LSPOSED) {
+                if (plugin.sensitivePermissions.isNotEmpty() || plugin.hasInternetPermission || plugin.circuitOpen || plugin.healthState == PluginHealthState.INACTIVE_LSPOSED) {
                     Spacer(Modifier.height(3.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (plugin.hasInternetPermission) {
                             ExpressivePill("联网权限", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+                        } else if (plugin.sensitivePermissions.isNotEmpty()) {
+                            ExpressivePill("${plugin.sensitivePermissions.size} 项敏感权限", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
                         }
                         if (plugin.circuitOpen) {
                             ExpressivePill("已熔断", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
@@ -601,7 +612,7 @@ private fun BrowsePluginsTab(
     isDownloading: Boolean,
     onSearchChange: (String) -> Unit,
     onFilterChange: (BrowseFilter) -> Unit,
-    onInstall: (RemotePluginEntry) -> Unit,
+    onInstall: (PluginRepoClient.CatalogPlugin) -> Unit,
     onRefresh: () -> Unit
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -762,12 +773,15 @@ private fun BrowsePluginsTab(
                 )
             }
         } else {
+            val deduplicated = remember(filtered) {
+                filtered.distinctBy { "${it.source.id}:${it.entry.pluginId}" }
+            }
             LazyColumn(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(filtered, key = { "${it.source.id}:${it.entry.pluginId}" }) { item ->
+                items(deduplicated, key = { "${it.source.id}:${it.entry.pluginId}" }) { item ->
                     val entry = item.entry
                     val local = installedById[entry.pluginId]
                     val hasUpdate = local != null && entry.latestVersion.versionCode > local.versionCode
@@ -785,6 +799,7 @@ private fun BrowsePluginsTab(
                             if (local != null) {
                                 InstalledPluginIcon(
                                     packageName = local.packageName,
+                                    versionCode = local.versionCode,
                                     size = 46.dp,
                                     cornerRadius = 13.dp
                                 )
@@ -839,7 +854,7 @@ private fun BrowsePluginsTab(
                             when {
                                 local == null -> FilledTonalButton(
                                     enabled = !isDownloading,
-                                    onClick = { onInstall(entry) },
+                                    onClick = { onInstall(item) },
                                     shape = RoundedCornerShape(20.dp),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                                 ) {
@@ -849,7 +864,7 @@ private fun BrowsePluginsTab(
                                 }
                                 hasUpdate -> Button(
                                     enabled = !isDownloading,
-                                    onClick = { onInstall(entry) },
+                                    onClick = { onInstall(item) },
                                     shape = RoundedCornerShape(20.dp),
                                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                                 ) { Text("更新") }

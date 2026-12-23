@@ -115,6 +115,7 @@ enum class PluginTrustLevel {
 
 enum class PluginHealthState {
     ACTIVE,
+    UNKNOWN_UNREACHABLE,
     INACTIVE_LSPOSED,
     DISABLED,
     PENDING_TRUST,
@@ -244,6 +245,7 @@ data class InstalledPlugin(
     val manifest: PluginManifest,
     val declaredPermissions: List<String>,
     val hasInternetPermission: Boolean,
+    val sensitivePermissions: List<String> = emptyList(),
     val enabled: Boolean,
     val rootPullAuthorized: Boolean,
     val trustConfirmed: Boolean,
@@ -259,7 +261,8 @@ data class InstalledPlugin(
             !enabled -> PluginHealthState.DISABLED
             !trustConfirmed -> PluginHealthState.PENDING_TRUST
             circuitOpen -> PluginHealthState.CIRCUIT_OPEN
-            runtimeStatus.reachable && !runtimeStatus.lsposedActive -> PluginHealthState.INACTIVE_LSPOSED
+            !runtimeStatus.reachable -> PluginHealthState.UNKNOWN_UNREACHABLE
+            !runtimeStatus.lsposedActive -> PluginHealthState.INACTIVE_LSPOSED
             else -> PluginHealthState.ACTIVE
         }
 }
@@ -366,6 +369,7 @@ data class StandardMetadataDto(
     val batteryCount: Long? = null,
     val score: Long? = null,
     val useScoreMetric: Boolean? = null,
+    val commentsHasNextPage: Boolean? = null,
     val ipLocation: String? = null,
     val coverUrl: String? = null,
     val images: List<String>? = null,

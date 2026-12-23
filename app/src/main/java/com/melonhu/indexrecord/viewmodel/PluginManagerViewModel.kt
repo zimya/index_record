@@ -5,6 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.melonhu.indexrecord.BuildConfig
+import com.melonhu.indexrecord.ObjectBox
+import com.melonhu.indexrecord.logic.DataProcessor
 import com.melonhu.indexrecord.plugin.InstalledPlugin
 import com.melonhu.indexrecord.plugin.PluginDiscoveryManager
 import com.melonhu.indexrecord.plugin.PluginPreferencesStore
@@ -13,6 +16,7 @@ import com.melonhu.indexrecord.plugin.PluginRepoSource
 import com.melonhu.indexrecord.plugin.RemotePluginEntry
 import com.melonhu.indexrecord.settings.RecordSettings
 import com.melonhu.indexrecord.sync.HomeSyncCoordinator
+import com.melonhu.indexrecord.sync.RootQueueSyncer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -69,11 +73,21 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
 
     init {
         PluginDiscoveryManager.init(application)
+        PluginRepoClient.cleanupStaleSideloadApks(application)
         refreshInstalled()
+        viewModelScope.launch {
+            PluginDiscoveryManager.plugins.collect {
+                refreshInstalledTargets()
+            }
+        }
     }
 
     fun refreshInstalled() {
         PluginDiscoveryManager.refresh()
+        refreshInstalledTargets()
+    }
+
+    private fun refreshInstalledTargets() {
         viewModelScope.launch(Dispatchers.IO) {
             val pm = getApplication<Application>().packageManager
             val installed = runCatching {
@@ -127,15 +141,37 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun syncSinglePlugin(plugin: InstalledPlugin) {
+        val app = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
-            val coordinator = HomeSyncCoordinator(getApplication(), viewModelScope)
-            coordinator.sendSyncBroadcast(plugin.manifest.allTargetPackages())
-            _message.value = "已向 ${plugin.manifest.name} 目标应用发送同步请求"
+            val targets = plugin.manifest.allTargetPackages()
+            if (RecordSettings.rootModeEnabled.value && plugin.rootPullAuthorized && plugin.manifest.capabilities.rootPullSupported) {
+                val rootResult = RootQueueSyncer.syncAll(app, ObjectBox.store)
+                DataProcessor.requestProcessing(retryRetained = true)
+                _message.value = when (rootResult) {
+                    is RootQueueSyncer.SyncResult.Success ->
+                        "已完成「${plugin.manifest.name}」Root 同步（拉取 ${rootResult.pulled} 条）"
+                    is RootQueueSyncer.SyncResult.RootUnavailable -> {
+                        if (targets.isNotEmpty()) HomeSyncCoordinator(app, viewModelScope).sendSyncBroadcast(targets)
+                        "Root 不可用，已回退广播同步「${plugin.manifest.name}」"
+                    }
+                }
+            } else {
+                if (targets.isNotEmpty()) {
+                    HomeSyncCoordinator(app, viewModelScope).sendSyncBroadcast(targets)
+                }
+                DataProcessor.requestProcessing(retryRetained = true)
+                _message.value = "已向 ${plugin.manifest.name} 目标应用发送同步请求"
+            }
         }
     }
 
-    fun installRemotePlugin(entry: RemotePluginEntry, useProxy: Boolean = false) {
+    fun installRemotePlugin(item: PluginRepoClient.CatalogPlugin, useProxy: Boolean = false) {
+        val entry = item.entry
         if (_downloadState.value != null) return
+        if (entry.minHostVersionCode > BuildConfig.VERSION_CODE) {
+            _message.value = "「${entry.name}」需要更新主应用版本后才能安装"
+            return
+        }
         val apk = PluginRepoClient.selectBestApk(entry.latestVersion.apks)
         if (apk == null || apk.downloadUrl.isBlank()) {
             _message.value = "未找到适用于当前设备架构的插件包"
@@ -145,29 +181,38 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val app = getApplication<Application>()
-                val file = PluginRepoClient.downloadAndVerifyApk(
+                val verified = PluginRepoClient.downloadAndVerifyApk(
                     context = app,
                     pluginId = entry.pluginId,
                     apk = apk,
+                    expectedSigningCertSha256 = entry.latestVersion.signingCertSha256,
                     useProxy = useProxy,
                     onProgress = { pct -> _downloadState.value = PluginDownloadState(entry.pluginId, progress = pct) }
                 )
+                val hostCert = PluginDiscoveryManager.hostSigningCertSha256()
+                val verifiedOfficial = item.source.official &&
+                    hostCert.isNotEmpty() &&
+                    verified.signingCertSha256.equals(hostCert, ignoreCase = true)
                 withContext(Dispatchers.Main) {
                     _downloadState.value = null
-                    if (RecordSettings.rootModeEnabled.value && entry.trustLevel.equals("OFFICIAL", ignoreCase = true)) {
+                    if (RecordSettings.rootModeEnabled.value && verifiedOfficial) {
                         launch(Dispatchers.IO) {
-                            val ok = PluginRepoClient.installSilentlyWithRoot(file)
+                            val ok = PluginRepoClient.installSilentlyWithRoot(verified.apkFile)
                             withContext(Dispatchers.Main) {
                                 if (ok) {
                                     _message.value = "${entry.name} 已静默安装，请在 LSPosed 中启用并勾选作用域"
                                     refreshInstalled()
                                 } else {
-                                    PluginRepoClient.launchSystemInstaller(app, file)
+                                    PluginRepoClient.launchSystemInstaller(app, verified.apkFile).onFailure { err ->
+                                        _message.value = "无法拉起系统安装器: ${err.message}"
+                                    }
                                 }
                             }
                         }
                     } else {
-                        PluginRepoClient.launchSystemInstaller(app, file)
+                        PluginRepoClient.launchSystemInstaller(app, verified.apkFile).onFailure { err ->
+                            _message.value = "无法拉起系统安装器: ${err.message}"
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -191,7 +236,9 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
     fun confirmSideloadInstall() {
         val preview = _sideloadPreview.value ?: return
         _sideloadPreview.value = null
-        PluginRepoClient.launchSystemInstaller(getApplication(), preview.apkFile)
+        PluginRepoClient.launchSystemInstaller(getApplication(), preview.apkFile).onFailure { err ->
+            _message.value = "无法拉起系统安装器: ${err.message}"
+        }
     }
 
     fun dismissSideloadPreview() {
@@ -224,7 +271,8 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
 
     fun addRepoSource(name: String, url: String) {
         val trimmedUrl = url.trim()
-        if (!trimmedUrl.startsWith("https://") && !trimmedUrl.startsWith("http://")) {
+        val allowedHttp = BuildConfig.DEBUG && trimmedUrl.startsWith("http://")
+        if (!trimmedUrl.startsWith("https://") && !allowedHttp) {
             _message.value = "仓库地址必须以 https:// 开头"
             return
         }

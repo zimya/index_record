@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <cache-path name="updates" path="updates/" />
+    <cache-path name="plugin_downloads" path="plugin_downloads/" />
+    <cache-path name="plugin_sideload" path="plugin_sideload/" />
 </paths>

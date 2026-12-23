@@ -8,16 +8,26 @@ private fun metadata(record: UniversalRecord): JsonObject = JsonParser.parseStri
 private fun JsonObject.text(key: String): String = get(key)?.asString ?: ""
 
 internal class DoubanPersistence : PlatformPersistence {
-    private val titles = mutableMapOf<String, String>()
+    private val titles = object : LinkedHashMap<String, String>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 2048
+    }
 
-    private fun titleFor(subjectId: String): String =
-        titles[subjectId] ?: DoubanMergeHelpers.sampleSubjectTitle(subjectId)
+    @Synchronized
+    private fun titleFor(subjectId: String): String = titles[subjectId].orEmpty()
 
+    @Synchronized
     private fun rememberTitle(subjectId: String, title: String) {
         if (subjectId.isNotBlank() && title.isNotBlank()) titles[subjectId] = title
     }
 
+    @Synchronized
+    fun clearCache() {
+        titles.clear()
+    }
+
     override fun completeChunk(records: List<UniversalRecord>, repository: RecordRepository) {
+        // First pass: register all subject titles in this chunk before completing interests
+        // so interest-before-subject ordering within the same chunk still resolves titles.
         for (record in records) {
             if (record.recordType == "subject") {
                 runCatching {
@@ -25,6 +35,8 @@ internal class DoubanPersistence : PlatformPersistence {
                     rememberTitle(id, record.title)
                 }
             }
+        }
+        for (record in records) {
             complete(record, repository)
         }
     }
@@ -45,9 +57,43 @@ internal class DoubanPersistence : PlatformPersistence {
     private fun applyTitle(record: UniversalRecord, title: String) {
         if (title.isBlank()) return
         val meta = metadata(record)
-        record.title = "${interestLabel(meta.text("subject_type"))}：$title"
+        val subjectType = meta.text("subject_type")
+        val subjectId = meta.text("subject_id")
+        val label = interestLabel(subjectType)
+        record.title = "$label：$title"
         meta.addProperty("subject_title", title)
+        updateInterestStdTitle(meta, subjectType, subjectId, title, label)
         record.extraMetadata = meta.toString()
+    }
+
+    private fun updateInterestStdTitle(
+        meta: JsonObject,
+        subjectType: String,
+        subjectId: String,
+        title: String,
+        label: String
+    ): Boolean {
+        val std = meta.getAsJsonObject("_std") ?: return false
+        var changed = false
+        val oldGroup = std.get("group_title")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        if (oldGroup != title) {
+            std.addProperty("group_title", title)
+            changed = true
+        }
+        if (subjectId.isNotBlank()) {
+            val existingRef = std.getAsJsonObject("ref_target")
+            val oldRefTitle = existingRef?.get("title")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            if (existingRef == null || oldRefTitle != title) {
+                val ref = existingRef?.deepCopy() ?: JsonObject()
+                ref.addProperty("recordType", "subject")
+                ref.addProperty("platformId", "douban_${subjectType.ifBlank { "movie" }}_$subjectId")
+                ref.addProperty("title", title)
+                ref.addProperty("subtitle", label)
+                std.add("ref_target", ref)
+                changed = true
+            }
+        }
+        return changed
     }
 
     override fun complete(record: UniversalRecord, repository: RecordRepository) {
@@ -76,14 +122,31 @@ internal class DoubanPersistence : PlatformPersistence {
         try {
             val meta = metadata(record)
             val id = meta.text("subject_id")
-            val title = meta.text("subject_title")
+            val title = meta.text("subject_title").ifBlank {
+                if (record.recordType == "subject") record.title else ""
+            }
             val type = meta.text("subject_type").ifBlank { "movie" }
             if (id.isBlank() || title.isBlank()) return
             rememberTitle(id, title)
-            val expectedTitle = "${interestLabel(type)}：$title"
+            val label = interestLabel(type)
+            val expectedTitle = "$label：$title"
             for (interest in repository.children("douban_${type}_${id}")) {
-                if (interest.platform == "douban" && interest.recordType == "interest" && interest.title != expectedTitle) {
+                if (interest.platform != "douban" || interest.recordType != "interest") continue
+                val iMeta = runCatching { metadata(interest) }.getOrElse { JsonObject() }
+                var changed = false
+                if (interest.title != expectedTitle) {
                     interest.title = expectedTitle
+                    changed = true
+                }
+                if (iMeta.text("subject_title") != title) {
+                    iMeta.addProperty("subject_title", title)
+                    changed = true
+                }
+                if (updateInterestStdTitle(iMeta, type, id, title, label)) {
+                    changed = true
+                }
+                if (changed) {
+                    interest.extraMetadata = iMeta.toString()
                     repository.put(interest)
                 }
             }

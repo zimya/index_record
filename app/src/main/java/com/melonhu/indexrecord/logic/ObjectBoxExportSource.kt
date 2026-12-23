@@ -63,7 +63,10 @@ internal fun UniversalRecord.toExportRecord(): ExportRecord = ExportRecord(
     publishTime = publishTime,
     captureTime = captureTime,
     extraMetadata = extraMetadata,
-    contentFormat = contentFormat
+    contentFormat = contentFormat,
+    canonicalId = canonicalId,
+    rootId = rootId,
+    relationKind = relationKind
 )
 
 internal fun RecordSnapshot.toExportSnapshot(): ExportSnapshot = ExportSnapshot(
@@ -82,5 +85,8 @@ internal fun RawData.toExportRawData(): ExportRawData = ExportRawData(
     json = json,
     hostApp = hostApp,
     timestamp = timestamp,
-    isParsed = isParsed
+    isParsed = isParsed,
+    pluginId = pluginId,
+    contentType = contentType,
+    payloadEncoding = payloadEncoding
 )

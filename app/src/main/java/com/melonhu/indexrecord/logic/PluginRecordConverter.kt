@@ -53,7 +53,12 @@ object PluginRecordConverter {
             }
         }
 
-        val extraJson = buildExtraMetadataJson(dto)
+        val declaredRole = manifest?.platforms
+            ?.firstOrNull { it.platformId == platform }
+            ?.recordTypes
+            ?.firstOrNull { it.type == recordType }
+            ?.resolvedRole
+        val extraJson = buildExtraMetadataJson(dto, declaredRole)
         val normalizedCanonicalId = dto.canonicalId?.trim()?.takeIf { it.isNotBlank() }
         val normalizedRootId = dto.rootId.trim().takeIf { it.isNotBlank() }
         val normalizedRelationKind = dto.relationKind.trim()
@@ -88,13 +93,21 @@ object PluginRecordConverter {
         )
     }
 
-    internal fun buildExtraMetadataJson(dto: PluginRecordDto): String {
+    internal fun buildExtraMetadataJson(
+        dto: PluginRecordDto,
+        declaredRole: com.melonhu.indexrecord.plugin.RecordRole? = null
+    ): String {
         val base = dto.extraMetadataJson?.takeIf { it.isNotBlank() }?.let { raw ->
             runCatching { JsonParser.parseString(raw).asJsonObject }.getOrNull()
         } ?: JsonObject()
 
         val std = base.getAsJsonObject("_std") ?: JsonObject()
         var hasStd = std.size() > 0
+
+        if (declaredRole != null) {
+            std.addProperty("record_role", declaredRole.name)
+            hasStd = true
+        }
 
         dto.canonicalId?.takeIf { it.isNotBlank() && it != dto.platformId }?.let {
             std.addProperty("canonical_id", it)
@@ -149,6 +162,7 @@ object PluginRecordConverter {
         m.batteryCount?.let { target.addProperty("battery_count", it) }
         m.score?.let { target.addProperty("score", it) }
         m.useScoreMetric?.let { target.addProperty("use_score_metric", it) }
+        m.commentsHasNextPage?.let { target.addProperty("comments_has_next_page", it) }
         m.ipLocation?.takeIf { it.isNotBlank() }?.let { target.addProperty("ip_location", it) }
         m.coverUrl?.takeIf { it.isNotBlank() }?.let { target.addProperty("cover_url", it) }
         m.durationSec?.let { target.addProperty("duration_sec", it) }

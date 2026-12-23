@@ -209,9 +209,9 @@ private class HistoricalStatsBuilder(weeks: Int, zone: ZoneId, weekStart: StatsW
     }
 
     fun addLegacyIndexIfUncovered(record: UniversalRecord) {
-        val contentId = RecordIdentity.contentIdOf(record.platform, record.platformId)
+        val contentId = record.identity.contentId
         if (coveredByPlatform[record.platform]?.contains(contentId) == true) return
-        if (ZhihuQuestionHelpers.isAuxiliaryQuestion(record)) return
+        if (com.melonhu.indexrecord.data.model.isAuxiliaryNoSnapshot(record)) return
         accumulator.addPrecounted(
             platform = record.platform,
             recordType = record.recordType,
@@ -249,7 +249,7 @@ private fun historyEntries(snapshots: List<RecordSnapshot>, indexes: List<Univer
     val covered = HashSet<RecordIdentity>()
     for (snapshot in snapshots) {
         val record = snapshot.toRecord()
-        if (!ZhihuQuestionHelpers.isAuxiliaryQuestion(record)) {
+        if (!com.melonhu.indexrecord.data.model.isAuxiliaryNoSnapshot(record)) {
             validSnapshots.add(snapshot to record)
             covered.add(RecordIdentity(snapshot.platform, snapshot.identityId))
         }
@@ -259,7 +259,7 @@ private fun historyEntries(snapshots: List<RecordSnapshot>, indexes: List<Univer
         entries.add(HistoricalRecord(snapshot.key, record.toDetailRecord(), snapshot.legacy))
     }
     for (index in indexes) {
-        if (index.identity !in covered && !ZhihuQuestionHelpers.isAuxiliaryQuestion(index)) {
+        if (index.identity !in covered && !com.melonhu.indexrecord.data.model.isAuxiliaryNoSnapshot(index)) {
             entries.add(HistoricalRecord(legacySnapshotKey(index), index.toDetailRecord(), true))
         }
     }

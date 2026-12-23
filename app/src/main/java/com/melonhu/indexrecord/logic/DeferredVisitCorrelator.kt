@@ -36,6 +36,19 @@ internal fun hasCompleteDeferredBody(record: UniversalRecord): Boolean = runCatc
     meta.get("body_complete")?.asBoolean == true || meta.get("media_complete")?.asBoolean == true
 }.getOrDefault(false)
 
+internal fun isDeferredVisitRecord(record: UniversalRecord): Boolean {
+    val declared = runCatching {
+        if (!record.extraMetadata.contains("\"_std\"")) null
+        else JsonParser.parseString(record.extraMetadata).asJsonObject
+            .getAsJsonObject("_std")
+            ?.get("visit_mode")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asString
+    }.getOrNull()
+    if (declared != null) return declared.equals("DEFERRED_CORRELATE", ignoreCase = true)
+    return false
+}
+
 /**
  * Platform-agnostic deferred visit correlator.
  * Pairs body candidate captures with real read-visit events within a bounded time window
@@ -44,7 +57,8 @@ internal fun hasCompleteDeferredBody(record: UniversalRecord): Boolean = runCatc
  */
 internal class DeferredVisitCorrelator(
     private val history: RecordSnapshotStorage,
-    private val beforeAppend: (UniversalRecord) -> Unit
+    private val beforeAppend: (UniversalRecord) -> Unit,
+    private val onAdmitted: (UniversalRecord) -> Unit = {}
 ) {
     private fun visitPrefixFor(platform: String): String =
         if (platform == "reddit") REDDIT_VISIT_KEY_PREFIX else "visit:$platform:"
@@ -142,6 +156,7 @@ internal class DeferredVisitCorrelator(
             if (history.findDeferredVisit(visit.key) == null) {
                 beforeAppend(captured)
                 history.append(recordSnapshot("${visit.key}:source:${source.key}", captured))
+                onAdmitted(captured)
             }
             history.removePending(visit)
             history.removePending(source)

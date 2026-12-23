@@ -46,7 +46,17 @@ object DataProcessor {
     private var lastObservedMaxRawId: Long = 0L
     @Volatile
     private var lastCompletedScanMaxId: Long = 0L
+    @Volatile
+    private var databaseGeneration: Long = 0L
     private val pendingRetryRetained = AtomicBoolean(false)
+
+    fun onDatabaseCleared() {
+        databaseGeneration++
+        lastObservedMaxRawId = 0L
+        lastCompletedScanMaxId = 0L
+        pendingRetryRetained.set(false)
+        persistenceContext.clearCaches()
+    }
 
     init {
         processingScope.launch {
@@ -177,24 +187,34 @@ object DataProcessor {
             val persistence = RecordPersistence(recordRepository, persistenceContext)
 
             while (true) {
+                val startGen = databaseGeneration
                 val chunk = query.find(retainedOffset, CHUNK_SIZE)
                 if (chunk.isEmpty()) break
 
                 val chunkMaxId = chunk.maxOf { it.id }
                 if (chunkMaxId > lastObservedMaxRawId) lastObservedMaxRawId = chunkMaxId
-                if (chunkMaxId > lastCompletedScanMaxId) lastCompletedScanMaxId = chunkMaxId
 
                 val parsedItems = processing.parseChunk(chunk, persistence) { raw, e ->
                     Log.e(TAG, "Failed to process raw ID: ${raw.id}", e)
+                }
+                if (databaseGeneration != startGen) {
+                    Log.i(TAG, "Database cleared during parseChunk; aborting stale persist")
+                    break
                 }
                 chunk.zip(parsedItems).forEach { (raw, capture) ->
                     raw.recordDiagnostic(capture)
                 }
 
+                var committed = false
                 ObjectBox.store.runInTx {
+                    if (databaseGeneration != startGen) return@runInTx
                     val processedRawIds = processing.persist(parsedItems, persistence)
                     if (processedRawIds.isNotEmpty()) rawBox.remove(*processedRawIds)
+                    committed = true
                 }
+                if (!committed) break
+                // Advance scan watermark ONLY after the transaction has durably committed.
+                if (chunkMaxId > lastCompletedScanMaxId) lastCompletedScanMaxId = chunkMaxId
                 val persisted = recordRepository.drainPersisted()
                 RecordStorageEvents.notifyRecordsPersisted(persisted)
                 persisted.groupBy { it.platform }.forEach { (platform, records) ->

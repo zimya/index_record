@@ -258,6 +258,7 @@ internal class ObjectBoxBackupStorage(
         rawBox.removeAll()
         pendingSnapshotBox.removeAll()
         redditPendingBox.removeAll()
+        DataProcessor.onDatabaseCleared()
     }
 }
 
@@ -658,7 +659,7 @@ private class ImportSession(
             if (identity in knownSnapshotIdentities || !checkedIdentities.add(identity)) continue
             for (storageId in identity.storageIds()) {
                 val old = preChunkOriginals[storageId] ?: chunkRepo.findPreChunk(storageId) ?: continue
-                if (old.identity != identity || ZhihuQuestionHelpers.isAuxiliaryQuestion(old)) continue
+                if (old.identity != identity || com.melonhu.indexrecord.data.model.isAuxiliaryNoSnapshot(old)) continue
                 val key = legacySnapshotKey(old)
                 if (seenKeys.add(key)) {
                     candidates.add(identity to recordSnapshot(key, old, legacy = true))
@@ -714,7 +715,7 @@ private class ImportSession(
                 val legacyCandidates = ArrayList<RecordSnapshot>()
                 val seenKeys = HashSet<String>()
                 for (old in oldRecords) {
-                    if (ZhihuQuestionHelpers.isAuxiliaryQuestion(old)) continue
+                    if (com.melonhu.indexrecord.data.model.isAuxiliaryNoSnapshot(old)) continue
                     val id = old.identity
                     if (id !in missingIdentities) continue
                     val key = legacySnapshotKey(old)
@@ -865,20 +866,27 @@ private class ImportSession(
         }
 
         override fun children(parentId: String): List<UniversalRecord> {
+            // Merge cached fast-path children with DB children so non-interest Douban child types
+            // (review/comment/topic) are never silently hidden.
+            val dbChildren = overlayDirtyChildren(parentId, storage.repository.children(parentId))
             if (parentId.startsWith("douban_")) {
                 val index = ensureDoubanInterestsByParent()
                 if (index != null) {
-                    val childIds = index[parentId] ?: return emptyList()
-                    return findIds(childIds.toList()).filter { it.parentId == parentId }
+                    val childIds = index[parentId].orEmpty()
+                    if (childIds.isNotEmpty()) {
+                        val cached = findIds(childIds.toList()).filter { it.parentId == parentId }
+                        return (cached + dbChildren).distinctBy { it.platformId }
+                    }
                 }
             } else if (parentId.startsWith("twitter_comment_")) {
                 val index = ensureTwitterCommentsByParent()
                 if (index != null) {
-                    val childIds = index[parentId] ?: return emptyList()
-                    return findIds(childIds.toList()).filter { it.parentId == parentId }
+                    val childIds = index[parentId] ?: return dbChildren
+                    val cached = findIds(childIds.toList()).filter { it.parentId == parentId }
+                    return (cached + dbChildren).distinctBy { it.platformId }
                 }
             }
-            return overlayDirtyChildren(parentId, storage.repository.children(parentId))
+            return dbChildren
         }
 
         override fun firstChild(parentId: String): UniversalRecord? =
@@ -1013,12 +1021,17 @@ private class ImportSession(
         val url = json.get("url").asString
         val payload = json.get("json").asString
         require(url.isNotBlank() || payload.isNotBlank()) { "RawData missing url and payload" }
+        fun optStr(key: String): String? =
+            json.get(key)?.takeUnless { it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
         return RawData(
             url = url,
             json = payload,
             hostApp = json.get("hostApp").asString,
             timestamp = json.get("timestamp").asLong,
-            isParsed = json.get("isParsed").asBoolean
+            isParsed = json.get("isParsed").asBoolean,
+            pluginId = optStr("pluginId"),
+            contentType = optStr("contentType"),
+            payloadEncoding = optStr("payloadEncoding")
         )
     }
 

@@ -178,6 +178,7 @@ internal data class ForumRecordMetadata(
         fun from(record: RecordContent): ForumRecordMetadata {
             val root = runCatching { JsonParser.parseString(record.extraMetadata).asJsonObject }.getOrElse { JsonObject() }
             val std = root.getAsJsonObject("_std")
+            val legacy by lazy { LegacyRecordCompat.resolveLegacyForumMetadata(record, root) }
             if (std != null && (
                 std.has("forum_name") || std.has("floor_number") || std.has("sub_floor_number") ||
                 std.has("thread_title") || std.has("reply_to_name")
@@ -185,17 +186,17 @@ internal data class ForumRecordMetadata(
                 fun str(k: String): String = std.get(k)?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
                 fun lng(k: String): Long? = std.get(k)?.takeIf { it.isJsonPrimitive }?.asString?.toLongOrNull()
                 return ForumRecordMetadata(
-                    forumName = str("forum_name"),
-                    forumSuffix = str("forum_suffix"),
-                    threadTitle = str("thread_title"),
-                    floorNumber = lng("floor_number"),
-                    subFloorNumber = lng("sub_floor_number"),
-                    replyToName = str("reply_to_name"),
-                    replyToId = str("reply_to_id"),
-                    replyCount = lng("reply_count")
+                    forumName = str("forum_name").ifBlank { legacy.forumName },
+                    forumSuffix = str("forum_suffix").ifBlank { legacy.forumSuffix },
+                    threadTitle = str("thread_title").ifBlank { legacy.threadTitle },
+                    floorNumber = lng("floor_number") ?: legacy.floorNumber,
+                    subFloorNumber = lng("sub_floor_number") ?: legacy.subFloorNumber,
+                    replyToName = str("reply_to_name").ifBlank { legacy.replyToName },
+                    replyToId = str("reply_to_id").ifBlank { legacy.replyToId },
+                    replyCount = lng("reply_count") ?: legacy.replyCount
                 )
             }
-            return LegacyRecordCompat.resolveLegacyForumMetadata(record, root)
+            return legacy
         }
     }
 }

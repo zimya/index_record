@@ -129,38 +129,59 @@ internal class RecordGraphRepository(private val store: BoxStore = ObjectBox.sto
 
         fun comments(record: UniversalRecord): List<UniversalRecord> {
             // Fast path 1: indexed rootId lookup (works for ALL platforms that emit rootId!)
-            val indexedByRoot = queryCommentsByRootId(record)
-            if (indexedByRoot != null) return indexedByRoot
+            // IMPORTANT: Never short-circuit away legacy rows (rootId == null) when mixed with
+            // new plugin rows (rootId != null); merge and deduplicate by identity.
+            val indexedByRoot = queryCommentsByRootId(record).orEmpty()
 
-            // Legacy fallbacks for historical pre-decoupling rows without `rootId`
-            if (platform == "bilibili") {
-                val topic = record.bilibiliTopic() ?: return emptyList()
-                val q = box.query()
-                    .equal(UniversalRecord_.platform, platform, StringOrder.CASE_SENSITIVE)
-                    .equal(UniversalRecord_.recordType, "comment", StringOrder.CASE_SENSITIVE)
-                    .startsWith(UniversalRecord_.platformId, topic.commentPrefix, StringOrder.CASE_SENSITIVE)
-                    .build()
-                return try { selectBilibiliComments(record, topic, q.find()) } finally { q.close() }
-            }
-            if (platform == "netease") {
-                val thread = record.neteaseThread() ?: return emptyList()
-                val q = box.query()
-                    .equal(UniversalRecord_.platform, platform, StringOrder.CASE_SENSITIVE)
-                    .equal(UniversalRecord_.recordType, "comment", StringOrder.CASE_SENSITIVE)
-                    .startsWith(UniversalRecord_.platformId, thread.commentPrefix, StringOrder.CASE_SENSITIVE)
-                    .build()
-                return try { selectNeteaseComments(record, thread, q.find()) } finally { q.close() }
-            }
-            if (platform == "reddit") {
-                val q = box.query()
-                    .equal(UniversalRecord_.platform, platform, StringOrder.CASE_SENSITIVE)
-                    .equal(UniversalRecord_.recordType, "comment", StringOrder.CASE_SENSITIVE)
-                    .build()
-                return try { selectRedditComments(record, q.find()) } finally { q.close() }
+            val fallback: List<UniversalRecord> = when (platform) {
+                "bilibili" -> {
+                    val topic = record.bilibiliTopic()
+                    if (topic != null) {
+                        val q = box.query()
+                            .equal(UniversalRecord_.platform, platform, StringOrder.CASE_SENSITIVE)
+                            .equal(UniversalRecord_.recordType, "comment", StringOrder.CASE_SENSITIVE)
+                            .startsWith(UniversalRecord_.platformId, topic.commentPrefix, StringOrder.CASE_SENSITIVE)
+                            .build()
+                        try { selectBilibiliComments(record, topic, q.find()) } finally { q.close() }
+                    } else {
+                        bfsComments(record)
+                    }
+                }
+                "netease" -> {
+                    val thread = record.neteaseThread()
+                    if (thread != null) {
+                        val q = box.query()
+                            .equal(UniversalRecord_.platform, platform, StringOrder.CASE_SENSITIVE)
+                            .equal(UniversalRecord_.recordType, "comment", StringOrder.CASE_SENSITIVE)
+                            .startsWith(UniversalRecord_.platformId, thread.commentPrefix, StringOrder.CASE_SENSITIVE)
+                            .build()
+                        try { selectNeteaseComments(record, thread, q.find()) } finally { q.close() }
+                    } else {
+                        bfsComments(record)
+                    }
+                }
+                "reddit" -> {
+                    // Only scan legacy Reddit comments lacking rootId so new indexed comments
+                    // do not force full-table scans while still preserving historical comments.
+                    val q = box.query()
+                        .equal(UniversalRecord_.platform, platform, StringOrder.CASE_SENSITIVE)
+                        .equal(UniversalRecord_.recordType, "comment", StringOrder.CASE_SENSITIVE)
+                        .isNull(UniversalRecord_.rootId)
+                        .build()
+                    val legacy = try { q.find() } finally { q.close() }
+                    if (legacy.isEmpty()) emptyList()
+                    else selectRedditComments(record, legacy + indexedByRoot)
+                }
+                else -> bfsComments(record)
             }
 
-            // Standard BFS traversal by parentId with multi-role canonical refresh
-            return collectRecordComments(record) { parents ->
+            if (indexedByRoot.isEmpty()) return fallback
+            if (fallback.isEmpty()) return indexedByRoot
+            return (indexedByRoot + fallback).distinctBy { it.identity }
+        }
+
+        private fun bfsComments(record: UniversalRecord): List<UniversalRecord> =
+            collectRecordComments(record) { parents ->
                 val ids = parents.flatMap { it.storageIds() }.distinct().toTypedArray()
                 val q = box.query()
                     .equal(UniversalRecord_.platform, platform, StringOrder.CASE_SENSITIVE)
@@ -179,7 +200,6 @@ internal class RecordGraphRepository(private val store: BoxStore = ObjectBox.sto
                     try { refreshCaptureRoles(members, roles.find()) } finally { roles.close() }
                 }
             }
-        }
 
         private fun queryCommentsByRootId(record: UniversalRecord): List<UniversalRecord>? {
             val targetRoot = if (record.recordType == "comment") {

@@ -52,8 +52,8 @@ flowchart LR
         DB["UniversalRecord &<br/>RecordSnapshot"]
     end
 
-    subgraph PluginProc["插件自身独立进程"]
-        Parser["IPluginParserService<br/>(按需绑定，用完解绑)"]
+    subgraph PluginProc["插件解析层"]
+        Parser["IPluginParserService<br/>(官方同签走隔离 PathClassLoader 快速路径，<br/>第三方/社区插件强制独立进程 AIDL)"]
     end
 
     A1 --> Q
@@ -134,7 +134,7 @@ flowchart LR
 - **改造**：
   - 在 `PlatformMetadataAdapters` 中新增 `StandardPluginMetadata` 适配器：当 `platform` 不是内置遗留平台（或记录包含 `_std` 块）时，统一读取标准键：
     - 互动数：`like_count`、`dislike_count`、`reply_count`、`repost_count`、`quote_count`、`share_count`、`bookmark_count`、`favorite_count`、`view_count`、`score`（支持负分）。
-    - 附加信息：`ip_location`、`cover_url`、`images`、`duration_sec`、`like_label`（可选覆盖默认“点赞”文案，如“赞同”“有用”）、`reply_label`、`extra_badges`（最多 2 个轻量文本标签，如楼层号/分区名）。
+    - 附加信息：`ip_location`、`cover_url`、`images`、`duration_sec`、`like_label`（可选覆盖默认“点赞”文案，如“赞同”“有用”）、`reply_label`、`extra_badges`（最多 4 个轻量文本标签，如楼层号/分区名）、`comments_has_next_page`。
   - 主 App 列表卡片、详情页指标栏、评论树与无障碍读屏全部自动生效。
 
 ### 3.5 平台主题色与视觉标识（`ui/theme/Color.kt` & `StatsAppPresentation.kt`）

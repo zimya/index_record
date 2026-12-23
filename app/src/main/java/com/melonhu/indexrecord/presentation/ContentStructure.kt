@@ -37,7 +37,7 @@ internal fun replySectionPresentation(record: RecordContent, localCount: Int): R
     val metadata = PlatformMetadataAdapters(record.extraMetadata, record.platform)
     val platformCount = recordStatistics(record, StatisticsSurface.DETAIL, metadata)
         .firstOrNull { it.kind == StatisticKind.REPLY }?.value
-    val hasMore = metadata.reddit?.commentsHasNextPage
+    val hasMore = metadata.standard?.commentsHasNextPage ?: metadata.reddit?.commentsHasNextPage
     val message = when {
         localCount > 0 -> null
         !contentStructure(record).supportsLocalReplies -> "当前内容类型暂不支持展示本地回复"

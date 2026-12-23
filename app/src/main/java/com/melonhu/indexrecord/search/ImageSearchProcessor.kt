@@ -287,13 +287,35 @@ internal class ImageSearchProcessor(
             runCatching {
                 if (record.extraMetadata.isNotBlank() && record.extraMetadata != "{}") {
                     val obj = JsonParser.parseString(record.extraMetadata).asJsonObject
-                    for (key in listOf("title_image", "message_cover")) {
-                        val value = obj.get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
-                            ?.asString?.trim().orEmpty()
+                    fun addIfHttp(raw: String?) {
+                        val value = raw?.trim().orEmpty()
                         if (value.startsWith("http://") || value.startsWith("https://")) {
                             urls.add(value)
                         }
                     }
+                    fun addStringArray(arr: com.google.gson.JsonElement?) {
+                        if (arr != null && arr.isJsonArray) {
+                            arr.asJsonArray.forEach { el ->
+                                if (el.isJsonPrimitive && el.asJsonPrimitive.isString) {
+                                    addIfHttp(el.asString)
+                                }
+                            }
+                        }
+                    }
+                    obj.getAsJsonObject("_std")?.let { std ->
+                        addIfHttp(std.get("cover_url")?.takeIf { it.isJsonPrimitive }?.asString)
+                        addStringArray(std.get("images"))
+                        std.getAsJsonObject("subject")?.let { sub ->
+                            addIfHttp(sub.get("coverUrl")?.takeIf { it.isJsonPrimitive }?.asString)
+                        }
+                    }
+                    for (key in listOf("title_image", "message_cover", "cover_url", "cover")) {
+                        val value = obj.get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }
+                            ?.asString
+                        addIfHttp(value)
+                    }
+                    addStringArray(obj.get("images"))
+                    addStringArray(obj.get("media_urls"))
                 }
             }
             return urls.toList()

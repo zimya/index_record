@@ -1107,7 +1107,12 @@ internal class SearchFtsStore(
         }
         if (filter.types.isNotEmpty()) {
             val pairs = filter.types.mapNotNull { key ->
-                if (':' !in key) null else key.substringBefore(':') to key.substringAfter(':')
+                if (':' in key) {
+                    key.substringBefore(':') to key.substringAfter(':')
+                } else {
+                    val inferredPlatform = com.melonhu.indexrecord.presentation.RecordContentPolicy.platformFromFilterTypeKey(key)
+                    if (inferredPlatform.isNotBlank() && inferredPlatform != key) inferredPlatform to key else null
+                }
             }
             if (pairs.isNotEmpty()) {
                 val orExpr = pairs.joinToString(" OR ") { "($alias.platform = ? AND $alias.record_type = ?)" }

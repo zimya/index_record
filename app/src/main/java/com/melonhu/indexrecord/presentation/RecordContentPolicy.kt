@@ -48,8 +48,27 @@ object RecordContentPolicy {
         return recordType in primaryTypesByPlatform[platform].orEmpty()
     }
 
-    fun isPrimaryContent(record: UniversalRecord): Boolean =
-        isPrimaryContent(record.platform, record.recordType)
+    fun isPrimaryContent(record: UniversalRecord): Boolean {
+        DynamicPlatformRegistry.recordTypeDescriptor(record.platform, record.recordType)?.let {
+            return it.resolvedRole == RecordRole.PRIMARY
+        }
+        // Honor self-describing `_std.record_role` persisted by plugins so imported or uninstalled
+        // third-party plugin records remain visible on Home even without their manifest cached.
+        if (record.extraMetadata.contains("\"record_role\"")) {
+            val declared = runCatching {
+                com.google.gson.JsonParser.parseString(record.extraMetadata).asJsonObject
+                    .getAsJsonObject("_std")
+                    ?.get("record_role")
+                    ?.takeIf { it.isJsonPrimitive }
+                    ?.asString
+                    ?.trim()
+                    ?.uppercase()
+            }.getOrNull()
+            if (declared == RecordRole.PRIMARY.name) return true
+            if (declared == RecordRole.SECONDARY.name) return false
+        }
+        return record.recordType in primaryTypesByPlatform[record.platform].orEmpty()
+    }
 
     /** Returns the platform entry types included in statistics for the current scope setting. */
     fun statsRecordTypes(platform: String, includeRepliesAndComments: Boolean): List<String> {
@@ -96,12 +115,8 @@ object RecordContentPolicy {
         if (':' !in key) return PlatformCatalog.filterTypeLabel(key)
         val platform = key.substringBefore(':')
         val type = key.substringAfter(':')
-        val name = if (platform == "twitter") "X" else PlatformCatalog.displayName(platform)
-        val label = when {
-            platform == "threads" && type == "thread" -> "帖子"
-            platform == "threads" && type == "comment" -> "回复"
-            else -> PlatformCatalog.typeLabel(platform, type)
-        }
+        val name = PlatformCatalog.displayName(platform)
+        val label = PlatformCatalog.typeLabel(platform, type)
         return "$name$label"
     }
 

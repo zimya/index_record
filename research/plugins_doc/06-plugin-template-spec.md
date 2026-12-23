@@ -101,20 +101,17 @@ android {
 
 dependencies {
     // 现代 Xposed API 102（仅编译期依赖）
+    // 注意：libxposed:api:102.0.0 声明了 minCompileSdk=37，在 compileSdk=34 工程中需在根 build.gradle.kts 禁用 AarMetadata 检查：
+    //   tasks.matching { it.name.contains("AarMetadata") }.configureEach { enabled = false }
     compileOnly("io.github.libxposed:api:102.0.0")
-    // 用于在插件自身进程查询本插件的 LSPosed 激活状态与作用域
-    implementation("io.github.libxposed:service:102.0.0")
 
-    // Index Record 官方插件 SDK
-    implementation("com.melonhu.indexrecord:plugin-api:1.0.0")
-    implementation("com.melonhu.indexrecord:plugin-hook-core:1.0.0")
-    implementation("com.melonhu.indexrecord:plugin-parser-core:1.0.0")
-
-    // 解析层按需引入（不进入 Hook 侧代码路径）
-    implementation("com.google.code.gson:gson:2.10.1")
+    // Index Record 官方插件 SDK（当前以多模块 project 形式引入）
+    implementation(project(":sdk:plugin-hook-core"))
+    implementation(project(":sdk:plugin-parser-core"))
 
     testImplementation("junit:junit:4.13.2")
-    testImplementation("com.melonhu.indexrecord:plugin-testing:1.0.0")
+    testImplementation(project(":sdk:plugin-testing"))
+    testImplementation("org.json:json:20240303")
 }
 ```
 
@@ -141,8 +138,7 @@ dependencies {
         <!-- 供主 App 发现与按需绑定解析的入口服务 -->
         <service
             android:name=".parser.SampleParserService"
-            android:exported="true"
-            android:process=":parser">
+            android:exported="true">
             <intent-filter>
                 <action android:name="com.melonhu.indexrecord.action.PLUGIN_SERVICE" />
             </intent-filter>
@@ -185,8 +181,8 @@ dependencies {
 ```java
 package com.example.indexrecord.plugin.sample.hook;
 
-import com.melonhu.indexrecord.plugin.hook.BasePluginModule;
-import com.melonhu.indexrecord.plugin.hook.PlatformHook;
+import com.melonhu.indexrecord.hook.BasePluginModule;
+import com.melonhu.indexrecord.hook.PlatformHook;
 
 public final class SamplePluginModule extends BasePluginModule {
     public static final String PLUGIN_ID = "com.example.indexrecord.plugin.sample";

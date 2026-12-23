@@ -148,7 +148,7 @@ fun SubjectDetailScreen(
                     )
                 }
                 if (filteredList.isEmpty()) {
-                    item { SubjectRelatedEmptyState() }
+                    item { SubjectRelatedEmptyState(platform = subjectRecord.platform) }
                 } else {
                     items(filteredList, key = { it.id }) { item ->
                         SubjectRelatedRecordItem(record = item, onClick = { onOpenRecord(item.toEntity()) })

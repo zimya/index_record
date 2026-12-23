@@ -273,18 +273,26 @@ private fun StatsScopeDialog(
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 val separator = stringResource(R.string.stats_scope_type_separator)
-                PlatformCatalog.platforms.forEach { platform ->
+                PlatformCatalog.allPlatforms().forEach { platform ->
                     val types = RecordContentPolicy.statsRecordTypes(
                         platform = platform.id,
                         includeRepliesAndComments = includeRepliesAndComments
                     )
                     if (types.isNotEmpty()) {
-                        val platformName = PlatformCatalog.platformNameRes(platform.id)
-                            ?.let { stringResource(it) } ?: platform.name
+                        val dynamicDesc = com.melonhu.indexrecord.plugin.DynamicPlatformRegistry.current.descriptor(platform.id)
+                        val platformName = if (dynamicDesc != null && dynamicDesc.displayName.isNotBlank()) {
+                            PlatformCatalog.displayName(platform.id)
+                        } else {
+                            PlatformCatalog.platformNameRes(platform.id)?.let { stringResource(it) } ?: platform.name
+                        }
                         val typeLabels = types.map { type ->
-                            PlatformCatalog.typeNameRes(platform.id, type)
-                                ?.let { stringResource(it) }
-                                ?: PlatformCatalog.typeLabel(platform.id, type)
+                            val dynamicType = com.melonhu.indexrecord.plugin.DynamicPlatformRegistry.recordTypeDescriptor(platform.id, type)
+                            if (dynamicType != null && dynamicType.label.isNotBlank()) {
+                                PlatformCatalog.typeLabel(platform.id, type)
+                            } else {
+                                PlatformCatalog.typeNameRes(platform.id, type)?.let { stringResource(it) }
+                                    ?: PlatformCatalog.typeLabel(platform.id, type)
+                            }
                         }.joinToString(separator)
                         Text(
                             text = stringResource(

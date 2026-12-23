@@ -142,8 +142,10 @@ fun LsposedStatusCard(
 
             if (isActive) {
                 val activeScopes = (status as LsposedStatus.Active).activeScopes.toSet()
-                // 支持的预设包列表 + 任何用户勾选了但不在默认列表中的额外包
-                val allDisplayPackages = (PlatformCatalog.hostPackages + activeScopes).distinct()
+                // 仅展示已启用插件声明的目标应用与实际激活作用域，避免泄漏未安装的硬编码老包名
+                val allDisplayPackages = (
+                    com.melonhu.indexrecord.plugin.DynamicPlatformRegistry.current.activeTargetPackages + activeScopes
+                ).distinct()
 
                 AnimatedVisibility(
                     visible = expanded,

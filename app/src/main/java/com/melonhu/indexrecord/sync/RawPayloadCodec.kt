@@ -26,12 +26,14 @@ object RawPayloadCodec {
         contentType: String = "",
         hostApp: String = ""
     ): EncodedPayload {
-        val binary = isBinaryContentType(contentType) ||
-            PlatformCatalog.platformForPackage(hostApp) == "tieba" ||
-            !isValidUtf8(bytes)
+        val ct = contentType.trim().lowercase()
+        val isExplicitText = ct.startsWith("application/json") ||
+            ct.startsWith("text/") ||
+            com.melonhu.indexrecord.plugin.PluginProtocol.isCanonicalContentType(contentType)
+        val binary = !isExplicitText && (isBinaryContentType(contentType) || !isValidUtf8(bytes))
         return if (binary) {
             if (PlatformCatalog.platformForPackage(hostApp) == "tieba" && contentType.isBlank()) {
-                // Preserve legacy Tieba JSON envelope compatibility when contentType is omitted.
+                // Preserve legacy Tieba JSON envelope compatibility when contentType is omitted on binary protobuf.
                 EncodedPayload(
                     text = "{\"encoding\":\"base64\",\"body\":\"${Base64.getEncoder().encodeToString(bytes)}\"}",
                     encoding = ENCODING_UTF8

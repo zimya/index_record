@@ -22,8 +22,7 @@
      ```xml
      <service
          android:name=".PluginEntryService"
-         android:exported="true"
-         android:permission="com.melonhu.indexrecord.permission.BIND_PLUGIN">
+         android:exported="true">
          <intent-filter>
              <action android:name="com.melonhu.indexrecord.action.PLUGIN_SERVICE" />
          </intent-filter>
@@ -191,8 +190,8 @@
 /data/user/<userId>/<targetPackage>/cache/index_record_queue/
 └── <pluginId>/
     ├── .sync.lock                    # 该插件独立的 POSIX 文件锁（永不删除）
-    ├── .counters.json                # 原子更新的采集漏斗计数（供 Root 模式顺带读取）
-    ├── 1766400000123_<uuid>.bin      # 原始响应字节或标准信封字节
+    ├── .hook_active                  # 最近激活时间戳与框架名心跳标记（供 Root 模式探测）
+    ├── 1766400000123_<uuid>.bin      # 原始响应字节、标准信封字节或诊断帧（index-record-diag://funnel）
     ├── 1766400000123_<uuid>.meta.tmp # 未提交元数据（不参与同步）
     └── 1766400000123_<uuid>.meta     # 原子 rename 后的提交标记
 ```
@@ -270,7 +269,7 @@ interface IPluginParserService {
     /**
      * 批量解析原始报文（按 chunk 传入，减少 IPC 往返次数）
      * @param request 包含条目元数据列表、payload 文件描述符/字节、插件当前设置快照
-     * @return Bundle 包含序列化的 ParseBatchResponse（小体积直接返回，超 512KB 走共享匿名内存/PFD）
+     * @return Bundle 包含序列化的 ParseBatchResponse（小体积直接返回，超 64KB 走只读 PFD）
      */
     Bundle parseBatch(in Bundle request);
 
@@ -283,8 +282,9 @@ interface IPluginParserService {
 
 ### 5.2 大报文传输与 Binder 1MB 限制规避
 Android Binder 事务缓冲区上限为 1MB（进程共享），而单条 Reddit/知乎/微博响应可能高达数 MB：
-- **请求侧（主 App → 插件）**：单条 payload 超过 128KB 时，主 App 将其写入临时文件并通过只读 `ParcelFileDescriptor` 传入 `Bundle`，避免 `TransactionTooLargeException`。
-- **响应侧（插件 → 主 App）**：解析结果 JSON 超过 256KB 时，插件写入 `MemoryFile` / 临时文件的只读 `ParcelFileDescriptor` 返回，主 App 读取完毕后关闭。
+- **请求侧（主 App → 插件）**：主 App 维护全批次内联总预算（64KB）；单条超限或超出批次预算的 payload 均写入临时文件并通过只读 `ParcelFileDescriptor` 传入 `Bundle`，避免 `TransactionTooLargeException`。
+- **响应侧（插件 → 主 App）**：解析结果 JSON 超过 64KB（`MAX_INLINE_RESPONSE_BYTES`）时，插件写入临时文件的只读 `ParcelFileDescriptor` 返回，主 App 限额读取完毕后关闭，插件侧滚动回收旧 PFD。
+- **执行路径与隔离边界**：官方同签名插件优先通过隔离 `PathClassLoader` 快速路径调用 `invokeParseBatchInProcess`（避免 MIUI/HyperOS/ColorOS 自启动拦截 `bindService`）；所有第三方/社区插件严格通过独立进程 AIDL 执行，确保零权限沙箱不被击穿。
 
 ### 5.3 批处理、生命周期与熔断保护
 - **按插件分组批调**：`DataProcessor` 读取一个 Chunk（25 条 `RawData`）后，按 `pluginId` 分组调用 `parseBatch`，大幅降低跨进程 IPC 开销。
@@ -337,13 +337,21 @@ Android Binder 事务缓冲区上限为 1MB（进程共享），而单条 Reddit
           "stdMetadata": {
             "likeCount": 128,
             "commentLikeCount": null,
+            "dislikeCount": null,
             "replyCount": 14,
             "commentReplyCount": null,
             "repostCount": 23,
+            "quoteCount": null,
+            "shareCount": null,
             "bookmarkCount": 5,
+            "favoriteCount": null,
             "viewCount": null,
+            "danmakuCount": null,
+            "coinCount": null,
+            "batteryCount": null,
             "score": null,
             "useScoreMetric": false,
+            "commentsHasNextPage": null,
             "ipLocation": null,
             "coverUrl": null,
             "images": ["https://files.mastodon.social/media/1.jpg"],
@@ -369,9 +377,7 @@ Android Binder 事务缓冲区上限为 1MB（进程共享），而单条 Reddit
             "qa": null,
             "refTarget": null
           },
-          "customMetadata": {
-            "instance": "mastodon.social"
-          }
+          "extraMetadataJson": "{\"instance\":\"mastodon.social\"}"
         }
       ],
       "patches": [
@@ -440,15 +446,15 @@ Android Binder 事务缓冲区上限为 1MB（进程共享），而单条 Reddit
 为避免插件开发者重复拷贝 `HookContext`、`OkHttpHookHelper`、`CaptureQueue` 等基础设施代码，主仓库（或独立 SDK 仓库）发布轻量 Maven 产物（可通过 JitPack / Maven Central 分发）：
 
 ```text
-com.melonhu.indexrecord:
-├── plugin-api          # 纯 Java/Kotlin 契约：Manifest 常量、PluginRecord DTO、ParseResult、stdMetadata 构建器、AIDL 接口
+sdk/
+├── plugin-api          # 纯 Java/Kotlin 契约：PluginProtocol 常量、PluginRecordDto、StandardMetadataDto、PluginItemResultDto、AIDL 接口
 ├── plugin-hook-core    # 运行在目标 App 进程（纯 Java，零 Kotlin 运行时依赖以极小化侵入！）：
 │                       #   BasePluginModule、HookContext、OkHttpHookHelper、ReflectionHelper、
 │                       #   HookCaptureClient v2、CaptureQueue v2、HookCounters
 ├── plugin-parser-core  # 运行在插件自身进程：
 │                       #   PluginParserService 基类（自动处理 UID 鉴权、PFD 大报文读写、JSON 编解码）、
-│                       #   RecordBuilder DSL、HTML→Markdown 公共工具
-└── plugin-testing      # JVM 单元测试工具：MockHookContext、ManifestSchemaValidator、ParserContractTestKit
+│                       #   LegacyRawParserService、PluginMetadataHelpers
+└── plugin-testing      # JVM 单元测试工具：ManifestContractVerifier
 ```
 
 > **关键工程细节**：`plugin-hook-core` 刻意保持**纯 Java 且零第三方依赖**（延续现网 `hook/*.java` 的优秀实践），这样每个插件 APK 注入到目标 App 进程时不会引入 Kotlin stdlib / Gson / OkHttp 冲突，体积可控制在 100~300 KB，内存占用极低。

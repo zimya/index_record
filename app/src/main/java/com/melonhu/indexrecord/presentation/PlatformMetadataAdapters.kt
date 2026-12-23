@@ -88,6 +88,8 @@ internal data class StandardRefTarget(
 internal class StandardPluginMetadata(values: JsonObject) {
     val score: Long? = values.optionalLong("score")
     val useScoreMetric: Boolean = values.get("use_score_metric")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+    val commentsHasNextPage: Boolean? = values.get("comments_has_next_page")
+        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean
     val danmakuCount: Long? = values.optionalEngagementCount("danmaku_count")
     val coinCount: Long? = values.optionalEngagementCount("coin_count")
     val batteryCount: Long? = values.optionalEngagementCount("battery_count")

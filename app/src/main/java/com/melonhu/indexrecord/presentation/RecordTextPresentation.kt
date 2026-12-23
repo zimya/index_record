@@ -1,5 +1,6 @@
 package com.melonhu.indexrecord.presentation
 
+import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.data.model.bodyPlainText
@@ -33,7 +34,16 @@ internal fun recordDisplayTitle(
                 record.recordType == "note" -> "${record.authorName.ifBlank { "豆瓣用户" }}的日记"
                 else -> "无标题"
             }
-            else -> "无标题"
+            else -> {
+                val platformName = PlatformCatalog.knownDisplayName(record.platform)
+                val typeLabel = PlatformCatalog.typeLabel(record.platform, record.recordType)
+                when {
+                    record.recordType == "comment" && platformName != null -> "$platformName $typeLabel"
+                    record.authorName.isNotBlank() && platformName != null && typeLabel.isNotBlank() && typeLabel != record.recordType ->
+                        "${record.authorName}的$typeLabel"
+                    else -> "无标题"
+                }
+            }
         }
     }
 }
@@ -81,6 +91,14 @@ internal fun recordPreviewText(
     if (!stdPreview.isNullOrBlank() && (record.content.isBlank() || record.content == record.title)) {
         val fmt = RecordBodyFormat.fromStorageOrNull(metadata.standard.previewFormat) ?: RecordBodyFormat.PLAIN_TEXT
         return bodyPlainText(stdPreview, fmt)
+    }
+    if (record.content.isBlank() || record.content == record.title) {
+        val qaMeta = com.melonhu.indexrecord.data.model.QaCollectionMetadata.from(record)
+        if (qaMeta.excerpt.isNotBlank()) return bodyPlainText(qaMeta.excerpt, RecordBodyFormat.HTML)
+        val subMeta = com.melonhu.indexrecord.data.model.CollectionDetailMetadata.from(record)
+        val subPreview = subMeta.intro.takeIf { it.isNotBlank() && it != record.title }
+            ?: subMeta.subtitle
+        if (subPreview.isNotBlank()) return bodyPlainText(subPreview, RecordBodyFormat.PLAIN_TEXT)
     }
     val raw = when (record.recordType) {
         "question" -> record.content.ifBlank { metadata.zhihu?.excerpt.orEmpty() }

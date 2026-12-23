@@ -147,6 +147,22 @@ fun getPlatformBadgeColors(platform: String, isDark: Boolean): Pair<Color, Color
 }
 
 fun getPlatformThemeColor(platform: String, isDark: Boolean): PlatformThemeColor {
+    val dynamicBrand = parseDynamicBrandColor(platform)
+    if (dynamicBrand != null) {
+        return if (isDark) {
+            PlatformThemeColor(
+                brand = dynamicBrand,
+                container = lerp(dynamicBrand, Color(0xFF1A1C1E), 0.78f),
+                text = lerp(dynamicBrand, Color.White, 0.55f)
+            )
+        } else {
+            PlatformThemeColor(
+                brand = dynamicBrand,
+                container = lerp(dynamicBrand, Color.White, 0.86f),
+                text = lerp(dynamicBrand, Color.Black, 0.35f)
+            )
+        }
+    }
     return when (platform.lowercase()) {
         "zhihu", "com.zhihu.android", "com.github.zly2006.zhplus", "com.github.zly2006.zhplus.lite",
         "bluesky", "xyz.blueskyweb.app" -> if (isDark) {

@@ -43,8 +43,21 @@ object PlatformCatalog {
     val hostPackages: List<String>
         get() = (DynamicPlatformRegistry.current.activeTargetPackages + packageNames.keys).distinct()
 
+    private fun resolveLocalized(defaultText: String, i18n: Map<String, String>): String {
+        if (i18n.isEmpty()) return defaultText
+        val locale = java.util.Locale.getDefault()
+        val langTag = locale.toLanguageTag()
+        val langCountry = if (locale.country.isNotBlank()) "${locale.language}-${locale.country}" else locale.language
+        return i18n[langTag]?.takeIf { it.isNotBlank() }
+            ?: i18n[langCountry]?.takeIf { it.isNotBlank() }
+            ?: i18n[locale.language]?.takeIf { it.isNotBlank() }
+            ?: defaultText
+    }
+
     fun displayName(platform: String): String =
-        DynamicPlatformRegistry.current.descriptor(platform)?.displayName?.takeIf { it.isNotBlank() }
+        DynamicPlatformRegistry.current.descriptor(platform)?.let { desc ->
+            resolveLocalized(desc.displayName, desc.displayNameI18n).takeIf { it.isNotBlank() }
+        }
             ?: byId[platform]?.name
             ?: platform.trim().ifEmpty { "平台未知" }
 
@@ -56,7 +69,9 @@ object PlatformCatalog {
         DynamicPlatformRegistry.current.packageLabels[packageName] ?: packageNames[packageName]
 
     fun knownDisplayName(platform: String): String? =
-        DynamicPlatformRegistry.current.descriptor(platform)?.displayName?.takeIf { it.isNotBlank() }
+        DynamicPlatformRegistry.current.descriptor(platform)?.let { desc ->
+            resolveLocalized(desc.displayName, desc.displayNameI18n).takeIf { it.isNotBlank() }
+        }
             ?: byId[platform]?.name
 
     fun allPlatforms(): List<Platform> {
@@ -93,8 +108,8 @@ object PlatformCatalog {
     )
 
     fun typeLabel(platform: String, type: String): String {
-        DynamicPlatformRegistry.recordTypeDescriptor(platform, type)?.label?.takeIf { it.isNotBlank() }?.let {
-            return it
+        DynamicPlatformRegistry.recordTypeDescriptor(platform, type)?.let { rt ->
+            resolveLocalized(rt.label, rt.labelI18n).takeIf { it.isNotBlank() }?.let { return it }
         }
         return when {
             type == "comment" && platform == "tieba" -> "楼中楼"

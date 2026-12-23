@@ -12,9 +12,9 @@ import okhttp3.Response
  */
 object PlatformImageInterceptor : Interceptor {
     private const val DOUBAN_USER_AGENT =
-        "api-client/1 com.douban.frodo/7.132.0(360) Android/36  udid/db87f91e63b18b9f94b50c897f792525533f0517  douban_udid/25e33fbb4f6ecfb0d41a8c29e82dd0879c05305f model/PLZ110 brand/OnePlus  rom/android  network/wifi  platform/mobile  foldable/0 product/PLZ110 vendor/OnePlus udid/db87f91e63b18b9f94b50c897f792525533f0517"
+        "api-client/1 com.douban.frodo/7.132.0(360) Android/34 platform/mobile"
     private const val COOLAPK_USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 14; 24129PN74C Build/UKQ1.231003.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.6723.107 Mobile Safari/537.36 #CoolMarket#14.5.3"
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.6723.107 Mobile Safari/537.36 #CoolMarket#14.5.3"
     private const val DEFAULT_BROWSER_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36"
 
@@ -39,7 +39,7 @@ object PlatformImageInterceptor : Interceptor {
         } else {
             request.newBuilder().url(workingUrl)
         }
-        if (matchedRule != null && matchedRule.headers.isNotEmpty()) {
+        if (matchedRule != null) {
             builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
             matchedRule.headers.forEach { (k, v) -> builder.header(k, v) }
             return builder.build()

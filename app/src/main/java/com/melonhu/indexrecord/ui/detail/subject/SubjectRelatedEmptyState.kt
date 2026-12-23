@@ -15,9 +15,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.melonhu.indexrecord.data.PlatformCatalog
 
 @Composable
-internal fun SubjectRelatedEmptyState() {
+internal fun SubjectRelatedEmptyState(platform: String = "") {
+    val platformName = platform.takeIf { it.isNotBlank() }?.let { PlatformCatalog.displayName(it) } ?: "原应用"
     Card(
         modifier = Modifier
             .fillMaxWidth()
@@ -34,14 +36,14 @@ internal fun SubjectRelatedEmptyState() {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Text(
-                text = "暂无相关短评或讨论",
+                text = "暂无关联短评或讨论",
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = FontWeight.Medium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "在豆瓣 App 中浏览该条目的短评、长评或讨论帖子即可自动收录归档",
+                text = "在${platformName}中浏览该条目的相关评价或讨论即可自动收录归档",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.outline
             )

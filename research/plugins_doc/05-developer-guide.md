@@ -70,10 +70,10 @@
 ```java
 package com.example.indexrecord.plugin.sample.hook;
 
-import com.melonhu.indexrecord.plugin.hook.HookContext;
-import com.melonhu.indexrecord.plugin.hook.OkHttpHookHelper;
-import com.melonhu.indexrecord.plugin.hook.PlatformHook;
-import com.melonhu.indexrecord.plugin.hook.HookCaptureClient;
+import com.melonhu.indexrecord.hook.HookContext;
+import com.melonhu.indexrecord.hook.OkHttpHookHelper;
+import com.melonhu.indexrecord.hook.PlatformHook;
+import com.melonhu.indexrecord.sync.HookCaptureClient;
 
 public final class SamplePlatformHook implements PlatformHook {
     public static final String TARGET_PKG = "com.example.targetapp";
@@ -85,25 +85,31 @@ public final class SamplePlatformHook implements PlatformHook {
         if (!TARGET_PKG.equals(context.getProcessName())) return;
 
         context.onApplicationAttach(appContext -> {
-            OkHttpHookHelper.installInterceptor(
+            new OkHttpHookHelper().setupOkHttpHook(
                 context,
                 appContext.getClassLoader(),
+                "SampleInterceptor",
                 SamplePlatformHook::isTargetUrl,
-                (url, contentType, bodyBytes) -> {
+                4 * 1024 * 1024,
+                (url, contentType, bodyBytes, response) -> {
                     HookCaptureClient client = context.getCaptureClient();
                     if (client == null) return;
                     if (bodyBytes == null || bodyBytes.length == 0) {
                         client.countRejectedEmptyBody();
                         return;
                     }
-                    // 落盘到 cache/index_record_queue/<pluginId>/
-                    client.enqueue(
-                        url,
-                        bodyBytes,
-                        contentType != null ? contentType : "application/json",
-                        TARGET_PKG,
-                        System.currentTimeMillis()
-                    );
+                    try {
+                        // 落盘到 cache/index_record_queue/<pluginId>/
+                        client.enqueue(
+                            url,
+                            bodyBytes,
+                            contentType != null ? contentType : "application/json",
+                            TARGET_PKG,
+                            System.currentTimeMillis()
+                        );
+                    } catch (Exception e) {
+                        context.log("Failed to enqueue capture", e);
+                    }
                 }
             );
         });
@@ -142,50 +148,55 @@ client.enqueueCanonical(
 
 ## 5. 第三步：开发解析服务（Parser 层）
 
-在插件的独立进程中继承 `PluginParserService`，实现纯函数式的 `parse(request, context)`：
+在插件中继承 `PluginParserService`，实现纯函数式（不依赖 `Service.getBaseContext()`）的 `parseItem(item, ctx)`：
 
 ```kotlin
 package com.example.indexrecord.plugin.sample.parser
 
 import com.google.gson.JsonParser
-import com.melonhu.indexrecord.plugin.api.*
+import com.melonhu.indexrecord.plugin.api.ContentFormat
+import com.melonhu.indexrecord.plugin.api.PluginItemResultDto
+import com.melonhu.indexrecord.plugin.api.PluginRecordDto
+import com.melonhu.indexrecord.plugin.api.StandardMetadataDto
+import com.melonhu.indexrecord.plugin.parser.ParseContext
 import com.melonhu.indexrecord.plugin.parser.PluginParserService
+import com.melonhu.indexrecord.plugin.parser.RawCaptureItem
 
 class SampleParserService : PluginParserService() {
 
-    override fun parse(item: RawCaptureItem, ctx: ParseContext): PluginParseResult {
+    override fun parseItem(item: RawCaptureItem, ctx: ParseContext): PluginItemResultDto {
         // 1. 读取用户在主 App 设置的插件配置（例如 READ / PUSH）
         val mode = ctx.settings["record_mode"] ?: "READ"
         if (mode == "READ" && item.cleanUrl.contains("/timeline")) {
-            return PluginParseResult.ignored("Disabled by READ mode")
+            return PluginItemResultDto.ignored(item.rawId, "Disabled by READ mode")
         }
 
         // 2. 解析原始报文（二进制协议可直接读取 item.payloadBytes）
         val root = runCatching {
             JsonParser.parseString(item.payloadUtf8()).asJsonObject
         }.getOrElse { e ->
-            return PluginParseResult.failure("json.parse", e.message ?: "Invalid JSON")
+            return PluginItemResultDto.failure(item.rawId, "json.parse", e.message ?: "Invalid JSON")
         }
 
-        // 3. 构造标准 PluginRecord
+        // 3. 构造标准 PluginRecordDto
         val postId = root.get("id")?.asString?.takeIf { it.isNotBlank() }
-            ?: return PluginParseResult.ignored("Missing post id")
+            ?: return PluginItemResultDto.ignored(item.rawId, "Missing post id")
 
-        val record = PluginRecord(
+        val record = PluginRecordDto(
             platform = "sample",
             recordType = "post",
             sourceApp = item.hostApp,
             platformId = "sample_post_$postId",
             title = root.get("title")?.asString.orEmpty(),
             content = root.get("body_md")?.asString.orEmpty(),
-            contentFormat = ContentFormat.MARKDOWN,
+            contentFormat = ContentFormat.MARKDOWN.storageValue,
             authorId = root.get("author_id")?.asString.orEmpty(),
             authorName = root.get("author_name")?.asString.orEmpty(),
             authorAvatar = root.get("author_avatar")?.asString.orEmpty(),
             sourceUrl = "https://example.com/p/$postId",
             publishTime = root.get("created_at_ms")?.asLong ?: 0L,
             captureTime = item.timestamp,
-            stdMetadata = StandardMetadata(
+            stdMetadata = StandardMetadataDto(
                 likeCount = root.get("likes")?.asLong,
                 replyCount = root.get("replies")?.asLong,
                 viewCount = root.get("views")?.asLong,
@@ -193,7 +204,7 @@ class SampleParserService : PluginParserService() {
             )
         )
 
-        return PluginParseResult.success(listOf(record))
+        return PluginItemResultDto.success(item.rawId, listOf(record))
     }
 }
 ```

@@ -132,7 +132,7 @@ internal object DiagnosticsReport {
                     )
                     PlatformHealth.NEVER_CAPTURED -> out.appendLine(
                         "- 有 ${platform.counts.hits} 次命中、${platform.counts.received} 次接收，但没有任何一次写入成功。" +
-                            "先确认宿主是否在 LSPosed 作用域内，以及宿主包名是否被 IndexRecordModule 覆盖。"
+                            "先确认宿主是否在对应插件的 LSPosed 作用域内，以及插件已在 LSPosed 与主应用中启用。"
                     )
                     PlatformHealth.STALE -> out.appendLine(
                         "- 最后一次成功在 ${time(platform.lastSuccessAt)}，之后一直有活动。"

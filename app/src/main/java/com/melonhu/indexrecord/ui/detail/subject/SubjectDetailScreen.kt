@@ -59,7 +59,10 @@ fun SubjectDetailScreen(
     var selectedType by rememberSaveable { mutableStateOf<String?>(null) }
 
     val filterTabs = remember(subjectRecord.platform, relatedRecords) {
-        val countsByType = relatedRecords.groupingBy { it.recordType }.eachCount()
+        val countsByType = LinkedHashMap<String, Int>()
+        for (item in relatedRecords) {
+            countsByType[item.recordType] = (countsByType[item.recordType] ?: 0) + 1
+        }
         val declared = DynamicPlatformRegistry.relatedFilterTabsFor(subjectRecord.platform)
         val ordered = LinkedHashMap<String, SubjectFilterTab>()
         for (tab in declared) {

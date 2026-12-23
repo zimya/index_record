@@ -5,7 +5,7 @@
   "entities": [
     {
       "id": "2:4131280258147828829",
-      "lastPropertyId": "6:2700540303606336758",
+      "lastPropertyId": "9:5385943467025294335",
       "name": "RawData",
       "properties": [
         {
@@ -38,6 +38,21 @@
           "id": "6:2700540303606336758",
           "name": "isParsed",
           "type": 1
+        },
+        {
+          "id": "7:8890658351644152586",
+          "name": "pluginId",
+          "type": 9
+        },
+        {
+          "id": "8:6920253641083595097",
+          "name": "contentType",
+          "type": 9
+        },
+        {
+          "id": "9:5385943467025294335",
+          "name": "payloadEncoding",
+          "type": 9
         }
       ],
       "relations": []

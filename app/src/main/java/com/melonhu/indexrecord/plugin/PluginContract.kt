@@ -146,11 +146,18 @@ data class RecordTypeDescriptor(
     val labelI18n: Map<String, String> = emptyMap(),
     val role: String = RecordRole.SECONDARY.name,
     val supportsLocalReplies: Boolean = true,
-    val layoutTemplate: String = "standard"
+    val layoutTemplate: String = "standard",
+    val homeGroupKind: String = ""
 ) {
     val resolvedRole: RecordRole get() = RecordRole.fromWire(role)
     val resolvedLayout: LayoutTemplate get() = LayoutTemplate.fromWire(layoutTemplate)
 }
+
+@Keep
+data class RelatedFilterTabDescriptor(
+    val recordType: String = "",
+    val label: String = ""
+)
 
 @Keep
 data class ImageRuleDescriptor(
@@ -165,9 +172,12 @@ data class PlatformDescriptor(
     val displayName: String = "",
     val displayNameI18n: Map<String, String> = emptyMap(),
     val brandColor: String = "",
+    val badgeBgColor: String = "",
+    val badgeTextColor: String = "",
     val defaultPackage: String = "",
     val targetPackages: List<TargetPackageDescriptor> = emptyList(),
     val recordTypes: List<RecordTypeDescriptor> = emptyList(),
+    val relatedFilterTabs: List<RelatedFilterTabDescriptor> = emptyList(),
     val imageRules: List<ImageRuleDescriptor> = emptyList(),
     val deepLinkSchemes: List<String> = listOf("https", "http")
 )
@@ -277,24 +287,109 @@ data class PluginParseBatchRequestDto(
 )
 
 @Keep
+data class InfoRowDto(
+    val label: String = "",
+    val value: String = ""
+)
+
+@Keep
+data class SubjectCollectionMetaDto(
+    val title: String = "",
+    val originalTitle: String = "",
+    val subtypeLabel: String = "",
+    val year: String = "",
+    val subtitle: String = "",
+    val coverUrl: String = "",
+    val accentColor: String = "",
+    val intro: String = "",
+    val ratingLabel: String = "",
+    val ratingBadge: String = "",
+    val ratingValue: Double = 0.0,
+    val ratingStars: Double = 0.0,
+    val ratingCount: Long = 0L,
+    val honors: List<String> = emptyList(),
+    val genres: List<String> = emptyList(),
+    val infoRows: List<InfoRowDto> = emptyList()
+)
+
+@Keep
+data class QaTopicRefDto(
+    val id: String = "",
+    val name: String = ""
+)
+
+@Keep
+data class QaAnswerRefDto(
+    val id: String = "",
+    val targetPlatformId: String = "",
+    val excerpt: String = "",
+    val createdTimeSec: Long = 0L,
+    val updatedTimeSec: Long = 0L,
+    val voteupCount: Long = 0L,
+    val commentCount: Long = 0L,
+    val authorId: String = "",
+    val authorName: String = "",
+    val authorAvatar: String = "",
+    val excerptFormat: String = "html"
+)
+
+@Keep
+data class QaCollectionMetaDto(
+    val excerpt: String = "",
+    val topics: List<QaTopicRefDto> = emptyList(),
+    val answerRefs: List<QaAnswerRefDto> = emptyList()
+)
+
+@Keep
+data class ReferenceTargetDto(
+    val recordType: String = "",
+    val platformId: String = "",
+    val title: String = "",
+    val subtitle: String = ""
+)
+
+@Keep
 data class StandardMetadataDto(
     val likeCount: Long? = null,
+    val commentLikeCount: Long? = null,
     val dislikeCount: Long? = null,
     val replyCount: Long? = null,
+    val commentReplyCount: Long? = null,
     val repostCount: Long? = null,
     val quoteCount: Long? = null,
     val shareCount: Long? = null,
     val bookmarkCount: Long? = null,
     val favoriteCount: Long? = null,
     val viewCount: Long? = null,
+    val danmakuCount: Long? = null,
+    val coinCount: Long? = null,
+    val batteryCount: Long? = null,
     val score: Long? = null,
+    val useScoreMetric: Boolean? = null,
     val ipLocation: String? = null,
     val coverUrl: String? = null,
     val images: List<String>? = null,
     val durationSec: Long? = null,
     val likeLabel: String? = null,
     val replyLabel: String? = null,
-    val extraBadges: List<String>? = null
+    val extraBadges: List<String>? = null,
+    val authorHeadline: String? = null,
+    val starRating: Double? = null,
+    val contextLabel: String? = null,
+    val previewText: String? = null,
+    val previewFormat: String? = null,
+    val forumName: String? = null,
+    val forumSuffix: String? = null,
+    val floorNumber: Long? = null,
+    val subFloorNumber: Long? = null,
+    val threadTitle: String? = null,
+    val replyToName: String? = null,
+    val replyToId: String? = null,
+    val groupTitle: String? = null,
+    val groupTypeLabel: String? = null,
+    val subject: SubjectCollectionMetaDto? = null,
+    val qa: QaCollectionMetaDto? = null,
+    val refTarget: ReferenceTargetDto? = null
 )
 
 @Keep
@@ -318,6 +413,9 @@ data class PluginRecordDto(
     val captureTime: Long = 0L,
     val readVisitKey: String? = null,
     val upsertOnly: Boolean = false,
+    val mergePolicy: String = "DEFAULT",
+    val bodyComplete: Boolean? = null,
+    val visitMode: String = "IMMEDIATE",
     val extraMetadataJson: String? = null,
     val stdMetadata: StandardMetadataDto? = null
 )
@@ -326,12 +424,20 @@ data class PluginRecordDto(
 data class PluginRecordPatchDto(
     val platform: String = "",
     val platformId: String = "",
+    val matchParentId: String = "",
+    val matchRecordType: String = "",
+    val matchExtraKey: String = "",
+    val matchExtraValue: String = "",
     val fillMissingTitle: String? = null,
-    val fillMissingParentId: String? = null
+    val setTitle: String? = null,
+    val fillMissingParentId: String? = null,
+    val setParentId: String? = null,
+    val mergeExtraJson: String? = null
 )
 
 @Keep
 data class PluginReadVisitDto(
+    val platform: String = "",
     val postId: String = "",
     val token: String? = null,
     val captureTime: Long = 0L

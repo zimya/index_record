@@ -180,7 +180,7 @@ fun QuestionDetailScreen(
                 if (sortedAnswerRefs.isEmpty()) {
                     item {
                         Text(
-                            text = "暂无回答列表缓存（需要抓到 /questions/<id>/feeds 接口）",
+                            text = "暂无回答列表缓存",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.outline,
                             modifier = Modifier.padding(vertical = 16.dp)

@@ -23,7 +23,7 @@ internal data class ParsedCapture(
     val result: ParseResult = ParseResult.Success(records),
     val parsedRecords: List<UniversalRecord> = records.map { it.copy() },
     val patches: List<PluginRecordPatchDto> = emptyList(),
-    val readVisits: List<RedditReadVisit> = emptyList(),
+    val readVisits: List<DeferredReadVisit> = emptyList(),
     val upsertOnlyFlags: Map<Pair<String, String>, Boolean> = emptyMap(),
     val readVisitKeys: Map<Pair<String, String>, String> = emptyMap()
 )
@@ -224,8 +224,15 @@ internal class CaptureProcessing(
             else -> ParseResult.Success(records)
         }
 
+        val defaultVisitPlatform = manifest?.platforms?.firstOrNull()?.platformId?.takeIf { it.isNotBlank() } ?: "reddit"
         val visits = dto.readVisits.mapNotNull { v ->
-            if (v.postId.isBlank()) null else RedditReadVisit(v.postId, v.token, v.captureTime)
+            if (v.postId.isBlank()) null
+            else DeferredReadVisit(
+                platform = v.platform.ifBlank { defaultVisitPlatform },
+                postId = v.postId,
+                token = v.token,
+                captureTime = v.captureTime
+            )
         }
 
         return ParsedCapture(
@@ -261,7 +268,7 @@ internal class CaptureProcessing(
         for (capture in captures) {
             if (capture.result !is ParseResult.Failure && capture.result !is ParseResult.Ignored) {
                 if (capture.readVisits.isNotEmpty()) {
-                    persistence.captureRedditPostVisits(
+                    persistence.captureDeferredVisits(
                         capture.rawId, capture.parsedRecords, capture.readVisits, System.currentTimeMillis()
                     )
                 }

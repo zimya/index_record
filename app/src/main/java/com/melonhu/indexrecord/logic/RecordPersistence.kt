@@ -24,7 +24,9 @@ internal interface RecordRepository {
     fun find(platformId: String): UniversalRecord?
     fun children(parentId: String): List<UniversalRecord>
     fun firstChild(parentId: String): UniversalRecord? = children(parentId).firstOrNull()
-    fun unboundZhihuAnswers(): List<UniversalRecord>
+    fun unboundZhihuAnswers(): List<UniversalRecord> = findUnbound("zhihu", "answer")
+    fun findUnbound(platform: String, recordType: String): List<UniversalRecord> =
+        if (platform == "zhihu" && recordType == "answer") unboundZhihuAnswers() else emptyList()
     fun findIds(platformIds: List<String>): List<UniversalRecord>
     fun put(record: UniversalRecord)
     val history: RecordSnapshotStorage? get() = null
@@ -38,11 +40,15 @@ internal interface RecordSnapshotStorage {
     fun findRedditVisit(key: String): RecordSnapshot? = null
     fun hasRedditPostSource(identity: RecordIdentity, sourceKey: String): Boolean = false
     fun redditVisitsNear(identity: RecordIdentity, time: Long): List<RecordSnapshot> = emptyList()
+    fun findDeferredVisit(key: String): RecordSnapshot? = findRedditVisit(key)
+    fun hasDeferredVisitSource(identity: RecordIdentity, sourceKey: String): Boolean = hasRedditPostSource(identity, sourceKey)
+    fun deferredVisitsNear(identity: RecordIdentity, prefix: String, time: Long): List<RecordSnapshot> =
+        if (prefix == REDDIT_VISIT_KEY_PREFIX) redditVisitsNear(identity, time) else emptyList()
     fun findPending(key: String): PendingRecordSnapshot? = null
     fun putPending(snapshot: PendingRecordSnapshot) {}
     fun pending(): List<PendingRecordSnapshot> = emptyList()
     fun pendingFor(identity: RecordIdentity): List<PendingRecordSnapshot> =
-        if (identity.platform == "reddit") pending().filter { it.platformId in identity.storageIds() } else emptyList()
+        pending().filter { it.platformId in identity.storageIds() }
     fun removePending(snapshot: PendingRecordSnapshot) {}
 }
 
@@ -55,7 +61,6 @@ private class ObjectBoxSnapshotStorage(private val box: Box<RecordSnapshot>) : R
     override fun putPending(snapshot: PendingRecordSnapshot) { pendingBox.put(snapshot) }
     override fun pending(): List<PendingRecordSnapshot> = pendingBox.all
     override fun pendingFor(identity: RecordIdentity): List<PendingRecordSnapshot> {
-        if (identity.platform != "reddit") return emptyList()
         val query = pendingBox.query().`in`(PendingRecordSnapshot_.platformId,
             identity.storageIds().toTypedArray(), CASE_SENSITIVE).build()
         return try { query.find() } finally { query.close() }
@@ -74,20 +79,25 @@ private class ObjectBoxSnapshotStorage(private val box: Box<RecordSnapshot>) : R
             .equal(RecordSnapshot_.identityId, identity.contentId, CASE_SENSITIVE).build()
         return try { query.count() > 0 } finally { query.close() }
     }
-    override fun findRedditVisit(key: String): RecordSnapshot? {
+    override fun findRedditVisit(key: String): RecordSnapshot? = findDeferredVisit(key)
+    override fun findDeferredVisit(key: String): RecordSnapshot? {
         val query = box.query().startsWith(RecordSnapshot_.key, "$key:source:", CASE_SENSITIVE).build()
         return try { query.findFirst() } finally { query.close() }
     }
-    override fun hasRedditPostSource(identity: RecordIdentity, sourceKey: String): Boolean {
-        val query = box.query().equal(RecordSnapshot_.platform, "reddit", CASE_SENSITIVE)
+    override fun hasRedditPostSource(identity: RecordIdentity, sourceKey: String): Boolean =
+        hasDeferredVisitSource(identity, sourceKey)
+    override fun hasDeferredVisitSource(identity: RecordIdentity, sourceKey: String): Boolean {
+        val query = box.query().equal(RecordSnapshot_.platform, identity.platform, CASE_SENSITIVE)
             .equal(RecordSnapshot_.identityId, identity.contentId, CASE_SENSITIVE)
             .endsWith(RecordSnapshot_.key, ":source:$sourceKey", CASE_SENSITIVE).build()
         return try { query.count() > 0 } finally { query.close() }
     }
-    override fun redditVisitsNear(identity: RecordIdentity, time: Long): List<RecordSnapshot> {
-        val query = box.query().equal(RecordSnapshot_.platform, "reddit", CASE_SENSITIVE)
+    override fun redditVisitsNear(identity: RecordIdentity, time: Long): List<RecordSnapshot> =
+        deferredVisitsNear(identity, REDDIT_VISIT_KEY_PREFIX, time)
+    override fun deferredVisitsNear(identity: RecordIdentity, prefix: String, time: Long): List<RecordSnapshot> {
+        val query = box.query().equal(RecordSnapshot_.platform, identity.platform, CASE_SENSITIVE)
             .equal(RecordSnapshot_.identityId, identity.contentId, CASE_SENSITIVE)
-            .startsWith(RecordSnapshot_.key, REDDIT_VISIT_KEY_PREFIX, CASE_SENSITIVE)
+            .startsWith(RecordSnapshot_.key, prefix, CASE_SENSITIVE)
             .between(RecordSnapshot_.captureTime, time - REDDIT_LEGACY_VISIT_WINDOW, time + REDDIT_LEGACY_VISIT_WINDOW).build()
         return try { query.find() } finally { query.close() }
     }
@@ -146,12 +156,13 @@ internal class ObjectBoxRecordRepository(private val box: Box<UniversalRecord>) 
         val query = box.query().equal(UniversalRecord_.parentId, parentId, CASE_SENSITIVE).build()
         return try { query.findFirst() } finally { query.close() }
     }
-    override fun unboundZhihuAnswers(): List<UniversalRecord> {
-        val query = box.query().equal(UniversalRecord_.platform, "zhihu", CASE_SENSITIVE)
-            .equal(UniversalRecord_.recordType, "answer", CASE_SENSITIVE)
+    override fun findUnbound(platform: String, recordType: String): List<UniversalRecord> {
+        val query = box.query().equal(UniversalRecord_.platform, platform, CASE_SENSITIVE)
+            .equal(UniversalRecord_.recordType, recordType, CASE_SENSITIVE)
             .equal(UniversalRecord_.parentId, "", CASE_SENSITIVE).build()
         return try { query.find() } finally { query.close() }
     }
+    override fun unboundZhihuAnswers(): List<UniversalRecord> = findUnbound("zhihu", "answer")
     override fun findIds(platformIds: List<String>): List<UniversalRecord> {
         if (platformIds.isEmpty()) return emptyList()
         val query = box.query().`in`(UniversalRecord_.platformId, platformIds.distinct().toTypedArray(), CASE_SENSITIVE).build()
@@ -231,10 +242,19 @@ internal class RecordPersistence(
         persistCompleted(record, captured)
     }
 
-    fun captureRedditPostVisits(rawId: Long, records: List<UniversalRecord>, visits: List<RedditReadVisit>, now: Long) {
+    fun captureDeferredVisits(rawId: Long, records: List<UniversalRecord>, visits: List<DeferredReadVisit>, now: Long) {
         repository.history?.let { history ->
-            RedditPostHistory(history) { archiveLegacyIndex(it, repository, history) }.accept(rawId, records, visits, now)
+            DeferredVisitCorrelator(history) { archiveLegacyIndex(it, repository, history) }.accept(rawId, records, visits, now)
         }
+    }
+
+    fun captureRedditPostVisits(rawId: Long, records: List<UniversalRecord>, visits: List<RedditReadVisit>, now: Long) {
+        captureDeferredVisits(
+            rawId = rawId,
+            records = records,
+            visits = visits.map { DeferredReadVisit("reddit", it.postId, it.token, it.captureTime) },
+            now = now
+        )
     }
 
     /** Comments retain per-capture history; main posts use one snapshot per detail visit. */
@@ -289,20 +309,50 @@ internal class RecordPersistence(
     }
 
     fun applyPatch(patch: PluginRecordPatchDto) {
-        if (patch.platformId.isBlank()) return
-        val existing = repository.find(patch.platformId) ?: return
-        if (existing.platform != patch.platform) return
-        var modified = false
-        if (!patch.fillMissingTitle.isNullOrBlank() && existing.title.isBlank()) {
-            existing.title = patch.fillMissingTitle
-            modified = true
+        val targets: List<UniversalRecord> = when {
+            patch.platformId.isNotBlank() -> listOfNotNull(repository.find(patch.platformId))
+            patch.matchParentId.isNotBlank() -> repository.children(patch.matchParentId).filter {
+                patch.matchRecordType.isBlank() || it.recordType == patch.matchRecordType
+            }
+            patch.matchRecordType.isNotBlank() && patch.matchExtraKey.isNotBlank() -> {
+                repository.findUnbound(patch.platform, patch.matchRecordType).filter { rec ->
+                    val actual = runCatching { metadata(rec).text(patch.matchExtraKey) }.getOrDefault("")
+                    actual == patch.matchExtraValue
+                }
+            }
+            else -> emptyList()
         }
-        if (!patch.fillMissingParentId.isNullOrBlank() && existing.parentId.isBlank()) {
-            existing.parentId = patch.fillMissingParentId
-            modified = true
+        val extraToMerge = patch.mergeExtraJson?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { JsonParser.parseString(raw).asJsonObject }.getOrNull()
         }
-        if (modified) {
-            repository.put(existing)
+        for (existing in targets) {
+            if (patch.platform.isNotBlank() && existing.platform != patch.platform) continue
+            var modified = false
+            if (!patch.setTitle.isNullOrBlank() && existing.title != patch.setTitle) {
+                existing.title = patch.setTitle
+                modified = true
+            } else if (!patch.fillMissingTitle.isNullOrBlank() && existing.title.isBlank()) {
+                existing.title = patch.fillMissingTitle
+                modified = true
+            }
+            if (!patch.setParentId.isNullOrBlank() && existing.parentId != patch.setParentId) {
+                existing.parentId = patch.setParentId
+                modified = true
+            } else if (!patch.fillMissingParentId.isNullOrBlank() && existing.parentId.isBlank()) {
+                existing.parentId = patch.fillMissingParentId
+                modified = true
+            }
+            if (extraToMerge != null && extraToMerge.size() > 0) {
+                val base = runCatching { metadata(existing) }.getOrElse { JsonObject() }
+                for ((k, v) in extraToMerge.entrySet()) {
+                    base.add(k, v)
+                }
+                existing.extraMetadata = base.toString()
+                modified = true
+            }
+            if (modified) {
+                repository.put(existing)
+            }
         }
     }
 
@@ -314,7 +364,13 @@ internal class RecordPersistence(
         upsertOnly: Boolean = false
     ) {
         val platform = platforms[record.platform] ?: DefaultPersistence
-        if (!upsertOnly && platform.shouldSnapshot(record, captured)) {
+        val declaredPolicy = declaredMergePolicy(record) ?: declaredMergePolicy(captured)
+        val allowSnapshot = if (declaredPolicy == "NO_SNAPSHOT_AUXILIARY") {
+            false
+        } else {
+            platform.shouldSnapshot(record, captured)
+        }
+        if (!upsertOnly && allowSnapshot) {
             repository.history?.let { history ->
                 if (!history.contains(captureKey)) {
                     archiveLegacyIndex(captured, repository, history)
@@ -358,10 +414,17 @@ internal class RecordPersistence(
     }
 
     private fun mergeFields(platform: PlatformPersistence, older: UniversalRecord, target: UniversalRecord) {
-        platform.mergeBody(older, target)
+        val policy = declaredMergePolicy(target)
+        val usedDeclarative = applyDeclarativeMergeBody(policy, older, target)
+        if (!usedDeclarative) {
+            platform.mergeBody(older, target)
+        }
         if (target.parentId.isBlank()) target.parentId = older.parentId
+        if (target.canonicalId.isNullOrBlank()) target.canonicalId = older.canonicalId
+        if (target.rootId.isNullOrBlank()) target.rootId = older.rootId
+        if (target.relationKind.isNullOrBlank()) target.relationKind = older.relationKind
         if (target.title.isBlank()) target.title = older.title
-        if (platform.preserveGenericContent && (target.content.isBlank() || (target.recordType == "subject" && target.content == target.title))) {
+        if ((usedDeclarative || platform.preserveGenericContent) && (target.content.isBlank() || (target.recordType == "subject" && target.content == target.title))) {
             if (older.content.isNotBlank() && !(older.recordType == "subject" && older.content == older.title)) {
                 target.content = older.content
                 target.contentFormat = older.contentFormat
@@ -374,8 +437,137 @@ internal class RecordPersistence(
         if (target.sourceApp.isNullOrBlank() && !older.sourceApp.isNullOrBlank()) target.sourceApp = older.sourceApp
         target.publishTime = maxOf(older.publishTime, target.publishTime)
         target.captureTime = maxOf(older.captureTime, target.captureTime)
-        platform.mergeExtra(older, target)
+        if (usedDeclarative) {
+            applyDeclarativeMergeExtra(older, target)
+        } else {
+            platform.mergeExtra(older, target)
+        }
     }
+
+    private fun declaredMergePolicy(record: UniversalRecord): String? = runCatching {
+        if (!record.extraMetadata.contains("\"_std\"")) null
+        else metadata(record).getAsJsonObject("_std")
+            ?.get("merge_policy")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asString
+            ?.trim()
+            ?.uppercase()
+            ?.takeIf { it.isNotBlank() && it != "DEFAULT" }
+    }.getOrNull()
+
+    private fun applyDeclarativeMergeBody(policy: String?, older: UniversalRecord, target: UniversalRecord): Boolean {
+        if (policy == null) return false
+        return when (policy) {
+            "PREFER_LONGER_BODY" -> {
+                if (older.content.isNotBlank() && (target.content.isBlank() || older.content.length > target.content.length)) {
+                    target.content = older.content
+                    target.contentFormat = older.contentFormat
+                }
+                true
+            }
+            "PRESERVE_FULL_BODY" -> {
+                val oldFull = hasCompleteDeferredBody(older) || runCatching { metadata(older).get("full_text")?.asBoolean == true }.getOrDefault(false)
+                val newFull = hasCompleteDeferredBody(target) || runCatching { metadata(target).get("full_text")?.asBoolean == true }.getOrDefault(false)
+                val keepOld = older.content.isNotBlank() && (
+                    target.content.isBlank() ||
+                        (oldFull && !newFull) ||
+                        (oldFull == newFull && older.content.length > target.content.length)
+                )
+                if (keepOld) {
+                    target.content = older.content
+                    target.contentFormat = older.contentFormat
+                }
+                true
+            }
+            "MERGE_EXTRA_NON_EMPTY", "NO_SNAPSHOT_AUXILIARY" -> true
+            else -> false
+        }
+    }
+
+    private fun applyDeclarativeMergeExtra(older: UniversalRecord, target: UniversalRecord) {
+        val oldMeta = runCatching { metadata(older) }.getOrNull() ?: return
+        val newMeta = runCatching { metadata(target) }.getOrNull() ?: return
+        val merged = oldMeta.deepCopy()
+        for ((key, value) in newMeta.entrySet()) {
+            if (key == "_std" && value.isJsonObject) {
+                val mergedStd = merged.getAsJsonObject("_std")?.deepCopy() ?: JsonObject()
+                for ((sk, sv) in value.asJsonObject.entrySet()) {
+                    when {
+                        sk == "subject" && sv.isJsonObject -> {
+                            val existingSub = mergedStd.getAsJsonObject("subject")?.deepCopy() ?: JsonObject()
+                            for ((fk, fv) in sv.asJsonObject.entrySet()) {
+                                if (!isJsonValueEmptyOrZero(fv)) existingSub.add(fk, fv)
+                            }
+                            mergedStd.add("subject", existingSub)
+                        }
+                        sk == "qa" && sv.isJsonObject -> {
+                            val existingQa = mergedStd.getAsJsonObject("qa")?.deepCopy() ?: JsonObject()
+                            mergeQaJsonObject(existingQa, sv.asJsonObject)
+                            mergedStd.add("qa", existingQa)
+                        }
+                        !isJsonValueEmpty(sv) -> mergedStd.add(sk, sv)
+                    }
+                }
+                merged.add("_std", mergedStd)
+            } else if (!isJsonValueEmpty(value)) {
+                merged.add(key, value)
+            }
+        }
+        target.extraMetadata = merged.toString()
+    }
+
+    private fun mergeQaJsonObject(target: JsonObject, incoming: JsonObject) {
+        incoming.get("excerpt")?.takeIf { !isJsonValueEmpty(it) }?.let { target.add("excerpt", it) }
+        mergeJsonArrayById(target, incoming, "topics")
+        mergeJsonArrayById(target, incoming, "answerRefs")
+    }
+
+    private fun mergeJsonArrayById(target: JsonObject, incoming: JsonObject, key: String) {
+        val existingArr = target.getAsJsonArray(key)
+        val incomingArr = incoming.getAsJsonArray(key)
+        if (incomingArr == null || incomingArr.size() == 0) return
+        val byId = LinkedHashMap<String, JsonObject>()
+        existingArr?.forEach { el ->
+            if (el.isJsonObject) {
+                val obj = el.asJsonObject
+                val id = obj.get("id")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                if (id.isNotBlank()) byId[id] = obj.deepCopy()
+            }
+        }
+        incomingArr.forEach { el ->
+            if (el.isJsonObject) {
+                val obj = el.asJsonObject
+                val id = obj.get("id")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                if (id.isNotBlank()) {
+                    val prev = byId[id]
+                    if (prev == null) {
+                        byId[id] = obj.deepCopy()
+                    } else {
+                        for ((fk, fv) in obj.entrySet()) {
+                            if (!isJsonValueEmptyOrZero(fv)) prev.add(fk, fv)
+                        }
+                    }
+                }
+            }
+        }
+        val merged = com.google.gson.JsonArray()
+        byId.values.forEach { merged.add(it) }
+        target.add(key, merged)
+    }
+
+    private fun isJsonValueEmptyOrZero(value: com.google.gson.JsonElement): Boolean {
+        if (isJsonValueEmpty(value)) return true
+        if (value.isJsonPrimitive && value.asJsonPrimitive.isNumber) {
+            return value.asDouble == 0.0
+        }
+        return false
+    }
+
+    private fun isJsonValueEmpty(value: com.google.gson.JsonElement): Boolean =
+        value.isJsonNull ||
+            (value.isJsonPrimitive && value.asJsonPrimitive.isString && value.asString.isBlank()) ||
+            (value.isJsonArray && value.asJsonArray.size() == 0) ||
+            (value.isJsonObject && value.asJsonObject.size() == 0)
 }
 
 private object DefaultPersistence : PlatformPersistence

@@ -209,11 +209,24 @@ class SampleParserService : PluginParserService() {
 
 ### 5.2 评论树与父子关系映射指南
 
-要让评论自动挂接到主帖详情页并正确渲染嵌套回复树，只需填对 3 个字段：
+要让评论自动挂接到主帖详情页并正确渲染嵌套回复树，只需填对 4 个字段：
 1. `recordType = "comment"`（需在 Manifest 中声明为 `SECONDARY`）
 2. `relationKind = RelationKind.REPLY_TO`
 3. `parentId` = 直接回复的目标 ID（一级评论指向主帖 `sample_post_123`，二级回复指向父评论 `sample_comment_456`）
-4. `rootId` = 所属顶层主帖 ID（`sample_post_123`）。即使中间某条父评论未被抓到，主 App 也会依据 `rootId` 将断链回复归属到正确主帖下，绝不丢失或错挂！
+4. `rootId` = 所属顶层主帖 ID（`sample_post_123`）。即使中间某条父评论未被抓到，主 App 也会依据 `rootId` 索引将断链回复归属到正确主帖下，绝不丢失或错挂！
+
+### 5.3 四大通用详情原型与声明式能力适配指南
+
+主 App 的全部展示、路由、首页分组与持久化合并均由插件 Manifest 与 `_std` 声明驱动，无需改动主 App 一行代码即可复刻官方插件级别的富交互体验：
+
+| 通用原型 / 能力 | Manifest 声明 | Parser 输出字段 |
+|---|---|---|
+| **条目集合页** (`SUBJECT_COLLECTION`)<br/>适用于书/影/音/游/商品/课程 | `recordTypes` 中目标类型设 `layoutTemplate = "subject_collection"`；平台级声明 `relatedFilterTabs`（如短评/长评/讨论） | 主条目填充 `stdMetadata.subject`（`title`、`subtypeLabel`、`ratingLabel`/`ratingBadge`/`ratingValue`/`ratingCount`、`coverUrl`、`accentColor`、`genres`、`honors`、`infoRows`）与 `mergePolicy = MERGE_EXTRA_NON_EMPTY`；关联评价设 `relationKind = BELONGS_TO_SUBJECT`、`parentId` 指向主条目，并可选填充 `stdMetadata.refTarget` 与 `starRating` |
+| **问答集合页** (`QA_QUESTION`)<br/>适用于问题 + 多回答索引 | 问题类型设 `layoutTemplate = "qa_question"` | 问题记录填充 `stdMetadata.qa`（`excerpt`、`topics`、`answerRefs`，每项带 `targetPlatformId`）；列表辅助帧设 `mergePolicy = NO_SNAPSHOT_AUXILIARY`，并可通过 `patches` 回绑未关联问题的已缓存回答；回答记录设 `relationKind = ANSWER_TO_QUESTION` |
+| **论坛楼层页** (`FORUM_THREAD`)<br/>适用于主帖 + 楼层 + 楼中楼 | 主帖、楼层、楼中楼全部类型均设 `layoutTemplate = "forum_thread"` | 填充 `rootId`、`stdMetadata.forumName`/`forumSuffix`/`floorNumber`/`subFloorNumber`/`threadTitle`/`replyToName`/`replyToId`；楼层设 `relationKind = FLOOR_IN_THREAD`，楼中楼设 `relationKind = REPLY_TO` |
+| **首页连续折叠分组卡** | 在子内容类型上设 `homeGroupKind = "ANSWERS"` 或 `"COLLECTION_ITEMS"` | 填充对应 `relationKind`（`ANSWER_TO_QUESTION` / `BELONGS_TO_SUBJECT`）以及 `stdMetadata.groupTitle`、`groupTypeLabel` |
+| **自定义列表徽章配色** | 平台级声明 `badgeBgColor`、`badgeTextColor`（如 `"#000000"` / `"#FFFFFF"`） | 无需额外 Parser 字段，首页与搜索结果卡片自动生效 |
+| **延迟阅读归因与合并策略** | 若需要区分“仅记录阅读 / 记录推送流”，在 `settings` 声明 `record_mode` | 通过 `mergePolicy`（`PREFER_LONGER_BODY` / `PRESERVE_FULL_BODY` / `MERGE_EXTRA_NON_EMPTY` / `NO_SNAPSHOT_AUXILIARY`）与 `bodyComplete` 声明合并规则；延迟访问平台设 `visitMode = DEFERRED_CORRELATE` 并输出 `PluginReadVisitDto(platform, postId, token, captureTime)` |
 
 ---
 

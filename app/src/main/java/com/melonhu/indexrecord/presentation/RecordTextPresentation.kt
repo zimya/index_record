@@ -1,14 +1,15 @@
 package com.melonhu.indexrecord.presentation
 
-import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
+import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.data.model.bodyPlainText
 
 internal fun recordDisplayTitle(
     record: RecordContent,
     metadata: PlatformMetadataAdapters = PlatformMetadataAdapters(record.extraMetadata, record.platform)
 ): String = record.title.ifBlank {
-    val threadTitle = if (record.platform == "tieba") metadata.tieba?.threadTitle.orEmpty() else ""
+    val threadTitle = metadata.standard?.threadTitle
+        ?: if (record.platform == "tieba") metadata.tieba?.threadTitle.orEmpty() else ""
     threadTitle.ifBlank {
         when (record.platform) {
             "weibo" -> if (record.recordType == "comment") "微博评论" else "${record.authorName.ifBlank { "微博用户" }}的微博"
@@ -40,26 +41,29 @@ internal fun recordDisplayTitle(
 internal fun recordContext(
     record: RecordContent,
     metadata: PlatformMetadataAdapters = PlatformMetadataAdapters(record.extraMetadata, record.platform)
-): String = when (record.platform) {
-    "tieba" -> listOfNotNull(
-        metadata.tieba?.forumName?.takeIf { it.isNotBlank() }?.let { "${it}吧" },
-        metadata.tieba?.floorNumber?.takeIf { it > 0 }?.let { "$it 楼" }
-    ).joinToString(" · ")
-    "reddit" -> listOfNotNull(
-        metadata.reddit?.subreddit?.takeIf { it.isNotBlank() }?.let { "r/$it" },
-        metadata.reddit?.flair?.takeIf { it.isNotBlank() }
-    ).joinToString(" · ")
-    "coolapk" -> listOfNotNull(
-        metadata.coolapk?.ttitle?.takeIf { it.isNotBlank() }?.let { "#$it#" },
-        metadata.coolapk?.deviceTitle?.takeIf { it.isNotBlank() }
-    ).joinToString(" · ")
-    "bilibili" -> formatDuration(metadata.bilibili?.durationSeconds)
-    "netease" -> listOfNotNull(
-        metadata.netease?.albumName?.takeIf { it.isNotBlank() },
-        metadata.netease?.radioName?.takeIf { it.isNotBlank() },
-        formatDuration(metadata.netease?.durationSeconds).takeIf { it.isNotBlank() }
-    ).joinToString(" · ")
-    else -> ""
+): String {
+    metadata.standard?.contextLabel?.takeIf { it.isNotBlank() }?.let { return it }
+    return when (record.platform) {
+        "tieba" -> listOfNotNull(
+            metadata.tieba?.forumName?.takeIf { it.isNotBlank() }?.let { "${it}吧" },
+            metadata.tieba?.floorNumber?.takeIf { it > 0 }?.let { "$it 楼" }
+        ).joinToString(" · ")
+        "reddit" -> listOfNotNull(
+            metadata.reddit?.subreddit?.takeIf { it.isNotBlank() }?.let { "r/$it" },
+            metadata.reddit?.flair?.takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
+        "coolapk" -> listOfNotNull(
+            metadata.coolapk?.ttitle?.takeIf { it.isNotBlank() }?.let { "#$it#" },
+            metadata.coolapk?.deviceTitle?.takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
+        "bilibili" -> formatDuration(metadata.standard?.durationSeconds ?: metadata.bilibili?.durationSeconds)
+        "netease" -> listOfNotNull(
+            metadata.netease?.albumName?.takeIf { it.isNotBlank() },
+            metadata.netease?.radioName?.takeIf { it.isNotBlank() },
+            formatDuration(metadata.standard?.durationSeconds ?: metadata.netease?.durationSeconds).takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
+        else -> formatDuration(metadata.standard?.durationSeconds)
+    }
 }
 
 private fun formatDuration(durationSeconds: Long?): String = durationSeconds?.let { seconds ->
@@ -73,6 +77,11 @@ internal fun recordPreviewText(
     record: RecordContent,
     metadata: PlatformMetadataAdapters = PlatformMetadataAdapters(record.extraMetadata, record.platform)
 ): String {
+    val stdPreview = metadata.standard?.previewText
+    if (!stdPreview.isNullOrBlank() && (record.content.isBlank() || record.content == record.title)) {
+        val fmt = RecordBodyFormat.fromStorageOrNull(metadata.standard.previewFormat) ?: RecordBodyFormat.PLAIN_TEXT
+        return bodyPlainText(stdPreview, fmt)
+    }
     val raw = when (record.recordType) {
         "question" -> record.content.ifBlank { metadata.zhihu?.excerpt.orEmpty() }
         "subject" -> if (record.content.isNotBlank() && record.content != record.title) record.content
@@ -81,7 +90,6 @@ internal fun recordPreviewText(
     }
     return if (raw == record.content) record.bodyPlainText()
     else {
-        // Question excerpts are HTML from the API; subject intro/card subtitle are plain text.
         val format = if (record.recordType == "question") RecordBodyFormat.HTML else RecordBodyFormat.PLAIN_TEXT
         bodyPlainText(raw, format)
     }

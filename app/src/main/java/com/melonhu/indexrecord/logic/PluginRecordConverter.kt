@@ -54,6 +54,11 @@ object PluginRecordConverter {
         }
 
         val extraJson = buildExtraMetadataJson(dto)
+        val normalizedCanonicalId = dto.canonicalId?.trim()?.takeIf { it.isNotBlank() }
+        val normalizedRootId = dto.rootId.trim().takeIf { it.isNotBlank() }
+        val normalizedRelationKind = dto.relationKind.trim()
+            .takeIf { it.isNotBlank() && !it.equals("NONE", ignoreCase = true) }
+            ?.lowercase()
         val record = UniversalRecord(
             platform = platform,
             recordType = recordType,
@@ -69,7 +74,10 @@ object PluginRecordConverter {
             publishTime = dto.publishTime,
             captureTime = if (dto.captureTime > 0L) dto.captureTime else System.currentTimeMillis(),
             extraMetadata = extraJson,
-            contentFormat = contentFormat
+            contentFormat = contentFormat,
+            canonicalId = normalizedCanonicalId,
+            rootId = normalizedRootId,
+            relationKind = normalizedRelationKind
         )
         return ConversionResult.Ok(
             ConvertedRecord(
@@ -100,6 +108,18 @@ object PluginRecordConverter {
             std.addProperty("relation_kind", it.lowercase())
             hasStd = true
         }
+        dto.mergePolicy.takeIf { it.isNotBlank() && !it.equals("DEFAULT", ignoreCase = true) }?.let {
+            std.addProperty("merge_policy", it.uppercase())
+            hasStd = true
+        }
+        dto.bodyComplete?.let {
+            std.addProperty("body_complete", it)
+            hasStd = true
+        }
+        dto.visitMode.takeIf { it.isNotBlank() && !it.equals("IMMEDIATE", ignoreCase = true) }?.let {
+            std.addProperty("visit_mode", it.uppercase())
+            hasStd = true
+        }
 
         dto.stdMetadata?.let { m ->
             writeStdMetadata(std, m)
@@ -114,25 +134,48 @@ object PluginRecordConverter {
 
     private fun writeStdMetadata(target: JsonObject, m: StandardMetadataDto) {
         m.likeCount?.let { target.addProperty("like_count", it) }
+        m.commentLikeCount?.let { target.addProperty("comment_like_count", it) }
         m.dislikeCount?.let { target.addProperty("dislike_count", it) }
         m.replyCount?.let { target.addProperty("reply_count", it) }
+        m.commentReplyCount?.let { target.addProperty("comment_reply_count", it) }
         m.repostCount?.let { target.addProperty("repost_count", it) }
         m.quoteCount?.let { target.addProperty("quote_count", it) }
         m.shareCount?.let { target.addProperty("share_count", it) }
         m.bookmarkCount?.let { target.addProperty("bookmark_count", it) }
         m.favoriteCount?.let { target.addProperty("favorite_count", it) }
         m.viewCount?.let { target.addProperty("view_count", it) }
+        m.danmakuCount?.let { target.addProperty("danmaku_count", it) }
+        m.coinCount?.let { target.addProperty("coin_count", it) }
+        m.batteryCount?.let { target.addProperty("battery_count", it) }
         m.score?.let { target.addProperty("score", it) }
+        m.useScoreMetric?.let { target.addProperty("use_score_metric", it) }
         m.ipLocation?.takeIf { it.isNotBlank() }?.let { target.addProperty("ip_location", it) }
         m.coverUrl?.takeIf { it.isNotBlank() }?.let { target.addProperty("cover_url", it) }
         m.durationSec?.let { target.addProperty("duration_sec", it) }
         m.likeLabel?.takeIf { it.isNotBlank() }?.let { target.addProperty("like_label", it) }
         m.replyLabel?.takeIf { it.isNotBlank() }?.let { target.addProperty("reply_label", it) }
+        m.authorHeadline?.takeIf { it.isNotBlank() }?.let { target.addProperty("author_headline", it) }
+        m.starRating?.takeIf { it > 0.0 }?.let { target.addProperty("star_rating", it) }
+        m.contextLabel?.takeIf { it.isNotBlank() }?.let { target.addProperty("context_label", it) }
+        m.previewText?.takeIf { it.isNotBlank() }?.let { target.addProperty("preview_text", it) }
+        m.previewFormat?.takeIf { it.isNotBlank() }?.let { target.addProperty("preview_format", it) }
+        m.forumName?.takeIf { it.isNotBlank() }?.let { target.addProperty("forum_name", it) }
+        m.forumSuffix?.takeIf { it.isNotBlank() }?.let { target.addProperty("forum_suffix", it) }
+        m.floorNumber?.let { target.addProperty("floor_number", it) }
+        m.subFloorNumber?.let { target.addProperty("sub_floor_number", it) }
+        m.threadTitle?.takeIf { it.isNotBlank() }?.let { target.addProperty("thread_title", it) }
+        m.replyToName?.takeIf { it.isNotBlank() }?.let { target.addProperty("reply_to_name", it) }
+        m.replyToId?.takeIf { it.isNotBlank() }?.let { target.addProperty("reply_to_id", it) }
+        m.groupTitle?.takeIf { it.isNotBlank() }?.let { target.addProperty("group_title", it) }
+        m.groupTypeLabel?.takeIf { it.isNotBlank() }?.let { target.addProperty("group_type_label", it) }
         m.images?.filter { it.isNotBlank() }?.takeIf { it.isNotEmpty() }?.let { imgs ->
             target.add("images", JsonArray().apply { imgs.forEach(::add) })
         }
-        m.extraBadges?.filter { it.isNotBlank() }?.take(2)?.takeIf { it.isNotEmpty() }?.let { badges ->
+        m.extraBadges?.filter { it.isNotBlank() }?.take(4)?.takeIf { it.isNotEmpty() }?.let { badges ->
             target.add("extra_badges", JsonArray().apply { badges.forEach(::add) })
         }
+        m.subject?.let { target.add("subject", gson.toJsonTree(it)) }
+        m.qa?.let { target.add("qa", gson.toJsonTree(it)) }
+        m.refTarget?.let { target.add("ref_target", gson.toJsonTree(it)) }
     }
 }

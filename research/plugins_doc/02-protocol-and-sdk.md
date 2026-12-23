@@ -99,7 +99,13 @@
         "en": "Mastodon"
       },
       "brandColor": "#6364FF",
+      "badgeBgColor": "#171A21",
+      "badgeTextColor": "#FFFFFF",
       "defaultPackage": "org.joinmastodon.android",
+      "relatedFilterTabs": [
+        { "recordType": "review", "label": "评测" },
+        { "recordType": "topic", "label": "讨论" }
+      ],
       "targetPackages": [
         {
           "packageName": "org.joinmastodon.android",
@@ -118,7 +124,8 @@
           "labelI18n": { "zh": "嘟文", "en": "Post" },
           "role": "PRIMARY",
           "supportsLocalReplies": true,
-          "layoutTemplate": "standard"
+          "layoutTemplate": "standard",
+          "homeGroupKind": ""
         },
         {
           "type": "comment",
@@ -167,6 +174,10 @@
   - `CANONICAL_DIRECT`：Hook 直接落盘标准记录信封，无需调用解析服务。
   - `HYBRID`：两者混用（按条目 `contentType` 自动分发）。
 - `imageRules`：仅允许静态 `Referer` / `User-Agent` / `Accept` 三个安全 Header 键，禁止注入 `Cookie` / `Authorization`。
+- `badgeBgColor` / `badgeTextColor`（可选，格式 `#RRGGBB` 或 `#AARRGGBB`）：覆盖首页与搜索卡片上该平台的徽章底色与字色（例如 X 声明 `#000000` / `#FFFFFF`），不影响详情页关联卡和统计图表的主题色。
+- `relatedFilterTabs`（可选）：声明 `subject_collection` 原型页底部的关联记录筛选标签顺序与中文文案（如豆瓣声明 `interest=短评`、`review=长评`、`topic=讨论`）。
+- `recordTypes[].layoutTemplate`：路由详情页的唯一声明来源，取值为 `standard`、`subject_collection`、`qa_question`、`forum_thread` 四者之一；对于论坛贴吧类平台，主帖、楼层、楼中楼三种类型均需声明 `forum_thread`。
+- `recordTypes[].homeGroupKind`（可选）：控制首页连续相同目标记录的折叠分组行为，支持 `"ANSWERS"`（问答折叠卡）与 `"COLLECTION_ITEMS"`（条目短评折叠卡）。
 
 ---
 
@@ -320,20 +331,43 @@ Android Binder 事务缓冲区上限为 1MB（进程共享），而单条 Reddit
           "captureTime": 1766400000123,
           "readVisitKey": null,
           "upsertOnly": false,
+          "mergePolicy": "PREFER_LONGER_BODY",
+          "bodyComplete": true,
+          "visitMode": "IMMEDIATE",
           "stdMetadata": {
             "likeCount": 128,
+            "commentLikeCount": null,
             "replyCount": 14,
+            "commentReplyCount": null,
             "repostCount": 23,
             "bookmarkCount": 5,
             "viewCount": null,
             "score": null,
+            "useScoreMetric": false,
             "ipLocation": null,
             "coverUrl": null,
             "images": ["https://files.mastodon.social/media/1.jpg"],
             "durationSec": null,
             "likeLabel": "收藏",
             "replyLabel": "回复",
-            "extraBadges": ["公开"]
+            "authorHeadline": null,
+            "starRating": null,
+            "contextLabel": null,
+            "previewText": null,
+            "previewFormat": null,
+            "forumName": null,
+            "forumSuffix": null,
+            "floorNumber": null,
+            "subFloorNumber": null,
+            "threadTitle": null,
+            "replyToName": null,
+            "replyToId": null,
+            "groupTitle": null,
+            "groupTypeLabel": null,
+            "extraBadges": ["公开"],
+            "subject": null,
+            "qa": null,
+            "refTarget": null
           },
           "customMetadata": {
             "instance": "mastodon.social"
@@ -344,8 +378,23 @@ Android Binder 事务缓冲区上限为 1MB（进程共享），而单条 Reddit
         {
           "platform": "mastodon",
           "platformId": "mastodon_post_113456780",
+          "matchParentId": "",
+          "matchRecordType": "",
+          "matchExtraKey": "",
+          "matchExtraValue": "",
           "fillMissingTitle": "补全的父帖标题",
-          "fillMissingParentId": null
+          "setTitle": null,
+          "fillMissingParentId": null,
+          "setParentId": null,
+          "mergeExtraJson": null
+        }
+      ],
+      "readVisits": [
+        {
+          "platform": "mastodon",
+          "postId": "mastodon_post_113456789",
+          "token": "visit-token-1",
+          "captureTime": 1766400000123
         }
       ]
     }
@@ -353,13 +402,22 @@ Android Binder 事务缓冲区上限为 1MB（进程共享），而单条 Reddit
 }
 ```
 
-### 6.1 契约硬性约束（主 App 入库边界强校验）
+### 6.1 契约硬性约束与声明式字段语义（主 App 入库边界强校验）
 1. `status` 必须为 `SUCCESS` | `PARTIAL` | `IGNORED` | `FAILURE`（完全对齐现有 `ParseResult` 语义：`SUCCESS`/`IGNORED` 消费 `RawData`；`FAILURE` 保留；`PARTIAL` 落库有效记录并保留 `RawData` 及诊断）。
 2. `platform` 必须属于该插件 Manifest 已声明的 `platforms` 之一（**防止插件跨平台污染其他插件数据**）。
 3. `recordType` 必须属于该平台在 Manifest 中已声明的 `recordTypes` 之一。
 4. `platformId` 必须非空且以 `<platform>_` 开头（防唯一索引跨平台碰撞）。
 5. `contentFormat` 必须为 `plain_text` | `html` | `markdown` | `markdown_math` 四者之一；未知或为空按现网原则判定为无效记录并报错，绝不盲目回退。
-6. `stdMetadata` 映射存入 `UniversalRecord.extraMetadata` 的 `"_std"` 子对象中，`customMetadata` 平铺或存入 `"_ext"`，既兼容现有所有查询/备份/导出逻辑，又无需修改 ObjectBox 实体表结构。
+6. `canonicalId` / `rootId` / `relationKind` 直接落库到 `UniversalRecord` 的可空索引列（同时镜像写入 `_std`），支撑主 App `RecordGraphRepository` 执行平台无关的通用图谱查询；历史老数据则由隔离的 `legacy/LegacyRecordCompat.kt` 只读回退兼容。
+7. `mergePolicy` 与 `bodyComplete` 声明主 App 在重复捕获同 `platformId` 时的合并策略：
+   - `DEFAULT`：默认空白补齐；
+   - `PREFER_LONGER_BODY`：优先保留更长正文并合并非空扩展字段；
+   - `PRESERVE_FULL_BODY`：优先保留 `bodyComplete = true` 的完整正文，避免后续列表预览截断覆盖；
+   - `MERGE_EXTRA_NON_EMPTY`：对 `_std` 执行非空深合并（其中 `_std.subject` 按字段非空合并，`_std.qa.topics`/`answerRefs` 按 `id` 并集合并）；
+   - `NO_SNAPSHOT_AUXILIARY`：仅更新索引，不向 `RecordSnapshot` 写入浏览历史快照（适用于辅助列表帧）。
+8. `visitMode = "DEFERRED_CORRELATE"` 配合 `readVisits` 触发主 App 通用 `DeferredVisitCorrelator`（`[-30s, +120s]` 窗口内将完整正文捕获与真实阅读信号配对生成单条历史快照）。
+9. 增强型 `patches` 支持三种目标匹配模式：按 `platformId` 精准更新、按 `matchParentId + matchRecordType` 扇出更新子记录（如条目改名同步短评标题、推文与评论重绑）、按 `matchRecordType + matchExtraKey/Value` 回填未绑定 `parentId` 的记录（如问答问题到达后回绑已缓存回答）。
+10. `stdMetadata` 映射存入 `UniversalRecord.extraMetadata` 的 `"_std"` 子对象中，结构化原型槽位（`_std.subject`、`_std.qa`、`_std.ref_target`、`_std.forum_*`、`_std.group_*`）由四大通用详情页和首页分组卡直接消费。
 
 ---
 

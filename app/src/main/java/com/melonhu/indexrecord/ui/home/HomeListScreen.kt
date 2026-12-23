@@ -127,20 +127,25 @@ fun PullToRefreshListScreen(
                                     }
                                 }
                                 is AnswerGroupListItem -> {
-                                    AnswerGroupItem(
-                                        questionTitle = item.questionTitle,
-                                        answers = item.answers,
+                                    RecordGroupCard(
+                                        platform = item.platform,
+                                        badgeText = item.badgeText,
+                                        groupTitle = item.questionTitle,
+                                        members = item.answers,
                                         searchQuery = "",
-                                        onOpenAnswer = onItemClick
+                                        showStatistics = true,
+                                        onOpenRecord = onItemClick
                                     )
                                 }
                                 is InterestGroupListItem -> {
-                                    InterestGroupItem(
-                                        subjectTitle = item.subjectTitle,
-                                        typeLabel = item.typeLabel,
-                                        interests = item.interests,
+                                    RecordGroupCard(
+                                        platform = item.platform,
+                                        badgeText = item.badgeText,
+                                        groupTitle = item.subjectTitle,
+                                        members = item.interests,
                                         searchQuery = "",
-                                        onOpenInterest = onItemClick
+                                        showStatistics = false,
+                                        onOpenRecord = onItemClick
                                     )
                                 }
                             }

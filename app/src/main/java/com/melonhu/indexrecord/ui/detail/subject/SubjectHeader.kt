@@ -29,12 +29,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.melonhu.indexrecord.data.model.DoubanSubjectMetadata
+import com.melonhu.indexrecord.data.model.CollectionDetailMetadata
 import com.melonhu.indexrecord.ui.components.CoverImage
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun SubjectHeader(subject: DoubanSubjectMetadata, onCoverClick: (String) -> Unit) {
+internal fun SubjectHeader(subject: CollectionDetailMetadata, onCoverClick: (String) -> Unit) {
     with(subject) {
         Spacer(modifier = Modifier.height(12.dp))
         Row(
@@ -65,7 +65,7 @@ internal fun SubjectHeader(subject: DoubanSubjectMetadata, onCoverClick: (String
             ) {
                 Column {
                     Text(
-                        text = subjectTitle,
+                        text = title,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface,
@@ -73,7 +73,7 @@ internal fun SubjectHeader(subject: DoubanSubjectMetadata, onCoverClick: (String
                         overflow = TextOverflow.Ellipsis
                     )
 
-                    if (originalTitle.isNotBlank() && originalTitle != subjectTitle) {
+                    if (originalTitle.isNotBlank() && originalTitle != title) {
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (year.isNotBlank()) "$originalTitle ($year)" else originalTitle,
@@ -91,10 +91,10 @@ internal fun SubjectHeader(subject: DoubanSubjectMetadata, onCoverClick: (String
                         )
                     }
 
-                    if (cardSubtitle.isNotBlank()) {
+                    if (subtitle.isNotBlank()) {
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = cardSubtitle,
+                            text = subtitle,
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,

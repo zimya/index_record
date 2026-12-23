@@ -11,8 +11,8 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
+import com.melonhu.indexrecord.data.model.CollectionDetailMetadata
 import com.melonhu.indexrecord.data.model.DetailRecord
-import com.melonhu.indexrecord.data.model.DoubanSubjectMetadata
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.toDetailRecord
 import com.melonhu.indexrecord.data.repository.DoubanSubjectRepository
@@ -22,7 +22,7 @@ internal data class DoubanSubjectData(
     val snapshot: DoubanSubjectSnapshot,
     val loadState: DetailLoadState = DetailLoadState.Loading
 ) {
-    val subject: DoubanSubjectMetadata = DoubanSubjectMetadata(snapshot.record)
+    val subject: CollectionDetailMetadata = CollectionDetailMetadata.from(snapshot.record)
 }
 
 internal class DoubanSubjectViewModel(

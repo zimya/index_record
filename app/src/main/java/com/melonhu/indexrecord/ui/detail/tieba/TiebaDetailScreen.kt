@@ -37,7 +37,9 @@ import androidx.compose.ui.graphics.Color
 
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.data.model.ForumRecordMetadata
 import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.data.model.RecordRelation
 import com.melonhu.indexrecord.data.model.RelatedTargetState
@@ -48,7 +50,6 @@ import com.melonhu.indexrecord.ui.components.SourceLinkAction
 import com.melonhu.indexrecord.ui.detail.history.RecordHistoryAction
 import com.melonhu.indexrecord.ui.components.ImageViewerDialog
 import com.melonhu.indexrecord.ui.components.RelatedRecordCard
-import com.melonhu.indexrecord.data.model.TiebaMetadata
 import com.melonhu.indexrecord.data.model.toEntity
 import com.melonhu.indexrecord.viewmodel.DetailLoadState
 import com.melonhu.indexrecord.ui.detail.DetailLoadContent
@@ -80,16 +81,17 @@ fun TiebaDetailScreen(
     val thread = data.thread?.toEntity()
     val floors = data.floors.map { it.toEntity() }
     val repliesByParent = data.repliesByParent.mapValues { (_, values) -> values.map { it.toEntity() } }
-    val isThread = current.recordType == "lou" && !showFirstFloorReplies
+    val isThread = current.recordType in setOf("lou", "post", "thread") && !showFirstFloorReplies
     val floor = data.floor?.toEntity()
     val replies = data.replies.map { it.toEntity() }
     val activeListState = if (showFirstFloorReplies) firstFloorListState else listState
-    val meta = remember(current.extraMetadata) { TiebaMetadata(current.extraMetadata) }
+    val meta = remember(current.extraMetadata, current.platform, current.recordType) { ForumRecordMetadata.from(current) }
     val threadTitle = thread?.title?.ifBlank { null }
         ?: meta.threadTitle.ifBlank { current.title.ifBlank { "未记录标题的帖子" } }
-    val forumName = meta.forumName.ifBlank {
-        thread?.let { TiebaMetadata(it.extraMetadata).forumName }.orEmpty()
+    val forumBadge = meta.displayForumBadge.ifBlank {
+        thread?.let { ForumRecordMetadata.from(it).displayForumBadge }.orEmpty()
     }
+    val platformName = remember(current.platform) { PlatformCatalog.displayName(current.platform) }
     val back: () -> Unit = {
         if (showFirstFloorReplies) showFirstFloorReplies = false else onBack()
     }
@@ -115,9 +117,9 @@ fun TiebaDetailScreen(
         topBar = {
             DetailTopAppBar(
                 title = when {
-                    isThread -> "贴吧 · 主帖"
-                    current.recordType == "comment" -> "贴吧 · 楼中楼回复"
-                    else -> "贴吧 · 楼层详情"
+                    isThread -> "$platformName · 主帖"
+                    current.recordType == "comment" -> "$platformName · 楼中楼回复"
+                    else -> "$platformName · 楼层详情"
                 },
                 onBack = back,
                 containerColor = TopAppBarDefaults.topAppBarColors().containerColor,
@@ -145,7 +147,7 @@ fun TiebaDetailScreen(
             ) {
                 item(key = "header") {
                     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-                        if (forumName.isNotBlank()) {
+                        if (forumBadge.isNotBlank()) {
                             Surface(
                                 // modifier = Modifier.align(Alignment.CenterHorizontally),
                                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.3f),
@@ -157,7 +159,7 @@ fun TiebaDetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Text(
-                                        text = "${forumName}吧",
+                                        text = forumBadge,
                                         color = Color.Black,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Medium
@@ -208,7 +210,7 @@ fun TiebaDetailScreen(
                                 style = MaterialTheme.typography.titleMedium
                             )
 
-                            if (replies.isEmpty()) TiebaLocalNotice("本地暂无楼中楼记录。请在贴吧浏览后同步记录。")
+                            if (replies.isEmpty()) TiebaLocalNotice("本地暂无楼中楼记录，请在原应用浏览后同步记录。")
                         }
                     }
                 }
@@ -256,7 +258,7 @@ fun TiebaDetailScreen(
                                 record = thread,
                                 relation = relation,
                                 targetState = if (thread != null) RelatedTargetState.RECORDED else RelatedTargetState.MISSING,
-                                fallbackPlatform = "tieba",
+                                fallbackPlatform = current.platform,
                                 onClick = {
                                     if (showFirstFloorReplies) showFirstFloorReplies = false
                                     else thread?.let(onOpenRecord)

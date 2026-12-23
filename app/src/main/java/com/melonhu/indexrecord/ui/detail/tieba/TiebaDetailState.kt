@@ -8,14 +8,13 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 
 
 import com.melonhu.indexrecord.data.model.UniversalRecord
-
-import com.melonhu.indexrecord.data.model.TiebaMetadata
+import com.melonhu.indexrecord.data.model.ForumRecordMetadata
 import com.melonhu.indexrecord.viewmodel.TiebaDetailViewModel
 
 @Composable
 internal fun rememberTiebaDetailViewModel(record: UniversalRecord): TiebaDetailViewModel {
     val viewModel: TiebaDetailViewModel = viewModel(
-        key = "tieba:${record.platformId}",
+        key = "forum:${record.platform}:${record.platformId}",
         factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =
@@ -26,8 +25,8 @@ internal fun rememberTiebaDetailViewModel(record: UniversalRecord): TiebaDetailV
 }
 
 internal fun tiebaFloorLabel(record: UniversalRecord): String {
-    if (record.recordType == "lou") return "1 楼 · 首楼"
-    val floor = TiebaMetadata(record.extraMetadata).floorNumber?.takeIf { it > 0 }
+    if (record.recordType in setOf("lou", "post", "thread")) return "1 楼 · 首楼"
+    val floor = ForumRecordMetadata.from(record).floorNumber?.takeIf { it > 0 }
     return floor?.let { "$it 楼" } ?: "楼号未记录"
 }
 

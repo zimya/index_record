@@ -59,7 +59,7 @@
     },
     {
       "id": "3:367225781728979501",
-      "lastPropertyId": "16:1219773974089279029",
+      "lastPropertyId": "19:5950490055834627121",
       "name": "UniversalRecord",
       "properties": [
         {
@@ -151,6 +151,25 @@
         {
           "id": "16:1219773974089279029",
           "name": "contentFormat",
+          "type": 9
+        },
+        {
+          "id": "17:7600953542832184033",
+          "name": "canonicalId",
+          "indexId": "15:3845502264860317421",
+          "type": 9,
+          "flags": 2048
+        },
+        {
+          "id": "18:3011290095570690238",
+          "name": "rootId",
+          "indexId": "16:6323328226382882197",
+          "type": 9,
+          "flags": 2048
+        },
+        {
+          "id": "19:5950490055834627121",
+          "name": "relationKind",
           "type": 9
         }
       ],
@@ -296,7 +315,7 @@
     }
   ],
   "lastEntityId": "7:1374177952352717867",
-  "lastIndexId": "14:1866698565825021740",
+  "lastIndexId": "16:6323328226382882197",
   "lastRelationId": "0:0",
   "lastSequenceId": "0:0",
   "modelVersion": 5,

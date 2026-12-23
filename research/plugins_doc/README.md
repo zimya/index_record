@@ -105,3 +105,8 @@ flowchart TB
    - 全部 15 个平台已拆分为独立 APK（统一命名为「XX记录插件」，配套统一风格图标），托管于 [nanguaguag/index_record_plugins_repo](https://github.com/nanguaguag/index_record_plugins_repo)，通过 GitHub Actions 统一测试、零 `INTERNET` 权限审计并发布 Release 与 `index.json`。
 4. **Phase 4：主 App 纯净化（已完成）**
    - 主 App 已移除内置 Hook、Parser、NDK 代码及 Xposed 模块声明，转型为纯粹的本地社交阅读档案馆与插件宿主。
+5. **Phase 5：UI、路由、查询与持久化深度解耦（已完成）**
+   - **四大通用详情原型与展示解耦**：去平台化泛化 `STANDARD`、`SUBJECT_COLLECTION`、`QA_QUESTION`、`FORUM_THREAD` 详情页；首页连续折叠卡统一收口为 `RecordGroupCard`；列表徽章配色由 Manifest `badgeBgColor`/`badgeTextColor` 驱动；元数据展示全面优先读取 `_std`。
+   - **路由与图谱查询解耦**：`DetailOverlayHost` 完全由 `DynamicPlatformRegistry.layoutTemplateFor` 驱动；`UniversalRecord` 新增可空索引列 `canonicalId`/`rootId`/`relationKind`，由统一 `RecordGraphRepository` 支撑四类图谱查询。
+   - **持久化与历史兼容解耦**：新增声明式 `mergePolicy`、`bodyComplete`、增强型 `PluginRecordPatchDto` 与平台无关 `DeferredVisitCorrelator`；全部历史老库兼容回退隔离于 `legacy/LegacyRecordCompat.kt`。
+   - **全部 15 个官方插件全量适配**：15 个官方插件已逐一升级输出完整声明式 `_std` 元数据、关系索引、合并策略、跨记录 Patch 与 Manifest 字段。

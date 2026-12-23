@@ -99,6 +99,45 @@ object DynamicPlatformRegistry {
     fun recordTypeDescriptor(platformId: String, recordType: String): RecordTypeDescriptor? =
         current.descriptor(platformId)?.recordTypes?.firstOrNull { it.type == recordType }
 
+    fun layoutTemplateFor(platformId: String, recordType: String): LayoutTemplate {
+        val desc = recordTypeDescriptor(platformId, recordType)
+        if (desc != null && desc.layoutTemplate.isNotBlank()) {
+            return desc.resolvedLayout
+        }
+        return com.melonhu.indexrecord.legacy.LegacyRecordCompat.inferLayoutTemplate(platformId, recordType)
+    }
+
+    fun relatedFilterTabsFor(platformId: String): List<RelatedFilterTabDescriptor> {
+        val tabs = current.descriptor(platformId)?.relatedFilterTabs.orEmpty()
+        if (tabs.isNotEmpty()) return tabs
+        return com.melonhu.indexrecord.legacy.LegacyRecordCompat.resolveLegacyRelatedTabs(platformId)
+    }
+
+    fun homeGroupKindFor(platformId: String, recordType: String): String {
+        val declared = recordTypeDescriptor(platformId, recordType)?.homeGroupKind.orEmpty().trim()
+        if (declared.isNotEmpty()) return declared
+        return com.melonhu.indexrecord.legacy.LegacyRecordCompat.resolveLegacyHomeGroupKind(platformId, recordType)
+    }
+
+    fun badgeColorsFor(platformId: String): Pair<Long, Long>? {
+        val snap = current
+        val resolved = snap.packageToPlatformId[platformId] ?: platformId
+        val desc = snap.descriptor(resolved)
+        if (desc != null && desc.badgeBgColor.isNotBlank() && desc.badgeTextColor.isNotBlank()) {
+            val bg = parseHexArgb(desc.badgeBgColor)
+            val fg = parseHexArgb(desc.badgeTextColor)
+            if (bg != null && fg != null) return bg to fg
+        }
+        return com.melonhu.indexrecord.legacy.LegacyRecordCompat.resolveLegacyBadgeColors(platformId)
+    }
+
+    private fun parseHexArgb(raw: String): Long? {
+        val hex = raw.trim().removePrefix("#")
+        if (hex.length != 6 && hex.length != 8) return null
+        val parsed = hex.toLongOrNull(16) ?: return null
+        return if (hex.length == 6) (0xFF000000L or parsed) else parsed
+    }
+
     fun allKnownPlatformIds(): List<String> =
         (current.platformsById.keys + current.cachedPlatformsById.keys).distinct()
 }

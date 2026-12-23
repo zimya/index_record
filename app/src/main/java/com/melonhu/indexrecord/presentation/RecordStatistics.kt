@@ -14,7 +14,6 @@ internal data class RecordStatistic(
     val label: String = kind.label,
     val value: Long? = null
 ) {
-    // Read the full count, not its rounded visual abbreviation, and suppress duplicate child text.
     val accessibilityText: String get() {
         val quantityLabel = when {
             kind == StatisticKind.LOCATION || label == "得分" -> label
@@ -32,22 +31,32 @@ internal fun redditStatistics(metadata: RedditMetadata): List<RecordStatistic> =
     metadata.shareCount?.let { add(RecordStatistic(StatisticKind.SHARE, formatCount(it), value = it)) }
 }
 
-/** Every surface shares one order; detail adds secondary metrics without reordering shared ones. */
+/** Every surface shares one order; prefers declarative `_std` metrics before legacy platform adapters. */
 internal fun recordStatistics(
     record: RecordContent,
     surface: StatisticsSurface,
     metadata: PlatformMetadataAdapters = PlatformMetadataAdapters(record.extraMetadata, record.platform)
 ): List<RecordStatistic> {
-    metadata.reddit?.let { return redditStatistics(it) }
+    val std = metadata.standard
     val counts = metadata.engagement
+    if (std?.useScoreMetric == true) {
+        return buildList {
+            std.score?.let { add(RecordStatistic(StatisticKind.LIKE, formatCount(it), std.likeLabel ?: "得分", it)) }
+            val replies = if (record.recordType == "comment") counts.commentReplyCount else counts.replyCount
+            replies?.let { add(RecordStatistic(StatisticKind.REPLY, formatCount(it), std.replyLabel ?: StatisticKind.REPLY.label, it)) }
+            counts.shareCount?.let { add(RecordStatistic(StatisticKind.SHARE, formatCount(it), value = it)) }
+        }
+    }
+    metadata.reddit?.let { return redditStatistics(it) }
+
     val comment = record.recordType == "comment"
-    val likeLabel = metadata.standard?.likeLabel ?: when (record.platform) {
+    val likeLabel = std?.likeLabel ?: when (record.platform) {
         "zhihu" -> if (comment) "点赞" else "赞同"
         "douban" -> if (record.recordType == "review") "有用" else "点赞"
         "tieba" -> "赞同"
         else -> "点赞"
     }
-    val replyLabel = metadata.standard?.replyLabel
+    val replyLabel = std?.replyLabel
         ?: if (record.platform in setOf("zhihu", "douban", "weibo", "bilibili", "netease") && !comment) "评论" else "回复"
     return buildList {
         fun count(kind: StatisticKind, value: Long?, label: String = kind.label) {
@@ -66,13 +75,13 @@ internal fun recordStatistics(
             count(StatisticKind.SHARE, counts.shareCount)
             count(StatisticKind.BOOKMARK, counts.bookmarkCount)
             count(StatisticKind.FAVORITE, counts.favoriteCount)
-            count(StatisticKind.COIN, metadata.bilibili?.coinCount)
-            count(StatisticKind.BATTERY, metadata.xiaoheihe?.batteryCount)
+            count(StatisticKind.COIN, std?.coinCount ?: metadata.bilibili?.coinCount)
+            count(StatisticKind.BATTERY, std?.batteryCount ?: metadata.xiaoheihe?.batteryCount)
         }
         count(StatisticKind.VIEW, counts.viewCount)
-        count(StatisticKind.DANMAKU, metadata.bilibili?.danmakuCount)
+        count(StatisticKind.DANMAKU, std?.danmakuCount ?: metadata.bilibili?.danmakuCount)
         if (surface == StatisticsSurface.DETAIL) {
-            val location = metadata.standard?.ipLocation
+            val location = std?.ipLocation
                 ?: metadata.zhihu?.ipInfo ?: metadata.douban?.ipInfo
                 ?: metadata.tieba?.ipAddress?.takeIf { it.isNotBlank() }
                 ?: metadata.hupu?.location?.takeIf { it.isNotBlank() }
@@ -95,8 +104,18 @@ internal fun commentStatistics(
     record: RecordContent,
     metadata: PlatformMetadataAdapters = PlatformMetadataAdapters(record.extraMetadata, record.platform)
 ): CommentStatistics {
-    val reddit = metadata.reddit
+    val std = metadata.standard
     val counts = metadata.engagement
+    if (std?.useScoreMetric == true) {
+        return CommentStatistics(
+            likeCount = std.score,
+            replyCount = counts.commentReplyCount,
+            shareCount = counts.shareCount,
+            dislikeCount = counts.dislikeCount,
+            viewCount = counts.viewCount
+        )
+    }
+    val reddit = metadata.reddit
     return CommentStatistics(
         likeCount = if (reddit != null) reddit.score else counts.commentLikeCount,
         replyCount = if (reddit != null) reddit.commentCount else counts.commentReplyCount,

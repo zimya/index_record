@@ -20,14 +20,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import java.util.Locale
-import com.melonhu.indexrecord.data.model.DoubanSubjectMetadata
+import com.melonhu.indexrecord.data.model.CollectionDetailMetadata
 import com.melonhu.indexrecord.presentation.formatCount
 import com.melonhu.indexrecord.presentation.isChineseLocale
 import com.melonhu.indexrecord.presentation.isTraditionalChinese
 import com.melonhu.indexrecord.ui.components.RatingStars
 
 @Composable
-internal fun SubjectRatingCard(subject: DoubanSubjectMetadata, isDark: Boolean) {
+internal fun SubjectRatingCard(subject: CollectionDetailMetadata, isDark: Boolean) {
     with(subject) {
         val cardBg = if (isDark) MaterialTheme.colorScheme.surface.copy(alpha = 0.65f) else MaterialTheme.colorScheme.surface
         Card(
@@ -47,22 +47,24 @@ internal fun SubjectRatingCard(subject: DoubanSubjectMetadata, isDark: Boolean) 
                 Column {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = "豆瓣评分",
+                            text = ratingLabel.ifBlank { "评分" },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            text = " TM",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline,
-                            fontSize = 8.sp
-                        )
+                        if (ratingBadge.isNotBlank()) {
+                            Text(
+                                text = " $ratingBadge",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.outline,
+                                fontSize = 8.sp
+                            )
+                        }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
-                    if (ratingVal > 0) {
+                    if (ratingValue > 0) {
                         Row(verticalAlignment = Alignment.Bottom) {
                             Text(
-                                text = String.format(Locale.US, "%.1f", ratingVal),
+                                text = String.format(Locale.US, "%.1f", ratingValue),
                                 style = MaterialTheme.typography.headlineLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface

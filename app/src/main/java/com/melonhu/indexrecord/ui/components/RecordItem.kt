@@ -33,7 +33,7 @@ import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.presentation.recordListPresentation
 
-import com.melonhu.indexrecord.ui.theme.getPlatformThemeColor
+import com.melonhu.indexrecord.ui.theme.getPlatformBadgeColors
 import com.melonhu.indexrecord.ui.theme.isAppInDarkTheme
 import java.util.Locale
 import java.util.TimeZone
@@ -62,17 +62,16 @@ fun RecordItem(record: UniversalRecord, searchQuery: String, onClick: () -> Unit
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val isDark = isAppInDarkTheme()
-                val platformColor = getPlatformThemeColor(record.platform, isDark)
-                val isTweetCard = presentation.useBlackBadge
+                val (badgeBg, badgeFg) = getPlatformBadgeColors(record.platform, isDark)
                 Surface(
-                    color = if (isTweetCard) Color.Black else platformColor.container,
+                    color = badgeBg,
                     shape = MaterialTheme.shapes.small
                 ) {
                     Text(
                         text = presentation.badgeText,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        color = if (isTweetCard) Color.White else platformColor.text,
+                        color = badgeFg,
                         fontWeight = FontWeight.Medium
                     )
                 }

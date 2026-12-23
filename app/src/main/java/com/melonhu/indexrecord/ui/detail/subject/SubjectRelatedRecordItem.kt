@@ -36,7 +36,7 @@ import com.melonhu.indexrecord.presentation.recordStatistics
 import com.melonhu.indexrecord.presentation.StatisticsSurface
 import com.melonhu.indexrecord.ui.components.StatisticCount
 import com.melonhu.indexrecord.data.model.DetailRecord
-import com.melonhu.indexrecord.data.model.DoubanSubjectRelatedMetadata
+import com.melonhu.indexrecord.presentation.PlatformMetadataAdapters
 import com.melonhu.indexrecord.ui.components.AvatarImage
 import com.melonhu.indexrecord.ui.components.RatingStars
 import com.melonhu.indexrecord.ui.theme.getPlatformThemeColor
@@ -45,11 +45,13 @@ import com.melonhu.indexrecord.ui.theme.isAppInDarkTheme
 
 @Composable
 internal fun SubjectRelatedRecordItem(record: DetailRecord, onClick: () -> Unit) {
-    val meta = remember(record.extraMetadata) { DoubanSubjectRelatedMetadata(record) }
+    val adapters = remember(record.extraMetadata, record.platform) {
+        PlatformMetadataAdapters(record.extraMetadata, record.platform)
+    }
 
     val typeBadge = PlatformCatalog.typeLabel(record.platform, record.recordType)
 
-    val starCount = meta.starCount
+    val starCount = adapters.standard?.starRating ?: adapters.douban?.starCount ?: 0.0
 
     val isDark = isAppInDarkTheme()
 
@@ -86,7 +88,7 @@ internal fun SubjectRelatedRecordItem(record: DetailRecord, onClick: () -> Unit)
                     }
                 }
 
-                val platformColor = getPlatformThemeColor("douban", isDark)
+                val platformColor = getPlatformThemeColor(record.platform, isDark)
                 Surface(
                     color = platformColor.container,
                     shape = RoundedCornerShape(4.dp)

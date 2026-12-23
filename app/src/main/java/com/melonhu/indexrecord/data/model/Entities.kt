@@ -53,5 +53,10 @@ data class UniversalRecord(
     override var extraMetadata: String = "{}",
 
     // Stable wire value, not an enum ordinal. The default body is literal plain text.
-    override var contentFormat: String = RecordBodyFormat.PLAIN_TEXT.storageValue
+    override var contentFormat: String = RecordBodyFormat.PLAIN_TEXT.storageValue,
+
+    // 8. 通用图谱索引字段（全部可空，保证 ObjectBox 历史数据零迁移兼容）
+    @Index override var canonicalId: String? = null,
+    @Index override var rootId: String? = null,
+    override var relationKind: String? = null
 ) : RecordContent

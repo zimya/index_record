@@ -17,7 +17,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.melonhu.indexrecord.data.model.TiebaMetadata
+import com.melonhu.indexrecord.data.model.ForumRecordMetadata
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.markdown.RenderMarkdownText
 import com.melonhu.indexrecord.presentation.displayAuthor
@@ -33,7 +33,7 @@ internal fun TiebaPost(
     onImageClick: (List<String>, Int) -> Unit,
     isMainPost: Boolean = false
 ) {
-    val meta = remember(record.extraMetadata) { TiebaMetadata(record.extraMetadata) }
+    val meta = remember(record.extraMetadata, record.platform, record.recordType) { ForumRecordMetadata.from(record) }
     Row(verticalAlignment = Alignment.CenterVertically) {
         AvatarImage(url = record.authorAvatar, size = if (isMainPost) 40.dp else 28.dp)
         Spacer(Modifier.width(if (isMainPost) 12.dp else 8.dp))

@@ -134,6 +134,18 @@ fun getPlatformBrandColor(platform: String): Color? {
     }
 }
 
+/**
+ * Resolves list-card badge container & text colors from plugin manifest (`badgeBgColor` / `badgeTextColor`)
+ * or falls back to the platform's theme container/text pair.
+ */
+fun getPlatformBadgeColors(platform: String, isDark: Boolean): Pair<Color, Color> {
+    DynamicPlatformRegistry.badgeColorsFor(platform)?.let { (bgArgb, fgArgb) ->
+        return Color(bgArgb.toInt()) to Color(fgArgb.toInt())
+    }
+    val theme = getPlatformThemeColor(platform, isDark)
+    return theme.container to theme.text
+}
+
 fun getPlatformThemeColor(platform: String, isDark: Boolean): PlatformThemeColor {
     return when (platform.lowercase()) {
         "zhihu", "com.zhihu.android", "com.github.zly2006.zhplus", "com.github.zly2006.zhplus.lite",

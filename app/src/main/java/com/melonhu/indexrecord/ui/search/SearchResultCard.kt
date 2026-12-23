@@ -49,7 +49,7 @@ import com.melonhu.indexrecord.search.SearchMatchSource
 import com.melonhu.indexrecord.search.SearchResultItem
 import com.melonhu.indexrecord.ui.components.HomeRecordCard
 import com.melonhu.indexrecord.ui.components.StatisticCount
-import com.melonhu.indexrecord.ui.theme.getPlatformThemeColor
+import com.melonhu.indexrecord.ui.theme.getPlatformBadgeColors
 import com.melonhu.indexrecord.ui.theme.isAppInDarkTheme
 import java.util.Locale
 import java.util.TimeZone
@@ -97,17 +97,16 @@ internal fun SearchResultCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val isDark = isAppInDarkTheme()
-                val platformColor = getPlatformThemeColor(record.platform, isDark)
-                val isTweetCard = presentation.useBlackBadge
+                val (badgeBg, badgeText) = getPlatformBadgeColors(record.platform, isDark)
                 Surface(
-                    color = if (isTweetCard) Color.Black else platformColor.container,
+                    color = badgeBg,
                     shape = MaterialTheme.shapes.small
                 ) {
                     Text(
                         text = presentation.badgeText,
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                        color = if (isTweetCard) Color.White else platformColor.text,
+                        color = badgeText,
                         fontWeight = FontWeight.Medium
                     )
                 }

@@ -28,6 +28,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
+import com.melonhu.indexrecord.plugin.LayoutTemplate
 import com.melonhu.indexrecord.ui.detail.question.QuestionDetailScreen
 import com.melonhu.indexrecord.ui.detail.record.RecordDetailScreen
 import com.melonhu.indexrecord.ui.detail.subject.SubjectDetailScreen
@@ -137,30 +139,27 @@ internal fun DetailOverlayHost(
                         readingStates.SaveableStateProvider(entry.key) {
                             DetailViewModelScope(entry) {
                                 val targetRecord = entry.record
-                                if (targetRecord.platform == "tieba" && targetRecord.recordType in setOf("lou", "floor", "comment")) {
-                                    TiebaDetailScreen(
+                                when (DynamicPlatformRegistry.layoutTemplateFor(targetRecord.platform, targetRecord.recordType)) {
+                                    LayoutTemplate.FORUM_THREAD -> TiebaDetailScreen(
                                         record = targetRecord,
                                         onBack = { navigation.pop() },
                                         onOpenRecord = { navigation.push(it) },
                                         listState = rememberLazyListState(),
                                         firstFloorListState = rememberLazyListState()
                                     )
-                                } else if (targetRecord.recordType == "question") {
-                                    QuestionDetailScreen(
+                                    LayoutTemplate.QA_QUESTION -> QuestionDetailScreen(
                                         record = targetRecord,
                                         onBack = { navigation.pop() },
                                         onOpenAnswer = { navigation.push(it) },
                                         listState = rememberLazyListState()
                                     )
-                                } else if (targetRecord.recordType == "subject") {
-                                    SubjectDetailScreen(
+                                    LayoutTemplate.SUBJECT_COLLECTION -> SubjectDetailScreen(
                                         record = targetRecord,
                                         onBack = { navigation.pop() },
                                         onOpenRecord = { navigation.push(it) },
                                         listState = rememberLazyListState()
                                     )
-                                } else {
-                                    RecordDetailScreen(
+                                    LayoutTemplate.STANDARD -> RecordDetailScreen(
                                         record = targetRecord,
                                         onBack = { navigation.pop() },
                                         onOpenRecord = { navigation.push(it) },

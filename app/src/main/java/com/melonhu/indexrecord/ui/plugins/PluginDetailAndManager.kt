@@ -19,6 +19,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -35,10 +37,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -53,10 +57,12 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LoadingIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -103,6 +109,7 @@ import com.melonhu.indexrecord.plugin.PluginHealthState
 import com.melonhu.indexrecord.plugin.PluginRepoClient
 import com.melonhu.indexrecord.plugin.PluginRepoSource
 import com.melonhu.indexrecord.plugin.PluginTrustLevel
+import com.melonhu.indexrecord.settings.RecordSettings
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
 import com.melonhu.indexrecord.ui.util.rememberAppHapticFeedback
 import com.melonhu.indexrecord.viewmodel.BrowseFilter
@@ -312,7 +319,7 @@ fun PluginManagerScreen(
     }
 
     trustDialogPlugin?.let { plugin ->
-        var allowRoot by remember(plugin.pluginId) { mutableStateOf(false) }
+        var allowRoot by remember(plugin.pluginId) { mutableStateOf(RecordSettings.rootModeEnabled.value) }
         AlertDialog(
             onDismissRequest = { trustDialogPlugin = null },
             title = { Text("启用第三方插件？") },
@@ -655,7 +662,7 @@ private fun InstalledPluginCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun BrowsePluginsTab(
     catalog: List<PluginRepoClient.CatalogPlugin>,
@@ -803,20 +810,27 @@ private fun BrowsePluginsTab(
         ) {
             if (isLoading && catalog.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                    LoadingIndicator()
                 }
             } else if (filtered.isEmpty()) {
-                LazyColumn(modifier = Modifier.fillMaxSize()) {
-                    if (errors.isNotEmpty()) {
-                        item(key = "catalog_errors") {
+                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                    val minBodyHeight = if (errors.isEmpty()) {
+                        maxHeight + 1.dp
+                    } else {
+                        (maxHeight - 80.dp).coerceAtLeast(240.dp)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                    ) {
+                        if (errors.isNotEmpty()) {
                             CatalogErrorBanner(errors = errors, onRefresh = onRefresh)
                         }
-                    }
-                    item(key = "empty_state") {
                         Box(
                             modifier = Modifier
-                                .fillParentMaxWidth()
-                                .fillParentMaxHeight(if (errors.isEmpty()) 1f else 0.75f)
+                                .fillMaxWidth()
+                                .heightIn(min = minBodyHeight)
                                 .padding(32.dp),
                             contentAlignment = Alignment.Center
                         ) {

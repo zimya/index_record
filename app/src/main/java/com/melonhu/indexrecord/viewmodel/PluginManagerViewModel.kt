@@ -2,15 +2,19 @@ package com.melonhu.indexrecord.viewmodel
 
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.melonhu.indexrecord.BuildConfig
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.logic.DataProcessor
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
 import com.melonhu.indexrecord.plugin.InstalledPlugin
 import com.melonhu.indexrecord.plugin.PluginDiscoveryManager
 import com.melonhu.indexrecord.plugin.PluginPreferencesStore
+import com.melonhu.indexrecord.plugin.PluginProtocol
 import com.melonhu.indexrecord.plugin.PluginRepoClient
 import com.melonhu.indexrecord.plugin.PluginRepoSource
 import com.melonhu.indexrecord.plugin.RemotePluginEntry
@@ -106,12 +110,50 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
 
     private fun refreshInstalledTargets() {
         viewModelScope.launch(Dispatchers.IO) {
-            val pm = getApplication<Application>().packageManager
-            val installed = runCatching {
-                pm.getInstalledPackages(0).mapTo(HashSet()) { it.packageName }
-            }.getOrDefault(emptySet())
-            _installedTargetPackages.value = installed
+            _installedTargetPackages.value = resolveInstalledTargetPackages()
         }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveInstalledTargetPackages(): Set<String> {
+        val app = getApplication<Application>()
+        val pm = app.packageManager
+        val installed = runCatching {
+            pm.getInstalledPackages(0).mapTo(HashSet()) { it.packageName }
+        }.getOrDefault(HashSet())
+
+        val candidates = LinkedHashSet<String>()
+        PluginDiscoveryManager.plugins.value.forEach { plugin ->
+            candidates.addAll(plugin.manifest.allTargetPackages())
+            installed.addAll(plugin.runtimeStatus.activeScopes)
+        }
+        _catalogPlugins.value.forEach { item ->
+            candidates.addAll(item.entry.targetPackages)
+        }
+        candidates.addAll(DynamicPlatformRegistry.current.activeTargetPackages)
+
+        for (pkg in candidates) {
+            if (pkg in installed || !PluginProtocol.SAFE_PACKAGE_REGEX.matches(pkg)) continue
+            val existsDirect = runCatching {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    pm.getPackageInfo(pkg, PackageManager.PackageInfoFlags.of(0L))
+                } else {
+                    pm.getPackageInfo(pkg, 0)
+                }
+                true
+            }.getOrElse {
+                pm.getLaunchIntentForPackage(pkg) != null
+            }
+            if (existsDirect) installed.add(pkg)
+        }
+
+        if (RecordSettings.rootModeEnabled.value) {
+            val missing = candidates.filter { it !in installed }
+            if (missing.isNotEmpty()) {
+                installed.addAll(RootQueueSyncer.probeInstalledPackages(app, missing))
+            }
+        }
+        return installed
     }
 
     fun refreshCatalog() {
@@ -120,9 +162,11 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         _catalogErrors.value = emptyList()
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                PluginDiscoveryManager.refreshSync(getApplication())
                 val (items, errors) = PluginRepoClient.fetchAllEnabledRepos(_repoSources.value)
                 _catalogPlugins.value = items
                 _catalogErrors.value = errors
+                _installedTargetPackages.value = resolveInstalledTargetPackages()
             } finally {
                 _isLoadingCatalog.value = false
             }
@@ -226,11 +270,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                         )
                     }
                 )
-                val hostCert = PluginDiscoveryManager.hostSigningCertSha256()
-                val verifiedOfficial = item.source.official &&
-                    hostCert.isNotEmpty() &&
-                    verified.signingCertSha256.equals(hostCert, ignoreCase = true)
-                if (RecordSettings.rootModeEnabled.value && verifiedOfficial) {
+                if (RecordSettings.rootModeEnabled.value) {
                     _downloadState.value = PluginDownloadState(
                         pluginId = entry.pluginId,
                         sourceId = item.source.id,
@@ -241,7 +281,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                     withContext(Dispatchers.Main) {
                         _downloadState.value = null
                         if (ok) {
-                            _message.value = "${entry.name} 已静默安装，请在 LSPosed 中启用并勾选作用域"
+                            _message.value = "${entry.name} 已通过 Root 静默安装"
                             refreshInstalled()
                         } else {
                             launchSystemInstallerWithPermissionCheck(entry.name, verified.apkFile)
@@ -312,7 +352,21 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
     fun confirmSideloadInstall() {
         val preview = _sideloadPreview.value ?: return
         _sideloadPreview.value = null
-        launchSystemInstallerWithPermissionCheck(preview.manifest.name, preview.apkFile)
+        if (RecordSettings.rootModeEnabled.value) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val ok = PluginRepoClient.installSilentlyWithRoot(preview.apkFile)
+                withContext(Dispatchers.Main) {
+                    if (ok) {
+                        _message.value = "${preview.manifest.name} 已通过 Root 静默安装"
+                        refreshInstalled()
+                    } else {
+                        launchSystemInstallerWithPermissionCheck(preview.manifest.name, preview.apkFile)
+                    }
+                }
+            }
+        } else {
+            launchSystemInstallerWithPermissionCheck(preview.manifest.name, preview.apkFile)
+        }
     }
 
     fun dismissSideloadPreview() {

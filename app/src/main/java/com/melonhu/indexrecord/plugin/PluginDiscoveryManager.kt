@@ -150,7 +150,10 @@ object PluginDiscoveryManager {
                         manifest.pluginId,
                         defaultEnabled = official || isNativeHostApp
                     )
-                    val rootAuth = PluginPreferencesStore.isRootPullAuthorized(manifest.pluginId, defaultAuthorized = official)
+                    val rootAuth = PluginPreferencesStore.isRootPullAuthorized(
+                        manifest.pluginId,
+                        defaultAuthorized = official || RecordSettings.rootModeEnabled.value
+                    )
                     val failures = circuitFailures[manifest.pluginId] ?: 0
                     val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                         pkgInfo.longVersionCode

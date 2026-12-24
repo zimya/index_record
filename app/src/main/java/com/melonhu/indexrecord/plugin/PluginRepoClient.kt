@@ -14,8 +14,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.core.content.FileProvider
 import com.google.gson.Gson
+import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -31,6 +33,7 @@ import java.util.zip.ZipFile
  * local APK sideload preview, and installation (standard installer or optional Root pm install).
  */
 object PluginRepoClient {
+    private const val TAG = "PluginRepoClient"
     private const val PROXY_PREFIX = "https://proxy.melonhu.cn/"
 
     private val gson = Gson()
@@ -98,7 +101,10 @@ object PluginRepoClient {
     private fun fetchIndexDirect(url: String): PluginRepoIndex {
         val request = Request.Builder()
             .url(url)
+            .cacheControl(CacheControl.FORCE_NETWORK)
             .header("Accept", "application/json")
+            .header("Cache-Control", "no-cache")
+            .header("Pragma", "no-cache")
             .build()
         val body = client.newCall(request).execute().use { resp ->
             if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
@@ -299,25 +305,38 @@ object PluginRepoClient {
     ): Result<Unit> = runCatching {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val pm = context.packageManager
-        val candidates = listOf(
-            Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            },
-            Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        )
+        val installPackageIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val viewApkIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
 
-        // 1. Prefer built-in system package installer so third-party file managers do not hijack the chooser.
-        for (baseIntent in candidates) {
-            val systemPkg = queryIntentActivitiesCompat(pm, baseIntent)
-                .firstOrNull { resolve ->
-                    val flags = resolve.activityInfo?.applicationInfo?.flags ?: 0
-                    (flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+        // 1. Prefer user-configured third-party app installer (e.g. InstallerX) when set as default
+        //    or available via installer intent, before falling back to the built-in system installer.
+        for (intent in listOf(installPackageIntent, viewApkIntent)) {
+            val defaultResolve = resolveActivityCompat(pm, intent)
+            val defaultPkg = defaultResolve?.activityInfo?.packageName
+            if (!defaultPkg.isNullOrBlank() && defaultPkg != "android" && !isSystemResolve(defaultResolve)) {
+                if (runCatching { context.startActivity(Intent(intent).setPackage(defaultPkg)) }.isSuccess) {
+                    return@runCatching
                 }
+            }
+        }
+
+        val hasCustomInstaller = queryIntentActivitiesCompat(pm, installPackageIntent)
+            .any { !isSystemResolve(it) }
+        if (hasCustomInstaller && runCatching { context.startActivity(installPackageIntent) }.isSuccess) {
+            return@runCatching
+        }
+
+        // 2. Fall back to built-in system package installer.
+        for (baseIntent in listOf(installPackageIntent, viewApkIntent)) {
+            val systemPkg = queryIntentActivitiesCompat(pm, baseIntent)
+                .firstOrNull { isSystemResolve(it) }
                 ?.activityInfo?.packageName
             if (!systemPkg.isNullOrBlank()) {
                 val targeted = Intent(baseIntent).setPackage(systemPkg)
@@ -327,8 +346,7 @@ object PluginRepoClient {
             }
         }
 
-        // 2. Fall back to any resolved installer activity.
-        for (baseIntent in candidates) {
+        for (baseIntent in listOf(installPackageIntent, viewApkIntent)) {
             if (baseIntent.resolveActivity(pm) != null &&
                 runCatching { context.startActivity(baseIntent) }.isSuccess
             ) {
@@ -339,6 +357,24 @@ object PluginRepoClient {
         // 3. Last-resort fallback: Android PackageInstaller session directly invoking the OS installer.
         installViaPackageInstallerSession(context, apkFile, onSessionError)
     }
+
+    private fun isSystemResolve(resolve: ResolveInfo): Boolean {
+        val flags = resolve.activityInfo?.applicationInfo?.flags ?: 0
+        return (flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP)) != 0
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveActivityCompat(pm: PackageManager, intent: Intent): ResolveInfo? =
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveActivity(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                )
+            } else {
+                pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+        }.getOrNull()
 
     @Suppress("DEPRECATION")
     private fun queryIntentActivitiesCompat(pm: PackageManager, intent: Intent): List<ResolveInfo> =
@@ -467,9 +503,15 @@ object PluginRepoClient {
             }
             val output = process.inputStream.bufferedReader().use { it.readText() }
             val finished = process.waitFor(30, TimeUnit.SECONDS)
-            finished && process.exitValue() == 0 && output.contains("Success", ignoreCase = true)
+            val success = finished && process.exitValue() == 0 && output.contains("Success", ignoreCase = true)
+            if (!success) {
+                Log.w(TAG, "Root silent install failed (finished=$finished, output=${output.trim()})")
+            }
+            success
         } finally {
             process.destroyForcibly()
         }
+    }.onFailure { err ->
+        Log.w(TAG, "Root silent install threw exception", err)
     }.getOrDefault(false)
 }

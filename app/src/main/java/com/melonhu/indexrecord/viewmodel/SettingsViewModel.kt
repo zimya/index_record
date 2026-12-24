@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import com.melonhu.indexrecord.logic.DataProcessor
 import com.melonhu.indexrecord.logic.StatsChartMetric
 import com.melonhu.indexrecord.logic.StatsWeekStart
+import com.melonhu.indexrecord.plugin.PluginDiscoveryManager
 import com.melonhu.indexrecord.sync.RootQueueSyncer
 import com.melonhu.indexrecord.search.SearchIndexingState
 import com.melonhu.indexrecord.search.SearchRuntime
@@ -100,6 +101,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             try {
                 if (RootQueueSyncer.probeRoot()) {
                     RecordSettings.setRootModeEnabled(true)
+                    PluginDiscoveryManager.refreshSync()
                 } else {
                     RecordSettings.setRootModeEnabled(false)
                     _rootModeDenied.value = true

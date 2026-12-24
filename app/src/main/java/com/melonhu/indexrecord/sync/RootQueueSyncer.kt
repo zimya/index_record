@@ -114,14 +114,29 @@ object RootQueueSyncer {
     fun collectAuthorizedTargets(context: Context): List<ScanTarget> {
         val pm = context.packageManager
         val targets = ArrayList<ScanTarget>()
+        val missingUidPkgs = LinkedHashSet<String>()
+        val pending = ArrayList<Pair<String, String>>()
         for (plugin in DynamicPlatformRegistry.current.activePlugins) {
             if (!plugin.manifest.capabilities.rootPullSupported) continue
             if (!plugin.rootPullAuthorized) continue
             for (pkg in plugin.manifest.allTargetPackages()) {
                 if (!PluginProtocol.SAFE_PACKAGE_REGEX.matches(pkg)) continue
                 if (PluginProtocol.isBlockedTargetPackage(pkg)) continue
-                val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull() ?: continue
-                targets.add(ScanTarget(pkg = pkg, pluginId = plugin.pluginId, expectedUid = appInfo.uid))
+                val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
+                if (appInfo != null) {
+                    targets.add(ScanTarget(pkg = pkg, pluginId = plugin.pluginId, expectedUid = appInfo.uid))
+                } else {
+                    missingUidPkgs.add(pkg)
+                    pending.add(pkg to plugin.pluginId)
+                }
+            }
+        }
+        if (pending.isNotEmpty()) {
+            val probedUids = probeInstalledPackageUids(context, missingUidPkgs)
+            for ((pkg, pluginId) in pending) {
+                if (pkg in probedUids) {
+                    targets.add(ScanTarget(pkg = pkg, pluginId = pluginId, expectedUid = probedUids[pkg]))
+                }
             }
         }
         return targets.distinctBy { it.key }
@@ -184,6 +199,57 @@ object RootQueueSyncer {
                 committedRefs
             }
         )
+    }
+
+    fun probeInstalledPackages(context: Context, candidatePackages: Collection<String>): Set<String> =
+        probeInstalledPackageUids(context, candidatePackages).keys
+
+    private fun probeInstalledPackageUids(
+        context: Context,
+        candidatePackages: Collection<String>
+    ): Map<String, Int?> {
+        val safePkgs = candidatePackages
+            .filter { PluginProtocol.SAFE_PACKAGE_REGEX.matches(it) && !PluginProtocol.isBlockedTargetPackage(it) }
+            .distinct()
+        if (safePkgs.isEmpty()) return emptyMap()
+        val dataRoot = File(context.applicationInfo.dataDir).parentFile?.absolutePath?.trimEnd('/') ?: return emptyMap()
+        val pkgArgs = safePkgs.joinToString(" ") { shellQuote(it) }
+        val script = """
+            DATA_ROOT=${shellQuote(dataRoot)}
+            for pkg in $pkgArgs; do
+              pdir="${'$'}DATA_ROOT/${'$'}pkg"
+              if [ -d "${'$'}pdir" ] && [ ! -L "${'$'}pdir" ]; then
+                uid=${'$'}(stat -c '%u' "${'$'}pdir" 2>/dev/null || true)
+                echo "${'$'}pkg ${'$'}{uid:-_}"
+              elif pm path "${'$'}pkg" >/dev/null 2>&1; then
+                echo "${'$'}pkg _"
+              fi
+            done
+        """.trimIndent()
+        val process = try {
+            ProcessBuilder("su", "-M", "-c", script).redirectErrorStream(true).start()
+        } catch (_: Exception) {
+            return emptyMap()
+        }
+        val timer = watchdog.schedule({ process.destroyForcibly() }, 8_000L, TimeUnit.MILLISECONDS)
+        return try {
+            val out = process.inputStream.use { it.readBytes().toString(StandardCharsets.UTF_8) }
+            process.waitFor(8_000L, TimeUnit.MILLISECONDS)
+            val result = HashMap<String, Int?>()
+            for (line in out.lineSequence()) {
+                val parts = line.trim().split(' ')
+                if (parts.isNotEmpty() && parts[0].isNotBlank()) {
+                    val uid = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it >= 0 }
+                    result[parts[0]] = uid
+                }
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        } finally {
+            timer.cancel(false)
+            process.destroyForcibly()
+        }
     }
 
     fun probeObservedHookDirs(context: Context): Map<String, Set<String>> {

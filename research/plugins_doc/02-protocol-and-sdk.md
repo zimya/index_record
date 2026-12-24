@@ -8,15 +8,16 @@
 
 ### 1.1 AndroidManifest 约定
 
-每个插件 APK 必须是一个标准 Android 应用（默认不声明 `LAUNCHER` Activity），并在其 `AndroidManifest.xml` 中包含以下两部分声明：
+每个插件或原生适配的开源 App APK 必须包含以下声明（默认纯插件不声明 `LAUNCHER` Activity，开源宿主 App 保留自身正常桌面入口）：
 
-1. **LSPosed 模块声明（LibXposed API 102）**：
+1. **LSPosed 模块声明（仅 `integrationMode = "XPOSED_MODULE"` 需要，LibXposed API 102）**：
    - `META-INF/xposed/module.prop`（`minApiVersion=102`, `staticScope=true`, `exceptionMode=protective`）
    - `META-INF/xposed/java_init.list`（指向插件的 `XposedModule` 入口类）
    - `META-INF/xposed/scope.list`（声明本插件 Hook 的目标 App 包名列表）
    - `META-INF/xposed/native_init.list`（可选，仅 Native Hook 插件需要）
+   > **开源 App 原生适配（`integrationMode = "NATIVE_HOST_APP"`）不需要 `META-INF/xposed/` 与 LSPosed 依赖**。
 2. **主 App 插件发现声明**：
-   - 暴露一个 `Service`（即使采用“Hook 侧直出标准记录”模式，也暴露轻量空壳 Service 供主 App 发现与握手），绑定统一 Intent Action：
+   - 暴露一个 `Service`（即使采用“Hook/宿主侧直出标准记录” `CANONICAL_DIRECT` 模式，也暴露轻量发现 Service 供主 App 发现与状态握手），绑定统一 Intent Action：
      - Action：`com.melonhu.indexrecord.action.PLUGIN_SERVICE`
    - 在 `<service>` 上附带 `<meta-data>` 指向插件的 JSON 清单资产路径与协议版本：
      ```xml
@@ -84,6 +85,7 @@
   "minHostVersionCode": 100,
   "protocolVersion": 1,
   "capabilities": {
+    "integrationMode": "XPOSED_MODULE",
     "pipelineMode": "RAW_AND_PARSER",
     "rootPullSupported": true,
     "requiresNativeHook": false,
@@ -168,6 +170,9 @@
 - `pluginId`：必须匹配 `^[a-z][a-z0-9._-]{2,63}$`，**必须与插件 APK 的 `applicationId` 一致**（防冒名顶替，确保全局唯一）。
 - `platformId`：必须匹配 `^[a-z][a-z0-9_]{1,31}$`；多插件声明同一 `platformId` 时，主 App 仅允许同时启用其中一个（防止重复抓取与 ID 覆盖）。
 - `targetPackages[].packageName`：必须匹配 `^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$`，禁止系统关键包黑名单（详见 [03-root-mode-compatibility.md](./03-root-mode-compatibility.md)）。
+- `capabilities.integrationMode`（可选，默认 `"XPOSED_MODULE"`）：
+  - `"XPOSED_MODULE"`：传统独立 LSPosed 模块插件，通过 Xposed Hook 目标 App。
+  - `"NATIVE_HOST_APP"`：开源客户端 App 原生适配自身内容同步，**无需 LSPosed**。为防止越权伪装其他应用，声明 `"NATIVE_HOST_APP"` 时，`targetPackages` **只能包含自身包名（`packageName == pluginId`）**；主 App 发现后默认自动信任并启用（在「已安装」与设置页顶部卡片直接显示为「原生适配 已激活」，且不将宿主正常联网权限误报为风险）。
 - `capabilities.pipelineMode`：
   - `RAW_AND_PARSER`：Hook 落盘原始报文，由插件 `IPluginParserService` 解析。
   - `CANONICAL_DIRECT`：Hook 直接落盘标准记录信封，无需调用解析服务。
@@ -262,7 +267,10 @@
 
 interface IPluginParserService {
     /**
-     * 查询插件运行时信息（含 LSPosed 自身模块激活状态、SDK 版本等）
+     * 查询插件运行时信息：
+     * - XPOSED_MODULE：返回 lsposed_active、lsposed_framework、lsposed_version、active_scopes
+     * - NATIVE_HOST_APP：默认视为已原生激活；若宿主提供应用内同步总开关，可通过
+     *   native_active (boolean，默认 true) 与 lsposed_framework (展示名称，默认"原生适配") 显式汇报
      */
     Bundle getRuntimeStatus();
 

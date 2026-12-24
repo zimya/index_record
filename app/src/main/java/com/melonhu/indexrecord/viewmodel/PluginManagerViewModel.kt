@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.util.UUID
 
 enum class BrowseFilter {
@@ -32,10 +33,23 @@ enum class BrowseFilter {
     COMMUNITY
 }
 
+enum class PluginInstallPhase {
+    DOWNLOADING,
+    VERIFYING,
+    INSTALLING
+}
+
 data class PluginDownloadState(
     val pluginId: String,
-    val progress: Int = 0,
+    val sourceId: String = "",
+    val progress: Int? = 0,
+    val phase: PluginInstallPhase = PluginInstallPhase.DOWNLOADING,
     val error: String? = null
+)
+
+data class PendingSystemInstall(
+    val pluginName: String,
+    val apkFile: File
 )
 
 class PluginManagerViewModel(application: Application) : AndroidViewModel(application) {
@@ -64,6 +78,9 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
 
     private val _sideloadPreview = MutableStateFlow<PluginRepoClient.SideloadPreview?>(null)
     val sideloadPreview: StateFlow<PluginRepoClient.SideloadPreview?> = _sideloadPreview.asStateFlow()
+
+    private val _pendingSystemInstall = MutableStateFlow<PendingSystemInstall?>(null)
+    val pendingSystemInstall: StateFlow<PendingSystemInstall?> = _pendingSystemInstall.asStateFlow()
 
     private val _message = MutableStateFlow<String?>(null)
     val message: StateFlow<String?> = _message.asStateFlow()
@@ -177,7 +194,12 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
             _message.value = "未找到适用于当前设备架构的插件包"
             return
         }
-        _downloadState.value = PluginDownloadState(entry.pluginId, progress = 0)
+        _downloadState.value = PluginDownloadState(
+            pluginId = entry.pluginId,
+            sourceId = item.source.id,
+            progress = 0,
+            phase = PluginInstallPhase.DOWNLOADING
+        )
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val app = getApplication<Application>()
@@ -187,32 +209,48 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                     apk = apk,
                     expectedSigningCertSha256 = entry.latestVersion.signingCertSha256,
                     useProxy = useProxy,
-                    onProgress = { pct -> _downloadState.value = PluginDownloadState(entry.pluginId, progress = pct) }
+                    onProgress = { pct ->
+                        _downloadState.value = PluginDownloadState(
+                            pluginId = entry.pluginId,
+                            sourceId = item.source.id,
+                            progress = pct,
+                            phase = PluginInstallPhase.DOWNLOADING
+                        )
+                    },
+                    onVerifying = {
+                        _downloadState.value = PluginDownloadState(
+                            pluginId = entry.pluginId,
+                            sourceId = item.source.id,
+                            progress = null,
+                            phase = PluginInstallPhase.VERIFYING
+                        )
+                    }
                 )
                 val hostCert = PluginDiscoveryManager.hostSigningCertSha256()
                 val verifiedOfficial = item.source.official &&
                     hostCert.isNotEmpty() &&
                     verified.signingCertSha256.equals(hostCert, ignoreCase = true)
-                withContext(Dispatchers.Main) {
-                    _downloadState.value = null
-                    if (RecordSettings.rootModeEnabled.value && verifiedOfficial) {
-                        launch(Dispatchers.IO) {
-                            val ok = PluginRepoClient.installSilentlyWithRoot(verified.apkFile)
-                            withContext(Dispatchers.Main) {
-                                if (ok) {
-                                    _message.value = "${entry.name} 已静默安装，请在 LSPosed 中启用并勾选作用域"
-                                    refreshInstalled()
-                                } else {
-                                    PluginRepoClient.launchSystemInstaller(app, verified.apkFile).onFailure { err ->
-                                        _message.value = "无法拉起系统安装器: ${err.message}"
-                                    }
-                                }
-                            }
+                if (RecordSettings.rootModeEnabled.value && verifiedOfficial) {
+                    _downloadState.value = PluginDownloadState(
+                        pluginId = entry.pluginId,
+                        sourceId = item.source.id,
+                        progress = null,
+                        phase = PluginInstallPhase.INSTALLING
+                    )
+                    val ok = PluginRepoClient.installSilentlyWithRoot(verified.apkFile)
+                    withContext(Dispatchers.Main) {
+                        _downloadState.value = null
+                        if (ok) {
+                            _message.value = "${entry.name} 已静默安装，请在 LSPosed 中启用并勾选作用域"
+                            refreshInstalled()
+                        } else {
+                            launchSystemInstallerWithPermissionCheck(entry.name, verified.apkFile)
                         }
-                    } else {
-                        PluginRepoClient.launchSystemInstaller(app, verified.apkFile).onFailure { err ->
-                            _message.value = "无法拉起系统安装器: ${err.message}"
-                        }
+                    }
+                } else {
+                    withContext(Dispatchers.Main) {
+                        _downloadState.value = null
+                        launchSystemInstallerWithPermissionCheck(entry.name, verified.apkFile)
                     }
                 }
             } catch (e: Exception) {
@@ -220,6 +258,44 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                 _message.value = "下载或校验失败: ${e.message ?: e.javaClass.simpleName}"
             }
         }
+    }
+
+    private fun launchSystemInstallerWithPermissionCheck(pluginName: String, apkFile: File) {
+        val app = getApplication<Application>()
+        if (!app.packageManager.canRequestPackageInstalls()) {
+            _pendingSystemInstall.value = PendingSystemInstall(pluginName, apkFile)
+            return
+        }
+        launchSystemInstallerInternal(apkFile)
+    }
+
+    private fun launchSystemInstallerInternal(apkFile: File) {
+        val app = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            PluginRepoClient.launchSystemInstaller(
+                context = app,
+                apkFile = apkFile,
+                onSessionError = { errMsg ->
+                    _message.value = "系统安装器安装失败: $errMsg"
+                }
+            ).onFailure { err ->
+                _message.value = "无法拉起系统安装器: ${err.message ?: err.javaClass.simpleName}"
+            }
+        }
+    }
+
+    fun onInstallPermissionResult(granted: Boolean) {
+        val pending = _pendingSystemInstall.value ?: return
+        _pendingSystemInstall.value = null
+        if (granted) {
+            launchSystemInstallerInternal(pending.apkFile)
+        } else {
+            _message.value = "需要开启「安装未知应用」权限才能安装「${pending.pluginName}」"
+        }
+    }
+
+    fun cancelPendingSystemInstall() {
+        _pendingSystemInstall.value = null
     }
 
     fun inspectLocalApk(uri: Uri) {
@@ -236,9 +312,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
     fun confirmSideloadInstall() {
         val preview = _sideloadPreview.value ?: return
         _sideloadPreview.value = null
-        PluginRepoClient.launchSystemInstaller(getApplication(), preview.apkFile).onFailure { err ->
-            _message.value = "无法拉起系统安装器: ${err.message}"
-        }
+        launchSystemInstallerWithPermissionCheck(preview.manifest.name, preview.apkFile)
     }
 
     fun dismissSideloadPreview() {

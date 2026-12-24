@@ -27,11 +27,12 @@ import com.melonhu.indexrecord.settings.SemanticBackendMode
 
 sealed interface LsposedStatus {
     object Checking : LsposedStatus
-    object Inactive : LsposedStatus
+    data class Inactive(val nativeOnly: Boolean = false) : LsposedStatus
     data class Active(
         val frameworkName: String,
         val frameworkVersion: String?,
-        val activeScopes: List<String>
+        val activeScopes: List<String>,
+        val nativeScopes: Set<String> = emptySet()
     ) : LsposedStatus
 }
 

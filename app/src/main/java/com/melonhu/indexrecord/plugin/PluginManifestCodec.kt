@@ -9,6 +9,7 @@ object PluginManifestCodec {
     private val VALID_LAYOUTS = setOf("standard", "qa_question", "subject_collection", "forum_thread")
     private val VALID_HOME_GROUP_KINDS = setOf("", "ANSWERS", "COLLECTION_ITEMS", "INTERESTS")
     private val VALID_PIPELINE_MODES = setOf("RAW_AND_PARSER", "CANONICAL_DIRECT", "HYBRID")
+    private val VALID_INTEGRATION_MODES = setOf("XPOSED_MODULE", "NATIVE_HOST_APP")
 
     sealed interface DecodeResult {
         data class Valid(val manifest: PluginManifest) : DecodeResult
@@ -57,7 +58,12 @@ object PluginManifestCodec {
             errors += "Manifest name is blank"
         }
         val caps = manifest.capabilities
+        val isNativeHostApp = (caps?.integrationMode ?: "").trim().equals("NATIVE_HOST_APP", ignoreCase = true)
         if (caps != null) {
+            val integrationMode = (caps.integrationMode ?: "").trim().uppercase()
+            if (integrationMode.isNotBlank() && integrationMode !in VALID_INTEGRATION_MODES) {
+                errors += "Invalid capabilities.integrationMode: '$integrationMode'"
+            }
             val mode = (caps.pipelineMode ?: "").trim().uppercase()
             if (mode.isNotBlank() && mode !in VALID_PIPELINE_MODES) {
                 errors += "Invalid capabilities.pipelineMode: '$mode'"
@@ -100,6 +106,8 @@ object PluginManifestCodec {
                     errors += "Invalid targetPackage: '$pkg'"
                 } else if (PluginProtocol.isBlockedTargetPackage(pkg)) {
                     errors += "Blocked targetPackage: '$pkg'"
+                } else if (isNativeHostApp && pluginId.isNotBlank() && pkg != pluginId) {
+                    errors += "NATIVE_HOST_APP '$pluginId' can only target its own package, found '$pkg'"
                 }
             }
             val recordTypes = platform.recordTypes ?: emptyList()

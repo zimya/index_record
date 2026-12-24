@@ -24,6 +24,7 @@ object PluginProtocol {
 
     // Runtime status keys
     const val KEY_LSPOSED_ACTIVE = "lsposed_active"
+    const val KEY_NATIVE_ACTIVE = "native_active"
     const val KEY_LSPOSED_FRAMEWORK = "lsposed_framework"
     const val KEY_LSPOSED_VERSION = "lsposed_version"
     const val KEY_ACTIVE_SCOPES = "active_scopes"
@@ -81,6 +82,16 @@ enum class PipelineMode {
     }
 }
 
+enum class IntegrationMode {
+    XPOSED_MODULE,
+    NATIVE_HOST_APP;
+
+    companion object {
+        fun fromWire(value: String?): IntegrationMode =
+            entries.firstOrNull { it.name.equals(value?.trim(), ignoreCase = true) } ?: XPOSED_MODULE
+    }
+}
+
 enum class RecordRole {
     PRIMARY,
     SECONDARY;
@@ -117,6 +128,7 @@ enum class PluginHealthState {
     ACTIVE,
     UNKNOWN_UNREACHABLE,
     INACTIVE_LSPOSED,
+    INACTIVE_NATIVE,
     DISABLED,
     PENDING_TRUST,
     CIRCUIT_OPEN,
@@ -125,11 +137,13 @@ enum class PluginHealthState {
 
 @Keep
 data class PluginCapabilities(
+    val integrationMode: String = IntegrationMode.XPOSED_MODULE.name,
     val pipelineMode: String = PipelineMode.RAW_AND_PARSER.name,
     val rootPullSupported: Boolean = true,
     val requiresNativeHook: Boolean = false,
     val supportsDiagnostics: Boolean = true
 ) {
+    val resolvedIntegrationMode: IntegrationMode get() = IntegrationMode.fromWire(integrationMode)
     val resolvedPipelineMode: PipelineMode get() = PipelineMode.fromWire(pipelineMode)
 }
 
@@ -222,17 +236,22 @@ data class PluginManifest(
 enum class RuntimeStatusSource {
     UNREACHABLE,
     LIVE_LSPOSED,
+    NATIVE_INTEGRATION,
     HOOK_HEARTBEAT
 }
 
 data class PluginRuntimeStatus(
     val lsposedActive: Boolean = false,
+    val nativeIntegrated: Boolean = false,
     val frameworkName: String = "",
     val frameworkVersion: String? = null,
     val activeScopes: Set<String> = emptySet(),
     val reachable: Boolean = false,
     val statusSource: RuntimeStatusSource = RuntimeStatusSource.UNREACHABLE
-)
+) {
+    val isActive: Boolean
+        get() = lsposedActive || nativeIntegrated
+}
 
 data class InstalledPlugin(
     val pluginId: String,
@@ -255,12 +274,16 @@ data class InstalledPlugin(
     val lastError: String?,
     val runtimeStatus: PluginRuntimeStatus = PluginRuntimeStatus()
 ) {
+    val isNativeHostApp: Boolean
+        get() = manifest.capabilities.resolvedIntegrationMode == IntegrationMode.NATIVE_HOST_APP
+
     val healthState: PluginHealthState
         get() = when {
             !protocolCompatible -> PluginHealthState.INCOMPATIBLE
             !enabled -> PluginHealthState.DISABLED
             !trustConfirmed -> PluginHealthState.PENDING_TRUST
             circuitOpen -> PluginHealthState.CIRCUIT_OPEN
+            isNativeHostApp -> if (runtimeStatus.nativeIntegrated) PluginHealthState.ACTIVE else PluginHealthState.INACTIVE_NATIVE
             !runtimeStatus.reachable -> PluginHealthState.UNKNOWN_UNREACHABLE
             !runtimeStatus.lsposedActive -> PluginHealthState.INACTIVE_LSPOSED
             else -> PluginHealthState.ACTIVE

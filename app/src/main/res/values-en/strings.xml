@@ -292,6 +292,9 @@
     <string name="lsposed_collapse_scopes">Collapse scopes</string>
     <string name="lsposed_status_activated">Active</string>
     <string name="lsposed_status_unactivated">Inactive</string>
+    <string name="native_integration_inactive">Native integration disabled</string>
+    <string name="native_integration_inactive_tip">Enable Index Record sync inside the integrated app</string>
+    <string name="native_integration_activated">Native Active</string>
 
     <!-- Stats -->
     <string name="stats_title">Statistics</string>

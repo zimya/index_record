@@ -1,10 +1,14 @@
 package com.melonhu.indexrecord.ui.plugins
 
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -29,6 +33,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -41,7 +47,6 @@ import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.FileOpen
-import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Source
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -52,7 +57,6 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -66,6 +70,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -73,12 +79,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -86,6 +95,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.melonhu.indexrecord.R
 import com.melonhu.indexrecord.plugin.InstalledPlugin
@@ -93,11 +103,14 @@ import com.melonhu.indexrecord.plugin.PluginHealthState
 import com.melonhu.indexrecord.plugin.PluginRepoClient
 import com.melonhu.indexrecord.plugin.PluginRepoSource
 import com.melonhu.indexrecord.plugin.PluginTrustLevel
-import com.melonhu.indexrecord.plugin.RemotePluginEntry
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
 import com.melonhu.indexrecord.ui.util.rememberAppHapticFeedback
 import com.melonhu.indexrecord.viewmodel.BrowseFilter
+import com.melonhu.indexrecord.viewmodel.PluginDownloadState
+import com.melonhu.indexrecord.viewmodel.PluginInstallPhase
 import com.melonhu.indexrecord.viewmodel.PluginManagerViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -113,24 +126,38 @@ fun PluginManagerScreen(
     val browseFilter by viewModel.browseFilter.collectAsState()
     val downloadState by viewModel.downloadState.collectAsState()
     val sideloadPreview by viewModel.sideloadPreview.collectAsState()
+    val pendingSystemInstall by viewModel.pendingSystemInstall.collectAsState()
     val repoSources by viewModel.repoSources.collectAsState()
     val installedTargets by viewModel.installedTargetPackages.collectAsState()
     val message by viewModel.message.collectAsState()
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    val pagerState = rememberPagerState(initialPage = 0, pageCount = { 2 })
+    val coroutineScope = rememberCoroutineScope()
+    var lastObservedPage by rememberSaveable { mutableIntStateOf(0) }
     var selectedPluginId by rememberSaveable { mutableStateOf<String?>(null) }
     var lastPlugin by remember { mutableStateOf<InstalledPlugin?>(null) }
     var showRepoDialog by remember { mutableStateOf(false) }
     var trustDialogPlugin by remember { mutableStateOf<InstalledPlugin?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
     val appHaptics = rememberAppHapticFeedback()
+    val context = LocalContext.current
 
     val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.inspectLocalApk(uri)
     }
 
-    LaunchedEffect(selectedTab) {
-        if (selectedTab == 1 && catalog.isEmpty() && !isLoadingCatalog) {
+    val installPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.onInstallPermissionResult(context.packageManager.canRequestPackageInstalls())
+    }
+
+    LaunchedEffect(pagerState.currentPage) {
+        if (pagerState.currentPage != lastObservedPage) {
+            lastObservedPage = pagerState.currentPage
+            appHaptics.tabSwitch()
+        }
+        if (pagerState.currentPage == 1 && catalog.isEmpty() && !isLoadingCatalog) {
             viewModel.refreshCatalog()
         }
     }
@@ -168,12 +195,6 @@ fun PluginManagerScreen(
                         IconButton(onClick = { showRepoDialog = true }) {
                             Icon(Icons.Outlined.Source, contentDescription = "仓库源")
                         }
-                        IconButton(onClick = {
-                            viewModel.refreshInstalled()
-                            if (selectedTab == 1) viewModel.refreshCatalog()
-                        }) {
-                            Icon(Icons.Outlined.Refresh, contentDescription = "刷新")
-                        }
                     }
                 )
             }
@@ -184,80 +205,63 @@ fun PluginManagerScreen(
                     .padding(padding)
             ) {
                 PrimaryTabRow(
-                    selectedTabIndex = selectedTab,
+                    selectedTabIndex = pagerState.currentPage,
                     containerColor = Color.Transparent
                 ) {
                     Tab(
-                        selected = selectedTab == 0,
+                        selected = pagerState.currentPage == 0,
                         onClick = {
-                            if (selectedTab != 0) appHaptics.tabSwitch()
-                            selectedTab = 0
+                            coroutineScope.launch { pagerState.animateScrollToPage(0) }
                         },
                         text = { Text("已安装 (${installed.size})") }
                     )
                     Tab(
-                        selected = selectedTab == 1,
+                        selected = pagerState.currentPage == 1,
                         onClick = {
-                            if (selectedTab != 1) appHaptics.tabSwitch()
-                            selectedTab = 1
+                            coroutineScope.launch { pagerState.animateScrollToPage(1) }
                         },
                         text = { Text("插件市场") }
                     )
                 }
 
-                downloadState?.let { dl ->
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 8.dp)
-                    ) {
-                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)) {
-                            Text(
-                                text = "正在下载 ${dl.pluginId.substringAfterLast('.')} (${dl.progress}%)",
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                            Spacer(Modifier.height(6.dp))
-                            LinearProgressIndicator(
-                                progress = { dl.progress / 100f },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(4.dp))
-                            )
-                        }
-                    }
-                }
-
-                if (selectedTab == 0) {
-                    InstalledPluginsTab(
-                        plugins = installed,
-                        installedTargets = installedTargets,
-                        onOpenDetail = { selectedPluginId = it.pluginId },
-                        onToggleEnabled = { plugin, enabled ->
-                            if (enabled && !plugin.trustConfirmed) {
-                                trustDialogPlugin = plugin
-                            } else {
-                                viewModel.setPluginEnabled(plugin.pluginId, enabled)
+                HorizontalPager(
+                    state = pagerState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) { page ->
+                    if (page == 0) {
+                        InstalledPluginsTab(
+                            plugins = installed,
+                            installedTargets = installedTargets,
+                            onOpenDetail = { selectedPluginId = it.pluginId },
+                            onToggleEnabled = { plugin, enabled ->
+                                if (enabled && !plugin.trustConfirmed) {
+                                    trustDialogPlugin = plugin
+                                } else {
+                                    viewModel.setPluginEnabled(plugin.pluginId, enabled)
+                                }
+                            },
+                            onGoBrowse = {
+                                coroutineScope.launch { pagerState.animateScrollToPage(1) }
                             }
-                        },
-                        onGoBrowse = { selectedTab = 1 }
-                    )
-                } else {
-                    BrowsePluginsTab(
-                        catalog = catalog,
-                        installed = installed,
-                        installedTargets = installedTargets,
-                        isLoading = isLoadingCatalog,
-                        errors = catalogErrors,
-                        searchQuery = searchQuery,
-                        filter = browseFilter,
-                        isDownloading = downloadState != null,
-                        onSearchChange = viewModel::setSearchQuery,
-                        onFilterChange = viewModel::setBrowseFilter,
-                        onInstall = { item -> viewModel.installRemotePlugin(item) },
-                        onRefresh = viewModel::refreshCatalog
-                    )
+                        )
+                    } else {
+                        BrowsePluginsTab(
+                            catalog = catalog,
+                            installed = installed,
+                            installedTargets = installedTargets,
+                            isLoading = isLoadingCatalog,
+                            errors = catalogErrors,
+                            searchQuery = searchQuery,
+                            filter = browseFilter,
+                            downloadState = downloadState,
+                            onSearchChange = viewModel::setSearchQuery,
+                            onFilterChange = viewModel::setBrowseFilter,
+                            onInstall = { item -> viewModel.installRemotePlugin(item) },
+                            onRefresh = viewModel::refreshCatalog
+                        )
+                    }
                 }
             }
         }
@@ -404,6 +408,37 @@ fun PluginManagerScreen(
         )
     }
 
+    pendingSystemInstall?.let { pending ->
+        AlertDialog(
+            onDismissRequest = viewModel::cancelPendingSystemInstall,
+            title = { Text("需要安装权限") },
+            text = {
+                Text("当前未开启 Root 静默安装，需要授予「安装未知应用」权限以拉起系统自带包管理器安装「${pending.pluginName}」。")
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val intent = Intent(
+                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:${context.packageName}")
+                    )
+                    runCatching {
+                        installPermissionLauncher.launch(intent)
+                    }.onFailure {
+                        val fallback = Intent(
+                            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                        runCatching { installPermissionLauncher.launch(fallback) }
+                            .onFailure { viewModel.onInstallPermissionResult(false) }
+                    }
+                }) { Text("去开启") }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::cancelPendingSystemInstall) { Text("取消") }
+            }
+        )
+    }
+
     if (showRepoDialog) {
         RepoSourcesDialog(
             sources = repoSources,
@@ -494,7 +529,9 @@ private fun InstalledPluginCard(
     val dotColor = when (plugin.healthState) {
         PluginHealthState.ACTIVE -> Color(0xFF2E963D)
         PluginHealthState.UNKNOWN_UNREACHABLE -> MaterialTheme.colorScheme.outlineVariant
-        PluginHealthState.INACTIVE_LSPOSED, PluginHealthState.PENDING_TRUST -> Color(0xFFE68A00)
+        PluginHealthState.INACTIVE_LSPOSED,
+        PluginHealthState.INACTIVE_NATIVE,
+        PluginHealthState.PENDING_TRUST -> Color(0xFFE68A00)
         PluginHealthState.CIRCUIT_OPEN, PluginHealthState.INCOMPATIBLE -> MaterialTheme.colorScheme.error
         PluginHealthState.DISABLED -> MaterialTheme.colorScheme.outline
     }
@@ -553,6 +590,13 @@ private fun InstalledPluginCard(
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                     )
+                    if (plugin.isNativeHostApp) {
+                        ExpressivePill(
+                            text = "原生",
+                            containerColor = MaterialTheme.colorScheme.primaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                     Text(
                         text = "v${plugin.versionName}",
                         style = MaterialTheme.typography.labelSmall,
@@ -570,19 +614,30 @@ private fun InstalledPluginCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (plugin.sensitivePermissions.isNotEmpty() || plugin.hasInternetPermission || plugin.circuitOpen || plugin.healthState == PluginHealthState.INACTIVE_LSPOSED) {
+                val showInternetWarning = !plugin.isNativeHostApp && plugin.hasInternetPermission
+                val nonInternetSensitive = if (plugin.isNativeHostApp) {
+                    plugin.sensitivePermissions.filterNot { it == android.Manifest.permission.INTERNET }
+                } else {
+                    plugin.sensitivePermissions
+                }
+                if (nonInternetSensitive.isNotEmpty() || showInternetWarning || plugin.circuitOpen ||
+                    plugin.healthState == PluginHealthState.INACTIVE_LSPOSED ||
+                    plugin.healthState == PluginHealthState.INACTIVE_NATIVE
+                ) {
                     Spacer(Modifier.height(3.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (plugin.hasInternetPermission) {
+                        if (showInternetWarning) {
                             ExpressivePill("联网权限", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
-                        } else if (plugin.sensitivePermissions.isNotEmpty()) {
-                            ExpressivePill("${plugin.sensitivePermissions.size} 项敏感权限", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+                        } else if (nonInternetSensitive.isNotEmpty()) {
+                            ExpressivePill("${nonInternetSensitive.size} 项敏感权限", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
                         }
                         if (plugin.circuitOpen) {
                             ExpressivePill("已熔断", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
                         }
                         if (plugin.healthState == PluginHealthState.INACTIVE_LSPOSED) {
                             ExpressivePill("未激活", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+                        } else if (plugin.healthState == PluginHealthState.INACTIVE_NATIVE) {
+                            ExpressivePill("未开启", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
                         }
                     }
                 }
@@ -600,6 +655,7 @@ private fun InstalledPluginCard(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BrowsePluginsTab(
     catalog: List<PluginRepoClient.CatalogPlugin>,
@@ -609,7 +665,7 @@ private fun BrowsePluginsTab(
     errors: List<String>,
     searchQuery: String,
     filter: BrowseFilter,
-    isDownloading: Boolean,
+    downloadState: PluginDownloadState?,
     onSearchChange: (String) -> Unit,
     onFilterChange: (BrowseFilter) -> Unit,
     onInstall: (PluginRepoClient.CatalogPlugin) -> Unit,
@@ -617,6 +673,20 @@ private fun BrowsePluginsTab(
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
     val installedById = remember(installed) { installed.associateBy { it.pluginId } }
+    val isAnyDownloading = downloadState != null
+    val pullState = rememberPullToRefreshState()
+    val appHaptics = rememberAppHapticFeedback()
+
+    LaunchedEffect(pullState) {
+        snapshotFlow { pullState.distanceFraction >= 1f }
+            .distinctUntilChanged()
+            .collect { reachedThreshold ->
+                if (reachedThreshold && !isLoading) {
+                    appHaptics.refreshThreshold()
+                }
+            }
+    }
+
     val filtered = remember(catalog, searchQuery, filter, installedTargets) {
         val q = searchQuery.trim().lowercase()
         catalog.filter { item ->
@@ -723,162 +793,232 @@ private fun BrowsePluginsTab(
             }
         }
 
-        if (errors.isNotEmpty()) {
-            Surface(
-                shape = RoundedCornerShape(18.dp),
-                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
-                ) {
-                    Icon(
-                        Icons.Outlined.WarningAmber,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        text = errors.joinToString("\n"),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    TextButton(onClick = onRefresh) { Text("重试") }
+        PullToRefreshBox(
+            isRefreshing = isLoading && catalog.isNotEmpty(),
+            onRefresh = onRefresh,
+            state = pullState,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+        ) {
+            if (isLoading && catalog.isEmpty()) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
                 }
-            }
-        }
-
-        if (isLoading && catalog.isEmpty()) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                CircularProgressIndicator()
-            }
-        } else if (filtered.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(32.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = "暂无匹配插件",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        } else {
-            val deduplicated = remember(filtered) {
-                filtered.distinctBy { "${it.source.id}:${it.entry.pluginId}" }
-            }
-            LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(deduplicated, key = { "${it.source.id}:${it.entry.pluginId}" }) { item ->
-                    val entry = item.entry
-                    val local = installedById[entry.pluginId]
-                    val hasUpdate = local != null && entry.latestVersion.versionCode > local.versionCode
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+            } else if (filtered.isEmpty()) {
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    if (errors.isNotEmpty()) {
+                        item(key = "catalog_errors") {
+                            CatalogErrorBanner(errors = errors, onRefresh = onRefresh)
+                        }
+                    }
+                    item(key = "empty_state") {
+                        Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 14.dp)
+                                .fillParentMaxWidth()
+                                .fillParentMaxHeight(if (errors.isEmpty()) 1f else 0.75f)
+                                .padding(32.dp),
+                            contentAlignment = Alignment.Center
                         ) {
-                            if (local != null) {
-                                InstalledPluginIcon(
-                                    packageName = local.packageName,
-                                    versionCode = local.versionCode,
-                                    size = 46.dp,
-                                    cornerRadius = 13.dp
-                                )
-                            } else {
-                                RemotePluginIcon(
-                                    iconUrl = entry.iconUrl,
-                                    size = 46.dp,
-                                    cornerRadius = 13.dp
-                                )
-                            }
-                            Spacer(Modifier.width(14.dp))
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            Text(
+                                text = "暂无匹配插件",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            } else {
+                val deduplicated = remember(filtered) {
+                    filtered.distinctBy { "${it.source.id}:${it.entry.pluginId}" }
+                }
+                LazyColumn(
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    if (errors.isNotEmpty()) {
+                        item(key = "catalog_errors") {
+                            CatalogErrorBanner(
+                                errors = errors,
+                                onRefresh = onRefresh,
+                                horizontalPadding = 0.dp
+                            )
+                        }
+                    }
+                    items(deduplicated, key = { "${it.source.id}:${it.entry.pluginId}" }) { item ->
+                        val entry = item.entry
+                        val local = installedById[entry.pluginId]
+                        val hasUpdate = local != null && entry.latestVersion.versionCode > local.versionCode
+                        val isThisPluginBusy = downloadState?.let {
+                            it.pluginId == entry.pluginId &&
+                                (it.sourceId.isEmpty() || it.sourceId == item.source.id)
+                        } == true
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 14.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = entry.name,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
+                                if (local != null) {
+                                    InstalledPluginIcon(
+                                        packageName = local.packageName,
+                                        versionCode = local.versionCode,
+                                        size = 46.dp,
+                                        cornerRadius = 13.dp
                                     )
-                                    Text(
-                                        text = "v${entry.latestVersion.versionName}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    RemotePluginIcon(
+                                        iconUrl = entry.iconUrl,
+                                        size = 46.dp,
+                                        cornerRadius = 13.dp
                                     )
                                 }
-                                if (entry.summary.isNotBlank()) {
+                                Spacer(Modifier.width(14.dp))
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = entry.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Text(
+                                            text = "v${entry.latestVersion.versionName}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (entry.summary.isNotBlank()) {
+                                        Text(
+                                            text = entry.summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                     Text(
-                                        text = entry.summary,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 2,
+                                        text = "${item.source.name} · ${entry.author}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.outline,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Text(
-                                    text = "${item.source.name} · ${entry.author}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.outline,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Spacer(Modifier.width(10.dp))
-                            when {
-                                local == null -> FilledTonalButton(
-                                    enabled = !isDownloading,
-                                    onClick = { onInstall(item) },
-                                    shape = RoundedCornerShape(20.dp),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                                ) {
-                                    Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(4.dp))
-                                    Text("安装")
+                                Spacer(Modifier.width(10.dp))
+                                when {
+                                    isThisPluginBusy -> {
+                                        val dl = downloadState!!
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.size(width = 72.dp, height = 40.dp)
+                                        ) {
+                                            val pct = dl.progress
+                                            if (dl.phase == PluginInstallPhase.DOWNLOADING && pct != null && pct > 0) {
+                                                val animatedProgress by animateFloatAsState(
+                                                    targetValue = (pct / 100f).coerceIn(0f, 1f),
+                                                    label = "pluginDownloadProgress"
+                                                )
+                                                CircularProgressIndicator(
+                                                    progress = { animatedProgress },
+                                                    modifier = Modifier.size(34.dp),
+                                                    strokeWidth = 3.dp,
+                                                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                                )
+                                                Text(
+                                                    text = "$pct%",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                            } else {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(32.dp),
+                                                    strokeWidth = 3.dp,
+                                                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                    local == null -> FilledTonalButton(
+                                        enabled = !isAnyDownloading,
+                                        onClick = { onInstall(item) },
+                                        shape = RoundedCornerShape(20.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                    ) {
+                                        Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("安装")
+                                    }
+                                    hasUpdate -> Button(
+                                        enabled = !isAnyDownloading,
+                                        onClick = { onInstall(item) },
+                                        shape = RoundedCornerShape(20.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                    ) { Text("更新") }
+                                    else -> OutlinedButton(
+                                        enabled = false,
+                                        onClick = {},
+                                        shape = RoundedCornerShape(20.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                                    ) { Text("已安装") }
                                 }
-                                hasUpdate -> Button(
-                                    enabled = !isDownloading,
-                                    onClick = { onInstall(item) },
-                                    shape = RoundedCornerShape(20.dp),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                                ) { Text("更新") }
-                                else -> OutlinedButton(
-                                    enabled = false,
-                                    onClick = {},
-                                    shape = RoundedCornerShape(20.dp),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                                ) { Text("已安装") }
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun CatalogErrorBanner(
+    errors: List<String>,
+    onRefresh: () -> Unit,
+    horizontalPadding: androidx.compose.ui.unit.Dp = 16.dp
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = horizontalPadding, vertical = 8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Icon(
+                Icons.Outlined.WarningAmber,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.error,
+                modifier = Modifier.size(20.dp)
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = errors.joinToString("\n"),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                modifier = Modifier.weight(1f),
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
+            TextButton(onClick = onRefresh) { Text("重试") }
         }
     }
 }

@@ -277,4 +277,90 @@ class PluginSystemTest {
             root.deleteRecursively()
         }
     }
+
+    @Test
+    fun nativeHostAppManifestValidationAndHealthStateWorkWithoutLsposed() {
+        val validNativeJson = """
+            {
+              "schemaVersion": 1,
+              "pluginId": "com.example.opensourceapp",
+              "name": "Example 原生适配",
+              "protocolVersion": 1,
+              "capabilities": {
+                "integrationMode": "NATIVE_HOST_APP",
+                "pipelineMode": "CANONICAL_DIRECT",
+                "rootPullSupported": true
+              },
+              "platforms": [
+                {
+                  "platformId": "example",
+                  "displayName": "Example",
+                  "defaultPackage": "com.example.opensourceapp",
+                  "targetPackages": [
+                    { "packageName": "com.example.opensourceapp", "label": "Example" }
+                  ],
+                  "recordTypes": [
+                    { "type": "post", "label": "帖子", "role": "PRIMARY" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val decoded = PluginManifestCodec.decodeAndValidate(
+            validNativeJson,
+            expectedPackageName = "com.example.opensourceapp"
+        )
+        assertTrue(decoded is PluginManifestCodec.DecodeResult.Valid)
+        val manifest = (decoded as PluginManifestCodec.DecodeResult.Valid).manifest
+        assertEquals(IntegrationMode.NATIVE_HOST_APP, manifest.capabilities.resolvedIntegrationMode)
+
+        // NATIVE_HOST_APP must not claim another app's package in targetPackages
+        val hijackedJson = validNativeJson.replace(
+            """"packageName": "com.example.opensourceapp", "label": "Example"""",
+            """"packageName": "com.other.app", "label": "Other""""
+        )
+        assertTrue(
+            PluginManifestCodec.decodeAndValidate(
+                hijackedJson,
+                expectedPackageName = "com.example.opensourceapp"
+            ) is PluginManifestCodec.DecodeResult.Invalid
+        )
+
+        val activeNative = InstalledPlugin(
+            pluginId = manifest.pluginId,
+            packageName = manifest.pluginId,
+            serviceClassName = ".IndexRecordBridgeService",
+            versionName = "1.0.0",
+            versionCode = 1,
+            signingCertSha256 = "CC:DD",
+            trustLevel = PluginTrustLevel.LOCAL,
+            manifest = manifest,
+            declaredPermissions = listOf("android.permission.INTERNET"),
+            hasInternetPermission = true,
+            enabled = true,
+            rootPullAuthorized = false,
+            trustConfirmed = true,
+            protocolCompatible = true,
+            circuitOpen = false,
+            consecutiveFailures = 0,
+            lastError = null,
+            runtimeStatus = PluginRuntimeStatus(
+                lsposedActive = false,
+                nativeIntegrated = true,
+                frameworkName = "原生适配",
+                activeScopes = setOf(manifest.pluginId),
+                reachable = false,
+                statusSource = RuntimeStatusSource.NATIVE_INTEGRATION
+            )
+        )
+        assertTrue(activeNative.isNativeHostApp)
+        assertTrue(activeNative.runtimeStatus.isActive)
+        assertEquals(PluginHealthState.ACTIVE, activeNative.healthState)
+
+        val disabledNative = activeNative.copy(
+            runtimeStatus = activeNative.runtimeStatus.copy(nativeIntegrated = false, reachable = true)
+        )
+        assertFalse(disabledNative.runtimeStatus.isActive)
+        assertEquals(PluginHealthState.INACTIVE_NATIVE, disabledNative.healthState)
+    }
 }

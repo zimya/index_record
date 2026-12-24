@@ -19,9 +19,9 @@
 ```
 
 **五大黄金开发约定**：
-1. **Hook 侧保持极简纯 Java**：运行在目标 App 进程中的 Hook 类**不要**依赖 Gson、Jsoup、Kotlin 协程或重型解析逻辑，只负责匹配目标 URL、读取原始字节并调用 `client.enqueue(...)`。
+1. **Hook 侧保持极简纯 Java**：运行在目标 App 进程中的 Hook 类**不要**依赖 Gson、Jsoup、Kotlin 协程或重型解析逻辑，只负责匹配目标 URL、读取原始字节并调用 `client.enqueue(...)`（开源 App 原生适配可在应用内直接构造标准信封 `CANONICAL_DIRECT` 提交）。
 2. **落盘即就绪（Commit-Ready）**：不要依赖宿主侧 `beforeSync` / `payloadFilter` 对数据做二次清洗，以保证 100% 兼容 Root 模式直拉。过滤和去广逻辑请放在落盘前或 Parser 阶段。
-3. **无网与最小权限**：插件 APK **不要**声明 `INTERNET` 或任何高危权限；主 App 会对插件权限做静态审计并向用户警示。
+3. **无网与最小权限**：独立插件 APK **不要**声明 `INTERNET` 或任何高危权限；主 App 会对插件权限做静态审计并向用户警示（`integrationMode = "NATIVE_HOST_APP"` 的原生宿主应用除外）。
 4. **严格命名空间**：你的 `pluginId` 必须等于 APK 的 `applicationId`；所有输出记录的 `platformId` 必须以 `<platformId>_` 为前缀（如 `mastodon_post_12345`）。
 5. **显式正文格式**：每条记录必须明确指定 `contentFormat` 为 `plain_text` / `html` / `markdown` / `markdown_math` 之一，不可留空或自创格式名。
 
@@ -238,6 +238,62 @@ class SampleParserService : PluginParserService() {
 | **首页连续折叠分组卡** | 在子内容类型上设 `homeGroupKind = "ANSWERS"` 或 `"COLLECTION_ITEMS"` | 填充对应 `relationKind`（`ANSWER_TO_QUESTION` / `BELONGS_TO_SUBJECT`）以及 `stdMetadata.groupTitle`、`groupTypeLabel` |
 | **自定义列表徽章配色** | 平台级声明 `badgeBgColor`、`badgeTextColor`（如 `"#000000"` / `"#FFFFFF"`） | 无需额外 Parser 字段，首页与搜索结果卡片自动生效 |
 | **延迟阅读归因与合并策略** | 若需要区分“仅记录阅读 / 记录推送流”，在 `settings` 声明 `record_mode` | 通过 `mergePolicy`（`PREFER_LONGER_BODY` / `PRESERVE_FULL_BODY` / `MERGE_EXTRA_NON_EMPTY` / `NO_SNAPSHOT_AUXILIARY`）与 `bodyComplete` 声明合并规则；延迟访问平台设 `visitMode = DEFERRED_CORRELATE` 并输出 `PluginReadVisitDto(platform, postId, token, captureTime)` |
+
+---
+
+## 5.5 开源 App 原生适配指南（无需 LSPosed）
+
+如果你是某个开源客户端 App（如第三方知乎、B站、RSS、论坛客户端）的维护者或贡献者，希望通过 PR 直接让该 App 原生支持 **小茵记录**，用户无需 Root、无需安装 LSPosed 即可自动记录浏览历史，只需完成以下 4 步：
+
+1. **编写 `assets/plugin-manifest.json`**：
+   - 将 `capabilities.integrationMode` 设为 `"NATIVE_HOST_APP"`；
+   - 将 `capabilities.pipelineMode` 设为 `"CANONICAL_DIRECT"`（推荐：应用内直接构造标准记录信封写入队列，无需主 App 反向绑定解析进程，也不受国产 ROM 后台自启动限制）；
+   - 确保 `pluginId` 与开源 App 自身的 `applicationId` 一致，且 `platforms[].targetPackages` **仅填写自身包名**。
+   ```json
+   {
+     "schemaVersion": 1,
+     "pluginId": "com.example.opensourceapp",
+     "name": "Example 客户端（原生适配）",
+     "protocolVersion": 1,
+     "capabilities": {
+       "integrationMode": "NATIVE_HOST_APP",
+       "pipelineMode": "CANONICAL_DIRECT",
+       "rootPullSupported": true
+     },
+     "platforms": [
+       {
+         "platformId": "example",
+         "displayName": "Example",
+         "defaultPackage": "com.example.opensourceapp",
+         "targetPackages": [
+           { "packageName": "com.example.opensourceapp", "label": "Example 客户端" }
+         ],
+         "recordTypes": [
+           { "type": "post", "label": "帖子", "role": "PRIMARY", "supportsLocalReplies": true, "layoutTemplate": "standard" }
+         ]
+       }
+     ]
+   }
+   ```
+2. **在 `AndroidManifest.xml` 中注册发现服务与包可见性**：
+   - **不需要**添加 `META-INF/xposed/` 或引入 `libxposed` 依赖；
+   - 仅声明 `<queries><package android:name="com.melonhu.indexrecord" /></queries>` 与一个轻量 `Service`：
+   ```xml
+   <service
+       android:name=".indexrecord.IndexRecordBridgeService"
+       android:exported="true">
+       <intent-filter>
+           <action android:name="com.melonhu.indexrecord.action.PLUGIN_SERVICE" />
+       </intent-filter>
+       <meta-data android:name="indexrecord.plugin.protocol_version" android:value="1" />
+       <meta-data android:name="indexrecord.plugin.manifest" android:value="plugin-manifest.json" />
+   </service>
+   ```
+   - 如应用内提供了「开启小茵记录同步」用户开关，可在 `IPluginParserService.getRuntimeStatus()` 中返回 `Bundle`：`native_active = <开关状态>`、`lsposed_framework = "<应用展示名>"`；若无开关，返回 `null` 或不绑定即可，主 App 默认视其为已激活。
+3. **在用户浏览内容时直出标准记录并响应同步**：
+   - 浏览发生时，将 `PluginItemResultDto`（含 `PluginRecordDto`）序列化写入 `cache/index_record_queue/<applicationId>/`（`contentType = "application/vnd.indexrecord.canonical+json;version=1"`），并注册接收 `com.melonhu.indexrecord.ACTION_SYNC` 广播（收到 `sync_binder` 后通过 Binder PFD 或 `content://com.melonhu.indexrecord.provider/raw_data` 投递队列）。
+4. **效果验证**：
+   - 安装该开源 App 与小茵记录后，无需开启 LSPosed，开源 App 会自动出现在 **设置 → 插件管理 → 已安装**（带「原生」标签且默认启用），并在设置页顶部状态卡片显示为 **「原生适配 已激活」**。
 
 ---
 

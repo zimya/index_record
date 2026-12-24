@@ -220,6 +220,9 @@
     <string name="lsposed_collapse_scopes">收起作用域</string>
     <string name="lsposed_status_activated">已激活</string>
     <string name="lsposed_status_unactivated">未激活</string>
+    <string name="native_integration_inactive">原生适配未开启</string>
+    <string name="native_integration_inactive_tip">请在已接入的应用内开启小茵记录同步</string>
+    <string name="native_integration_activated">原生已激活</string>
 
     <!-- Stats -->
     <string name="stats_title">统计</string>

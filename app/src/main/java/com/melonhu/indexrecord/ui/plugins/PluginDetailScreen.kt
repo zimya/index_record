@@ -1,8 +1,10 @@
 package com.melonhu.indexrecord.ui.plugins
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -165,6 +168,13 @@ fun PluginDetailScreen(
                                     containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                                     contentColor = MaterialTheme.colorScheme.primary
                                 )
+                                if (plugin.isNativeHostApp) {
+                                    ExpressivePill(
+                                        text = "原生适配",
+                                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                }
                                 Text(
                                     text = "v${plugin.versionName}",
                                     style = MaterialTheme.typography.labelMedium,
@@ -217,15 +227,36 @@ fun PluginDetailScreen(
                             Spacer(Modifier.width(6.dp))
                             Text("立即同步")
                         }
-                        FilledTonalButton(
-                            onClick = onOpenLsposed,
-                            shape = RoundedCornerShape(20.dp),
-                            contentPadding = PaddingValues(vertical = 12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Outlined.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("LSPosed")
+                        if (plugin.isNativeHostApp) {
+                            FilledTonalButton(
+                                onClick = {
+                                    val launchIntent = context.packageManager.getLaunchIntentForPackage(plugin.packageName)
+                                    if (launchIntent != null) {
+                                        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        context.startActivity(launchIntent)
+                                    } else {
+                                        Toast.makeText(context, "未找到应用启动入口", Toast.LENGTH_SHORT).show()
+                                    }
+                                },
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(vertical = 12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("打开应用")
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = onOpenLsposed,
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(vertical = 12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("LSPosed")
+                            }
                         }
                     }
                 }
@@ -284,10 +315,20 @@ fun PluginDetailScreen(
                 }
             }
 
-            // 2. Scope & LSPosed Section
-            DetailSectionGroup(title = "作用域") {
+            // 2. Scope / Native Integration Section
+            DetailSectionGroup(title = if (plugin.isNativeHostApp) "原生接入" else "作用域") {
                 val statusSource = plugin.runtimeStatus.statusSource
                 val (statusIcon, statusLabel, statusTint) = when {
+                    plugin.isNativeHostApp && plugin.runtimeStatus.nativeIntegrated -> Triple(
+                        Icons.Outlined.CheckCircle,
+                        "已激活",
+                        MaterialTheme.colorScheme.primary
+                    )
+                    plugin.isNativeHostApp -> Triple(
+                        Icons.Outlined.WarningAmber,
+                        "未开启",
+                        MaterialTheme.colorScheme.error
+                    )
                     statusSource == RuntimeStatusSource.LIVE_LSPOSED && plugin.runtimeStatus.lsposedActive -> Triple(
                         Icons.Outlined.CheckCircle,
                         "已激活",
@@ -330,11 +371,19 @@ fun PluginDetailScreen(
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text(
-                                text = plugin.runtimeStatus.frameworkName.ifBlank { "LSPosed" },
+                                text = plugin.runtimeStatus.frameworkName.ifBlank {
+                                    if (plugin.isNativeHostApp) "原生适配" else "LSPosed"
+                                },
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Medium
                             )
-                            if (statusSource == RuntimeStatusSource.UNREACHABLE) {
+                            if (plugin.isNativeHostApp && !plugin.runtimeStatus.nativeIntegrated) {
+                                Text(
+                                    text = "请在应用内开启小茵记录同步",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else if (!plugin.isNativeHostApp && statusSource == RuntimeStatusSource.UNREACHABLE) {
                                 Text(
                                     text = "打开目标应用或允许插件自启动后更新",
                                     style = MaterialTheme.typography.bodySmall,
@@ -364,6 +413,19 @@ fun PluginDetailScreen(
                             MaterialTheme.colorScheme.surfaceContainerHighest,
                             MaterialTheme.colorScheme.outline
                         )
+                        plugin.isNativeHostApp -> if (plugin.runtimeStatus.nativeIntegrated) {
+                            Triple(
+                                "已接入",
+                                MaterialTheme.colorScheme.primaryContainer,
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                        } else {
+                            Triple(
+                                "未开启",
+                                MaterialTheme.colorScheme.surfaceContainerHighest,
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                         scoped && statusSource == RuntimeStatusSource.HOOK_HEARTBEAT -> Triple(
                             "已生效",
                             MaterialTheme.colorScheme.primaryContainer,
@@ -473,12 +535,17 @@ fun PluginDetailScreen(
                 InfoKeyValueRow(
                     label = "权限",
                     trailing = {
+                        val effectiveSensitive = if (plugin.isNativeHostApp) {
+                            plugin.sensitivePermissions.filterNot { it == Manifest.permission.INTERNET }
+                        } else {
+                            plugin.sensitivePermissions
+                        }
                         when {
-                            plugin.sensitivePermissions.isNotEmpty() -> {
-                                val label = if (plugin.hasInternetPermission && plugin.sensitivePermissions.size == 1) {
+                            effectiveSensitive.isNotEmpty() -> {
+                                val label = if (!plugin.isNativeHostApp && plugin.hasInternetPermission && effectiveSensitive.size == 1) {
                                     "联网权限"
                                 } else {
-                                    "${plugin.sensitivePermissions.size} 项敏感权限"
+                                    "${effectiveSensitive.size} 项敏感权限"
                                 }
                                 ExpressivePill(
                                     text = label,
@@ -488,7 +555,11 @@ fun PluginDetailScreen(
                             }
                             plugin.declaredPermissions.isNotEmpty() -> {
                                 ExpressivePill(
-                                    text = "${plugin.declaredPermissions.size} 项普通权限",
+                                    text = if (plugin.isNativeHostApp) {
+                                        "应用权限（${plugin.declaredPermissions.size} 项）"
+                                    } else {
+                                        "${plugin.declaredPermissions.size} 项普通权限"
+                                    },
                                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                                 )

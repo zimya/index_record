@@ -138,10 +138,18 @@ object PluginDiscoveryManager {
                         manifest.minHostVersionCode <= BuildConfig.VERSION_CODE
 
                     val targetPackages = manifest.allTargetPackages()
-                    val trustConfirmed = PluginPreferencesStore.isTrustConfirmed(
-                        manifest.pluginId, certSha256, targetPackages, official
+                    val isNativeHostApp = manifest.capabilities.resolvedIntegrationMode == IntegrationMode.NATIVE_HOST_APP
+                    val trustConfirmed = if (isNativeHostApp) {
+                        true
+                    } else {
+                        PluginPreferencesStore.isTrustConfirmed(
+                            manifest.pluginId, certSha256, targetPackages, official
+                        )
+                    }
+                    val enabled = PluginPreferencesStore.isPluginEnabled(
+                        manifest.pluginId,
+                        defaultEnabled = official || isNativeHostApp
                     )
-                    val enabled = PluginPreferencesStore.isPluginEnabled(manifest.pluginId, defaultEnabled = official)
                     val rootAuth = PluginPreferencesStore.isRootPullAuthorized(manifest.pluginId, defaultAuthorized = official)
                     val failures = circuitFailures[manifest.pluginId] ?: 0
                     val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -171,7 +179,11 @@ object PluginDiscoveryManager {
                             circuitOpen = failures >= PluginProtocol.CIRCUIT_BREAKER_THRESHOLD,
                             consecutiveFailures = failures,
                             lastError = lastErrors[manifest.pluginId],
-                            runtimeStatus = resolveRuntimeStatus(manifest.pluginId)
+                            runtimeStatus = resolveRuntimeStatus(
+                                pluginId = manifest.pluginId,
+                                isNativeHostApp = isNativeHostApp,
+                                declaredTargets = targetPackages.toSet()
+                            )
                         )
                     )
                 } catch (e: Exception) {
@@ -219,8 +231,26 @@ object PluginDiscoveryManager {
         }
     }
 
-    private fun resolveRuntimeStatus(pluginId: String): PluginRuntimeStatus {
+    private fun resolveRuntimeStatus(
+        pluginId: String,
+        isNativeHostApp: Boolean = false,
+        declaredTargets: Set<String> = emptySet()
+    ): PluginRuntimeStatus {
         val cached = runtimeStatuses[pluginId]
+        if (isNativeHostApp) {
+            if (cached != null && cached.statusSource == RuntimeStatusSource.NATIVE_INTEGRATION && cached.reachable) {
+                return cached
+            }
+            val observed = PluginPreferencesStore.getObservedScopes(pluginId)
+            return PluginRuntimeStatus(
+                nativeIntegrated = true,
+                frameworkName = cached?.frameworkName?.ifBlank { "原生适配" } ?: "原生适配",
+                frameworkVersion = cached?.frameworkVersion,
+                activeScopes = (declaredTargets + observed).ifEmpty { setOf(pluginId) },
+                reachable = cached?.reachable ?: false,
+                statusSource = RuntimeStatusSource.NATIVE_INTEGRATION
+            )
+        }
         val observed = PluginPreferencesStore.getObservedScopes(pluginId)
         val observedFw = PluginPreferencesStore.getObservedFramework(pluginId).ifBlank { "LSPosed" }
         return when {
@@ -241,7 +271,12 @@ object PluginDiscoveryManager {
         if (pluginId.isBlank() || targetPackage.isBlank()) return
         val changed = PluginPreferencesStore.recordObservedScope(pluginId, targetPackage, frameworkName)
         synchronized(stateLock) {
-            val updated = resolveRuntimeStatus(pluginId)
+            val existing = _plugins.value.firstOrNull { it.pluginId == pluginId }
+            val updated = resolveRuntimeStatus(
+                pluginId = pluginId,
+                isNativeHostApp = existing?.isNativeHostApp == true,
+                declaredTargets = existing?.manifest?.allTargetPackages()?.toSet().orEmpty()
+            )
             val prev = runtimeStatuses.put(pluginId, updated)
             if (changed || prev != updated) {
                 _plugins.update { list ->
@@ -257,23 +292,25 @@ object PluginDiscoveryManager {
     suspend fun refreshRuntimeStatuses() {
         val ctx = appContext ?: return
         val currentList = _plugins.value
-        var anyUnreachable = false
+        var anyUnreachableXposed = false
         for (plugin in currentList) {
             if (!plugin.protocolCompatible) continue
             val live = PluginParserClient.queryRuntimeStatus(ctx, plugin)
             if (live.reachable) {
                 runtimeStatuses[plugin.pluginId] = live
-                // Reconcile persisted observed scopes with authoritative live LSPosed state.
-                PluginPreferencesStore.replaceObservedScopes(
-                    plugin.pluginId,
-                    if (live.lsposedActive) live.activeScopes else emptySet(),
-                    live.frameworkName
-                )
-            } else {
-                anyUnreachable = true
+                if (!plugin.isNativeHostApp) {
+                    // Reconcile persisted observed scopes with authoritative live LSPosed state.
+                    PluginPreferencesStore.replaceObservedScopes(
+                        plugin.pluginId,
+                        if (live.lsposedActive) live.activeScopes else emptySet(),
+                        live.frameworkName
+                    )
+                }
+            } else if (!plugin.isNativeHostApp) {
+                anyUnreachableXposed = true
             }
         }
-        if (anyUnreachable && RecordSettings.rootModeEnabled.value) {
+        if (anyUnreachableXposed && RecordSettings.rootModeEnabled.value) {
             val probed = runCatching { RootQueueSyncer.probeObservedHookDirs(ctx) }.getOrDefault(emptyMap())
             for ((pluginId, pkgs) in probed) {
                 for (pkg in pkgs) {
@@ -283,7 +320,11 @@ object PluginDiscoveryManager {
         }
         synchronized(stateLock) {
             val refreshed = _plugins.value.map { plugin ->
-                val resolved = resolveRuntimeStatus(plugin.pluginId)
+                val resolved = resolveRuntimeStatus(
+                    pluginId = plugin.pluginId,
+                    isNativeHostApp = plugin.isNativeHostApp,
+                    declaredTargets = plugin.manifest.allTargetPackages().toSet()
+                )
                 runtimeStatuses[plugin.pluginId] = resolved
                 plugin.copy(runtimeStatus = resolved)
             }

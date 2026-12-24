@@ -20,9 +20,13 @@
 | **维护与发版效率** | **极高**。单个平台改版只需更新 ~200KB 的插件 APK；主 App 稳定发版，不受平台频繁改版牵连。 | 同样独立更新，但受限于上述安全与底层加载问题，维护复杂度成倍增加。 |
 | **用户配置成本（权衡点）** | **略高**。安装新插件后需在 LSPosed 管理器中启用该插件并勾选作用域（可在插件管理页提供一键引导缓解）。 | 较低（仅启用一个主模块，但仍需手动在列表中找包名勾选）。 |
 
-**决策结论**：采用 **方案 A（独立 LSPosed 模块 APK 架构）**。主 App 与插件通过标准化的**文件队列 + IPC（Binder / ContentProvider / AIDL）**解耦，彻底规避动态加载在 Android 14–16 上的兼容性与安全黑洞。
+**决策结论**：采用 **方案 A（独立 APK 架构）**，并同时支持两种接入形态：
+- **标准 LSPosed 插件模块（`XPOSED_MODULE`，默认）**：独立轻量模块 APK，声明 `META-INF/xposed/` 注入第三方闭源/未适配宿主 App。
+- **开源 App 原生适配（`NATIVE_HOST_APP`）**：已合并「支持 Index Record」PR 的开源客户端 App 无需 LSPosed 与 `META-INF/xposed/`，直接在自身 APK 中声明 `PLUGIN_SERVICE` 与 `integrationMode = "NATIVE_HOST_APP"`，即可由主 App 直接发现、激活并接收标准记录。
 
-> **桌面图标整洁性**：插件 APK 默认**不声明 `LAUNCHER` Activity**，不会污染用户手机桌面；插件的浏览、配置、状态查看与卸载全部收口在主 App 的「插件管理」界面中。
+主 App 与插件/原生适配应用通过标准化的**文件队列 + IPC（Binder / ContentProvider / AIDL）**解耦，彻底规避动态加载在 Android 14–16 上的兼容性与安全黑洞。
+
+> **桌面图标整洁性**：纯插件 APK 默认**不声明 `LAUNCHER` Activity**，不会污染用户手机桌面；开源 App 原生适配则保持自身正常桌面入口。插件的浏览、配置、状态查看与卸载全部收口在主 App 的「插件管理」界面中。
 
 ---
 

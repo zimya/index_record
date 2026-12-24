@@ -94,6 +94,22 @@ object PluginParserClient {
             val service = acquireService(context, plugin) ?: return PluginRuntimeStatus(reachable = false)
             val bundle = runBlockingWithTimeout(5_000L) { service.runtimeStatus }
             scheduleIdleUnbind(context, plugin.pluginId)
+            if (plugin.isNativeHostApp) {
+                val nativeActive = bundle?.getBoolean(PluginProtocol.KEY_NATIVE_ACTIVE, true) ?: true
+                val name = bundle?.getString(PluginProtocol.KEY_LSPOSED_FRAMEWORK)?.takeIf { it.isNotBlank() } ?: "原生适配"
+                val version = bundle?.getString(PluginProtocol.KEY_LSPOSED_VERSION)
+                val scopes = bundle?.getStringArrayList(PluginProtocol.KEY_ACTIVE_SCOPES)?.toSet()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: plugin.manifest.allTargetPackages().toSet()
+                return PluginRuntimeStatus(
+                    nativeIntegrated = nativeActive,
+                    frameworkName = name,
+                    frameworkVersion = version,
+                    activeScopes = scopes,
+                    reachable = true,
+                    statusSource = RuntimeStatusSource.NATIVE_INTEGRATION
+                )
+            }
             if (bundle == null) return PluginRuntimeStatus(reachable = true, statusSource = RuntimeStatusSource.LIVE_LSPOSED)
             PluginRuntimeStatus(
                 lsposedActive = bundle.getBoolean(PluginProtocol.KEY_LSPOSED_ACTIVE, false),

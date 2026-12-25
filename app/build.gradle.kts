@@ -34,6 +34,7 @@ kapt {
 android {
     namespace = "com.melonhu.indexrecord"
     compileSdk = 34
+    androidResources { noCompress += "onnx" }
 
     defaultConfig {
         applicationId = "com.melonhu.indexrecord"
@@ -176,6 +177,7 @@ dependencies {
     // Search: SQLite FTS5 (bundled SQLite with FTS5 enabled), LiteRT-LM EmbeddingGemma 2, ML Kit OCR
     implementation("androidx.sqlite:sqlite:2.7.1")
     implementation("androidx.sqlite:sqlite-bundled:2.7.1")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.23.2")
     implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")

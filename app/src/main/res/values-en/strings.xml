@@ -670,4 +670,12 @@
     <string name="diagnostics_journal_size">Diagnostics journal %1$s</string>
     <string name="diagnostics_enabled_title">Record capture journal</string>
     <string name="diagnostics_enabled_desc">When off, no new events are written; existing entries are kept</string>
+    <string name="fast_index_title">Fast indexing</string>
+    <string name="fast_index_description">Built-in BGE speeds up Chinese text indexing. Rankings may change. It builds a separate index on first use. Turn it off to reuse your original index.</string>
+    <string name="fast_index_text">Text semantics · BGE</string>
+    <string name="fast_image_backend">Image inference backend</string>
+    <string name="fast_image_model">Image search · Gemma 2</string>
+    <string name="fast_image_download">Download to search images by description (~%1$s). Text semantics and OCR work without it.</string>
+    <string name="fast_image_required">Download Gemma for image search or select another source such as semantic text.</string>
+    <string name="fast_image_queued">Image embeddings queued behind text and OCR</string>
 </resources>

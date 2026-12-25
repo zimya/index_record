@@ -34,7 +34,7 @@ internal data class TextIndexTask(val chunkId: Long, val input: DocumentInput)
 internal data class TextIndexResult(val chunkId: Long, val vector: FloatArray?)
 
 /**
- * Preparation, the single LiteRT engine, and HNSW insertion can work on separate
+ * Preparation, model inference and HNSW insertion can work on separate
  * batches. Keep only one batch between stages and drain inferred results on pause.
  */
 internal suspend fun runTextPipeline(
@@ -42,7 +42,7 @@ internal suspend fun runTextPipeline(
     allowed: () -> Boolean,
     nextPage: (before: Long) -> Map<Long, String>,
     prepare: (Map<Long, String>) -> List<TextIndexTask>,
-    infer: suspend (List<DocumentInput>) -> List<FloatArray?>,
+    infer: suspend (List<DocumentInput>) -> List<FloatArray?>?,
     persist: (List<TextIndexResult>) -> Unit
 ) {
     // Bound prompt retention across pages, including repeated short comments.
@@ -65,7 +65,8 @@ internal suspend fun runTextPipeline(
         val inputs = batch.map { it.input }.distinct()
         val missing = inputs.filter { recent[it] == null }
         if (missing.isNotEmpty()) {
-            val vectors = infer(missing)
+            // A cancelled mode leaves this entire batch pending. Individual nulls are failures.
+            val vectors = infer(missing) ?: return@map emptyList()
             for ((i, input) in missing.withIndex()) {
                 vectors[i]?.let { recent[input] = it }
             }

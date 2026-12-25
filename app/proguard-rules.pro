@@ -101,3 +101,6 @@
 -dontwarn org.jsoup.**
 -dontwarn androidx.media3.**
 -dontwarn com.google.common.**
+
+# ONNX Runtime accesses its Java types from the native runtime.
+-keep class ai.onnxruntime.** { *; }

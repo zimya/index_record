@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.melonhu.indexrecord.logic.DistributionRange
 import com.melonhu.indexrecord.logic.StatsChartMetric
 import com.melonhu.indexrecord.logic.StatsWeekStart
+import com.melonhu.indexrecord.search.TextIndexMode
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -32,6 +33,9 @@ object RecordSettings {
     private const val APP_LANGUAGE = "app_language"
     private val _appLanguage = MutableStateFlow(AppLanguage.SYSTEM)
     val appLanguage = _appLanguage.asStateFlow()
+    private const val FAST_TEXT_INDEX = "fast_text_index"
+    private val _textIndexMode = MutableStateFlow(TextIndexMode.QUALITY)
+    internal val textIndexMode = _textIndexMode.asStateFlow()
     private const val SEMANTIC_AUTO_INDEX_MODE = "semantic_auto_index_mode"
     private val _semanticAutoIndexMode = MutableStateFlow(SemanticAutoIndexMode.OFF)
     val semanticAutoIndexMode = _semanticAutoIndexMode.asStateFlow()
@@ -68,6 +72,7 @@ object RecordSettings {
         _statsChartMetric.value = StatsChartMetric.fromStoredValue(prefs.all[STATS_CHART_METRIC])
         _statsWeekStart.value = StatsWeekStart.fromStoredValue(prefs.all[STATS_WEEK_START])
         _appLanguage.value = AppLanguage.fromCode(prefs.getString(APP_LANGUAGE, ""))
+        _textIndexMode.value = if (prefs.getBoolean(FAST_TEXT_INDEX, false)) TextIndexMode.FAST else TextIndexMode.QUALITY
         _semanticAutoIndexMode.value = SemanticAutoIndexMode.fromStoredValue(prefs.all[SEMANTIC_AUTO_INDEX_MODE])
         _imageAutoIndexMode.value = ImageAutoIndexMode.fromStoredValue(prefs.all[IMAGE_AUTO_INDEX_MODE])
         _semanticBackendMode.value = SemanticBackendMode.fromStoredValue(prefs.all[SEMANTIC_BACKEND_MODE])
@@ -132,6 +137,11 @@ object RecordSettings {
     fun setCollapseMultipleItems(enabled: Boolean) {
         prefs.edit().putBoolean(COLLAPSE_MULTIPLE_ITEMS, enabled).apply()
         _collapseMultipleItems.value = enabled
+    }
+
+    fun setFastTextIndex(enabled: Boolean) {
+        if (::prefs.isInitialized) prefs.edit().putBoolean(FAST_TEXT_INDEX, enabled).apply()
+        _textIndexMode.value = if (enabled) TextIndexMode.FAST else TextIndexMode.QUALITY
     }
 
     fun setSemanticAutoIndexMode(mode: SemanticAutoIndexMode) {

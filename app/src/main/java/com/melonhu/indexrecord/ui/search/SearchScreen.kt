@@ -105,6 +105,7 @@ import com.melonhu.indexrecord.ui.components.filterPlatformLabel
 import com.melonhu.indexrecord.ui.detail.DetailOverlayHost
 import com.melonhu.indexrecord.viewmodel.DetailNavigationViewModel
 import com.melonhu.indexrecord.viewmodel.SearchUiState
+import com.melonhu.indexrecord.ui.settings.FastIndexSwitch
 import com.melonhu.indexrecord.viewmodel.SearchViewModel
 import java.text.SimpleDateFormat
 import java.time.Instant
@@ -248,7 +249,7 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
                             ) {
                                 Text(
                                     text = if (isMissingModelError) {
-                                        stringResource(R.string.search_model_required_error)
+                                        stringResource(if (indexingState.textMode.isFast) R.string.fast_image_required else R.string.search_model_required_error)
                                     } else {
                                         uiState.searchError.orEmpty()
                                     },
@@ -424,6 +425,7 @@ internal fun SearchScreen(viewModel: SearchViewModel = viewModel()) {
         ) {
             IndexingProgressSheetContent(
                 state = indexingState,
+                onFastChanged = viewModel::setFastTextIndex,
                 onPause = viewModel::pauseIndexing,
                 onResume = viewModel::resumeIndexing,
                 onRetry = viewModel::retryFailedIndexing,
@@ -841,7 +843,7 @@ private fun IndexingProgressEntryButton(
                     tint = MaterialTheme.colorScheme.primary
                 )
                 Text(
-                    text = if (state.isModelReady) {
+                    text = if (state.isTextModelReady) {
                         stringResource(R.string.search_progress_ready_short)
                     } else {
                         stringResource(R.string.search_progress_model_needed_short)
@@ -857,6 +859,7 @@ private fun IndexingProgressEntryButton(
 @Composable
 private fun IndexingProgressSheetContent(
     state: SearchIndexingState,
+    onFastChanged: (Boolean) -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
     onRetry: () -> Unit,
@@ -873,6 +876,7 @@ private fun IndexingProgressSheetContent(
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 8.dp)
     ) {
         Row(
@@ -907,7 +911,7 @@ private fun IndexingProgressSheetContent(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(stringResource(R.string.search_index_pause))
                 }
-            } else if (state.isAnyWaitingForPolicy) {
+            } else if (state.isAnyWaitingForPolicy || (state.lastError != null && state.pendingTotalCount > 0)) {
                 FilledTonalButton(onClick = onResume) {
                     Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -924,6 +928,12 @@ private fun IndexingProgressSheetContent(
 
         Spacer(modifier = Modifier.height(14.dp))
 
+        FastIndexSwitch(state.textMode.isFast, onFastChanged)
+        if (state.isRunning && state.isAnyWaitingForPolicy) {
+            TextButton(onClick = onResume) {
+                Text(stringResource(R.string.search_index_start_manual))
+            }
+        }
         ModelDownloadCard(
             state = state,
             onStartDownload = onStartModelDownload,
@@ -935,12 +945,12 @@ private fun IndexingProgressSheetContent(
         Spacer(modifier = Modifier.height(16.dp))
 
         PipelineProgressRow(
-            title = stringResource(R.string.search_pipeline_text_semantic),
+            title = stringResource(if (state.textMode.isFast) R.string.fast_index_text else R.string.search_pipeline_text_semantic),
             statusSubtitle = when {
-                !state.isModelReady -> stringResource(R.string.search_pipeline_need_model)
+                !state.isTextModelReady -> stringResource(R.string.search_pipeline_need_model)
                 state.isPaused && state.pendingTextCount > 0 -> stringResource(R.string.search_pipeline_paused)
-                state.isModelInitializing && state.pendingTextCount > 0 -> stringResource(R.string.search_index_stage_loading_model)
-                state.isTextRunning -> runningBackendSubtitle(state.activeBackend)
+                !state.textMode.isFast && state.isModelInitializing && state.pendingTextCount > 0 -> stringResource(R.string.search_index_stage_loading_model)
+                state.isTextRunning -> runningBackendSubtitle(if (state.textMode.isFast) "CPU" else state.activeBackend)
                 state.isSemanticWaitingForPolicy && state.pendingTextCount > 0 ->
                     semanticWaitingSubtitle(state.autoIndexMode)
                 state.pendingTextCount == 0 -> stringResource(R.string.search_pipeline_done)
@@ -993,6 +1003,7 @@ private fun IndexingProgressSheetContent(
                     semanticWaitingSubtitle(state.autoIndexMode)
                 state.isWaitingForTextBeforeImageVec -> stringResource(R.string.search_pipeline_waiting_text)
                 state.pendingImageVecCount == 0 -> stringResource(R.string.search_pipeline_done)
+                state.isCpuVisionDeferred -> stringResource(R.string.fast_image_queued)
                 else -> stringResource(R.string.search_pipeline_waiting_download)
             },
             done = state.doneImageVecCount + state.failedImageVecCount,
@@ -1104,7 +1115,7 @@ private fun ModelDownloadCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = stringResource(R.string.search_model_section_title),
+                    text = stringResource(if (state.textMode.isFast) R.string.fast_image_model else R.string.search_model_section_title),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f)
@@ -1178,12 +1189,16 @@ private fun ModelDownloadCard(
             }
 
             val subtitle = when (dl.status) {
-                ModelDownloadStatus.NOT_DOWNLOADED -> stringResource(R.string.search_model_not_downloaded, totalText)
+                ModelDownloadStatus.NOT_DOWNLOADED -> stringResource(
+                    if (state.textMode.isFast) R.string.fast_image_download else R.string.search_model_not_downloaded, totalText
+                )
                 ModelDownloadStatus.DOWNLOADING -> stringResource(R.string.search_model_downloading, downloadedText, totalText)
                 ModelDownloadStatus.PAUSED -> stringResource(R.string.search_model_paused, downloadedText, totalText)
                 ModelDownloadStatus.VERIFYING -> stringResource(R.string.search_model_verifying)
                 ModelDownloadStatus.READY -> stringResource(R.string.search_model_ready, totalText)
-                ModelDownloadStatus.FAILED -> dl.errorMessage ?: stringResource(R.string.search_model_not_downloaded, totalText)
+                ModelDownloadStatus.FAILED -> dl.errorMessage ?: stringResource(
+                    if (state.textMode.isFast) R.string.fast_image_download else R.string.search_model_not_downloaded, totalText
+                )
             }
             Text(
                 text = subtitle,

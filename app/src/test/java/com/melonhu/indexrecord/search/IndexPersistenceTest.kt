@@ -76,6 +76,28 @@ class IndexPersistenceTest {
     }
 
     @Test
+    fun redownloadAfterEvictionPreservesRecognizedTextAndCountsEachImageOnce() {
+        SearchFtsStore(":memory:").use { db ->
+            db.upsertRecordLight(record.copy(imageUrls = listOf("https://a", "https://b")))
+            val (a, b) = db.nextPendingDownloadOrOcrImages(2)
+            db.markImageDownloaded(a.imageId, IndexStatus.DONE)
+            db.markImageOcrResult(a.imageId, a.recordId, "咖啡", IndexStatus.DONE)
+            db.markImageDownloaded(b.imageId, IndexStatus.DONE)
+            db.markImageDownloaded(a.imageId, IndexStatus.PENDING)
+            val counts = db.getIndexingCounts()
+            assertEquals(1, counts.pendingDownload)
+            assertEquals(1, counts.pendingOcr)
+            assertEquals(2, counts.pendingImages)
+            assertTrue(db.nextPendingVectorImages(2).none { it.imageId == a.imageId })
+            db.markImageDownloaded(a.imageId, IndexStatus.DONE)
+            db.markImageOcrResult(b.imageId, b.recordId, null, IndexStatus.FAILED)
+            assertEquals(1, db.getIndexingCounts().failedImages)
+            assertEquals(0, db.getIndexingCounts().pendingImages)
+            assertEquals(a.recordId, db.searchOcrExact("咖啡").single().recordId)
+        }
+    }
+
+    @Test
     fun failedChunkDoesNotStrandPendingSiblingsAndRetrySkipsSuccesses() {
         SearchFtsStore(":memory:").use { store ->
             val article = record.copy(bodyText = "长".repeat(900))

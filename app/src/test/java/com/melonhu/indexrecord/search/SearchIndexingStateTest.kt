@@ -2,6 +2,7 @@ package com.melonhu.indexrecord.search
 
 import com.melonhu.indexrecord.settings.ImageAutoIndexMode
 import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
+import com.melonhu.indexrecord.viewmodel.shouldRefreshSearch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -10,6 +11,29 @@ import org.junit.Test
 class SearchIndexingStateTest {
 
     private val readyModel = ModelDownloadState(status = ModelDownloadStatus.READY)
+
+    @Test
+    fun activeQueryRefreshesOnSwitchFirstHitAndCompletionButNotEveryBatch() {
+        val text = setOf(SearchMatchSource.TEXT_SEMANTIC)
+        val ocr = setOf(SearchMatchSource.OCR_EXACT)
+        val visual = setOf(SearchMatchSource.IMAGE_VISUAL)
+        val old = SearchIndexingState(pendingTextCount = 96, pendingOcrCount = 20)
+        val fast = old.copy(textMode = TextIndexMode.FAST)
+        val first = fast.copy(doneTextCount = 16, pendingTextCount = 80)
+        val next = first.copy(doneTextCount = 32, pendingTextCount = 64)
+        val done = next.copy(doneTextCount = 96, pendingTextCount = 0)
+        assertTrue(fast.shouldRefreshSearch(old, text))
+        assertFalse(fast.shouldRefreshSearch(old, ocr))
+        assertTrue(first.shouldRefreshSearch(fast, text))
+        assertFalse(next.shouldRefreshSearch(first, text))
+        assertTrue(done.shouldRefreshSearch(next, text))
+        assertFalse(done.shouldRefreshSearch(next, visual))
+        assertTrue(done.copy(doneOcrCount = 20, pendingOcrCount = 0).shouldRefreshSearch(done, ocr))
+        val gemma = done.copy(modelDownloadState = readyModel)
+        assertFalse(gemma.shouldRefreshSearch(done, text))
+        assertTrue(gemma.shouldRefreshSearch(done, visual))
+        assertTrue(gemma.copy(doneImageVecCount = 1).shouldRefreshSearch(gemma, visual))
+    }
 
     @Test
     fun defaultStateIsAutoIndexOffAndCannotRunSemantic() {

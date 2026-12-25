@@ -50,6 +50,9 @@ private fun historyMetadataFields(raw: String, platform: String, zone: ZoneId): 
             value.isJsonObject -> {
                 if (value.asJsonObject.size() == 0 && path.isNotEmpty()) fields[path] = "空对象"
                 value.asJsonObject.entrySet().sortedBy { it.key }.forEach { (key, child) ->
+                    // Hide internal declarative `_std` envelope from user-facing history diffs so
+                    // comparing pre-upgrade legacy snapshots against new plugin snapshots stays clean.
+                    if (path.isEmpty() && key == "_std") return@forEach
                     flatten(child, path + key, key)
                 }
             }
@@ -90,14 +93,16 @@ private val isoTimeKeys = setOf("created_at", "updated_at", "edited_at", "create
 
 private fun historyMetadataValue(key: String, value: String, platform: String, zone: ZoneId): String {
     if (key == "content_format") return historyBodyFormat(value)
-    // Zhihu copies API seconds unchanged; Reddit normalizes editedAt to epoch milliseconds.
-    val seconds = platform == "zhihu" && key in secondTimeKeys
-    val milliseconds = (platform == "reddit" && key == "edited_at") || key.endsWith("_at_ms")
+    val numeric = value.toLongOrNull()
+    val seconds = (platform == "zhihu" && key in secondTimeKeys) ||
+        (key in secondTimeKeys && numeric != null && numeric in 1_000_000_000L..9_999_999_999L)
+    val milliseconds = ((platform == "reddit" && key == "edited_at") || key.endsWith("_at_ms") ||
+        (key in isoTimeKeys && numeric != null && numeric >= 1_000_000_000_000L))
     if (seconds || milliseconds || key in isoTimeKeys) {
         val instant = runCatching {
             when {
-                seconds -> Instant.ofEpochSecond(value.toLong())
-                milliseconds && value.toLongOrNull() != null -> Instant.ofEpochMilli(value.toLong())
+                seconds && numeric != null -> Instant.ofEpochSecond(numeric)
+                milliseconds && numeric != null -> Instant.ofEpochMilli(numeric)
                 else -> Instant.parse(value)
             }
         }.getOrNull()
@@ -143,7 +148,7 @@ private val historyMetadataLabels = mapOf(
     "subject_type" to "条目类型", "topic_id" to "话题标识", "review_id" to "长评标识", "status_id" to "动态标识", "note_id" to "日记标识",
     "group_name" to "小组名称", "group_id" to "小组标识", "topics" to "话题", "tags" to "标签",
     "thread_id" to "帖子标识", "thread_title" to "帖子标题", "post_id" to "帖子标识",
-    "forum_name" to "贴吧名称", "forum_id" to "贴吧标识", "floor" to "楼层", "sub_floor" to "楼中楼层",
+    "forum_name" to "版块/社区名称", "forum_id" to "版块/社区标识", "floor" to "楼层", "sub_floor" to "楼中楼层",
     "floor_post_id" to "所属楼层标识", "reply_to_name" to "回复对象", "reply_to_id" to "回复对象标识",
     "reply_to_post_id" to "回复帖子标识", "parent_comment_id" to "父评论标识", "ref_comment_id" to "引用评论标识",
     "tweet_id" to "推文标识", "conversation_id" to "会话标识", "in_reply_to_status_id" to "回复推文标识",

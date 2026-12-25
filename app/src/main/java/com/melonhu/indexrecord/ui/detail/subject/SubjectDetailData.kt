@@ -12,7 +12,7 @@ import com.melonhu.indexrecord.viewmodel.DoubanSubjectViewModel
 @Composable
 internal fun rememberSubjectDetailViewModel(record: UniversalRecord): DoubanSubjectViewModel {
     val viewModel: DoubanSubjectViewModel = viewModel(
-        key = "douban-subject:${record.platformId}",
+        key = "subject:${record.platform}:${record.platformId}",
         factory = object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T =

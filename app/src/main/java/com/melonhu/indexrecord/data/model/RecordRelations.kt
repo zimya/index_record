@@ -1,5 +1,8 @@
 package com.melonhu.indexrecord.data.model
 
+import com.google.gson.JsonParser
+import com.melonhu.indexrecord.legacy.LegacyRecordCompat
+
 /** Relation semantics, not a generic 'parent': each kind has its own navigation/missing policy. */
 internal sealed interface RecordRelation {
     val target: RecordIdentity
@@ -17,29 +20,31 @@ internal enum class RelatedTargetState {
     MISSING
 }
 
-/** The storage boundary is the only place that interprets the overloaded parentId column. */
+/** The storage boundary interprets relationKind first, then `_std.relation_kind`, then legacy rules. */
 internal fun RecordContent.directRelation(): RecordRelation? {
-
     if (parentId.isBlank()) return null
     val target = RecordIdentity.of(platform, parentId)
-    return when {
-        platform == "zhihu" && recordType == "answer" && parentId.startsWith("zhihu_question_") ->
-            RecordRelation.AnswerToQuestion(target)
-        platform == "coolapk" && recordType == "answer" && parentId.startsWith("coolapk_question_") ->
-            RecordRelation.AnswerToQuestion(target)
-        platform == "douban" && recordType != "comment" && parentId.startsWith("douban_") ->
-            RecordRelation.BelongsToSubject(target)
-        platform == "tieba" && recordType == "floor" -> RecordRelation.FloorInThread(target)
-        platform == "bilibili" && recordType == "comment" -> BilibiliTopic.fromCommentId(platformId)
-            ?.takeIf { parentId != platformId && (parentId == it.parentId || it.ownsCommentId(parentId)) }
-            ?.let { RecordRelation.ReplyTo(target) }
-        platform == "netease" && recordType == "comment" -> NeteaseThread.fromCommentId(platformId)
-            ?.takeIf { parentId != platformId && (parentId == it.parentId || it.ownsCommentId(parentId)) }
-            ?.let { RecordRelation.ReplyTo(target) }
-        recordType == "comment" -> RecordRelation.ReplyTo(target)
-        platform in setOf("weibo", "threads", "bluesky") -> RecordRelation.ReferencesContent(target)
-        else -> null
+
+    val declaredKind = relationKind?.trim()?.lowercase()?.takeIf { it.isNotBlank() && it != "none" }
+        ?: runCatching {
+            if (!extraMetadata.contains("\"_std\"")) null
+            else JsonParser.parseString(extraMetadata).asJsonObject
+                .getAsJsonObject("_std")
+                ?.get("relation_kind")
+                ?.takeIf { it.isJsonPrimitive }
+                ?.asString
+                ?.trim()
+                ?.lowercase()
+        }.getOrNull()
+
+    when (declaredKind) {
+        "answer_to_question" -> return RecordRelation.AnswerToQuestion(target)
+        "reply_to" -> return RecordRelation.ReplyTo(target)
+        "belongs_to_subject" -> return RecordRelation.BelongsToSubject(target)
+        "floor_in_thread" -> return RecordRelation.FloorInThread(target)
+        "references_content" -> return RecordRelation.ReferencesContent(target)
     }
+    return LegacyRecordCompat.inferLegacyRelation(this, target)
 }
 
 internal fun RecordContent.replyTarget(): RecordIdentity? =

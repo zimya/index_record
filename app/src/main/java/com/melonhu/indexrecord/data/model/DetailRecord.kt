@@ -19,20 +19,25 @@ internal data class DetailRecord(
     override val publishTime: Long = 0,
     override val captureTime: Long = 0,
     override val extraMetadata: String = "{}",
-    override val contentFormat: String = RecordBodyFormat.PLAIN_TEXT.storageValue
+    override val contentFormat: String = RecordBodyFormat.PLAIN_TEXT.storageValue,
+    override val canonicalId: String? = null,
+    override val rootId: String? = null,
+    override val relationKind: String? = null
 ) : RecordContent {
-    val identity: RecordIdentity get() = RecordIdentity.of(platform, platformId)
+    val identity: RecordIdentity get() = RecordIdentity.of(platform, platformId, canonicalId)
 }
 
 internal fun UniversalRecord.toDetailRecord(): DetailRecord = DetailRecord(
     id, platform, recordType, sourceApp, platformId, title, content, authorId, authorName,
-    authorAvatar, sourceUrl, parentId, publishTime, captureTime, extraMetadata, contentFormat
+    authorAvatar, sourceUrl, parentId, publishTime, captureTime, extraMetadata, contentFormat,
+    canonicalId, rootId, relationKind
 )
 
 /** Convert only at navigation or storage boundaries, never to render content. */
 internal fun RecordContent.toEntity(): UniversalRecord = UniversalRecord(
     id, platform, recordType, sourceApp, platformId, title, content, authorId, authorName,
-    authorAvatar, sourceUrl, parentId, publishTime, captureTime, extraMetadata, contentFormat
+    authorAvatar, sourceUrl, parentId, publishTime, captureTime, extraMetadata, contentFormat,
+    canonicalId, rootId, relationKind
 )
 
 internal fun <T> immutableList(values: Iterable<T>): List<T> =

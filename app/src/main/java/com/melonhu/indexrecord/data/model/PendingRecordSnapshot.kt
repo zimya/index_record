@@ -16,7 +16,15 @@ data class PendingRecordSnapshot(
     @Index var createdAt: Long = 0
 )
 
-internal fun PendingRecordSnapshot.toSnapshot(): RecordSnapshot = RecordSnapshot(
-    key = key, platform = "reddit", identityId = RecordIdentity.of("reddit", platformId).contentId,
-    captureTime = captureTime, recordJson = recordJson
-)
+internal fun PendingRecordSnapshot.toSnapshot(): RecordSnapshot {
+    val decoded = runCatching { decodeSnapshotRecord(recordJson) }.getOrNull()
+    val resolvedPlatform = decoded?.platform?.takeIf { it.isNotBlank() } ?: "reddit"
+    val resolvedIdentity = decoded?.identity?.contentId ?: RecordIdentity.of(resolvedPlatform, platformId).contentId
+    return RecordSnapshot(
+        key = key,
+        platform = resolvedPlatform,
+        identityId = resolvedIdentity,
+        captureTime = captureTime,
+        recordJson = recordJson
+    )
+}

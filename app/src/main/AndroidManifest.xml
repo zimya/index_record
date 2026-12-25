@@ -6,30 +6,14 @@
     <uses-permission
         android:name="android.permission.REQUEST_INSTALL_PACKAGES"
     />
+    <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <!-- 关键：声明 SDK 版本 -->
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
     <queries>
-        <package android:name="com.zhihu.android" />
-        <package android:name="com.douban.frodo" />
-        <package android:name="com.baidu.tieba" />
-        <package android:name="com.twitter.android" />
-        <package android:name="com.instagram.barcelona" />
-        <package android:name="com.reddit.frontpage" />
-        <package android:name="com.sina.weibo" />
-        <package android:name="com.weico.international" />
-        <package android:name="com.coolapk.market" />
-        <package android:name="com.hupu.games" />
-        <package android:name="com.max.xiaoheihe" />
-        <package android:name="xyz.blueskyweb.app" />
-        <package android:name="gov.pianzong.androidnga" />
-        <package android:name="tv.danmaku.bili" />
-        <package android:name="com.bilibili.app.in" />
-        <package android:name="com.example.piliplus" />
-        <package android:name="com.github.zly2006.zhplus" />
-        <package android:name="com.github.zly2006.zhplus.lite" />
-        <package android:name="com.huanchengfly.tieba.post" />
-        <package android:name="com.netease.cloudmusic" />
+        <intent>
+            <action android:name="com.melonhu.indexrecord.action.PLUGIN_SERVICE" />
+        </intent>
     </queries>
 
     <application
@@ -172,20 +156,7 @@
             </intent-filter>
         </service>
 
-        <meta-data android:name="xposedmodule" android:value="true" />
-
-        <meta-data
-            android:name="xposedscope"
-            android:resource="@array/xposed_scope"
-        />
-
-        <meta-data
-            android:name="xposeddescription"
-            android:value="记录知乎、豆瓣、X、Threads、Reddit 和百度贴吧的浏览内容"
-        />
-
-        <meta-data android:name="xposedminversion" android:value="102" />
-        <!-- exported=true 允许外部进程（Zhihu）访问 -->
+        <!-- exported=true 允许外部插件与已授权目标进程同步数据 -->
         <provider
             android:name=".provider.HookDataProvider"
             android:authorities="com.melonhu.indexrecord.provider"

@@ -1,12 +1,9 @@
 package com.melonhu.indexrecord.logic
 
-import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.data.model.RecordSnapshot
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.toRecord
-import com.melonhu.indexrecord.parser.ParseResult
-import com.melonhu.indexrecord.parser.ParseDiagnostic
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -22,6 +19,7 @@ class CaptureHistoryTest {
             rows[snapshot.key] = snapshot.copy()
         }
     }
+
     private class Repository(val current: MemoryRecordRepository = MemoryRecordRepository()) : RecordRepository by current {
         override val history = History()
         override fun put(record: UniversalRecord) {
@@ -29,14 +27,12 @@ class CaptureHistoryTest {
             current.put(record)
         }
     }
-    private object Policy : CapturePolicy {
-        override fun canHandle(raw: RawData, cleanUrl: String) = true
-        override fun parse(raw: RawData, cleanUrl: String): ParsedCapture = error("unused")
-    }
+
     private fun record(id: String = "p", time: Long = 10) = UniversalRecord(
         platform = "test", platformId = id, content = "parsed", captureTime = time
     )
-    private fun processing() = CaptureProcessing(listOf(Policy))
+
+    private fun processing() = CaptureProcessing(contextProvider = { null })
 
     @Test fun capturesFreezeBeforeCompletionMergeAndAfterPutWhileIndexRemainsMutable() {
         val repository = Repository()
@@ -50,7 +46,7 @@ class CaptureHistoryTest {
         }
         val persistence = RecordPersistence(repository, platforms = mapOf("test" to platform))
         val rawRecord = record().copy(content = "")
-        val capture = ParsedCapture(1, listOf(rawRecord), Policy)
+        val capture = ParsedCapture(1, listOf(rawRecord))
         val processing = processing()
         val completed = processing.complete(capture, persistence)
         assertTrue(repository.history.rows.isEmpty())
@@ -75,7 +71,7 @@ class CaptureHistoryTest {
         val repository = Repository()
         fun run(rawId: Long, records: List<UniversalRecord>): LongArray {
             val persistence = RecordPersistence(repository)
-            val capture = ParsedCapture(rawId, records, Policy,
+            val capture = ParsedCapture(rawId, records,
                 result = ParseResult.Partial(records, listOf(ParseDiagnostic("test", "one fragment failed"))))
             val processing = processing()
             return processing.persist(listOf(processing.complete(capture, persistence)), persistence)
@@ -93,7 +89,7 @@ class CaptureHistoryTest {
         val repository = Repository()
         val persistence = RecordPersistence(repository)
         val processing = processing()
-        val capture = processing.complete(ParsedCapture(1, listOf(record(), record()), Policy), persistence)
+        val capture = processing.complete(ParsedCapture(1, listOf(record(), record())), persistence)
         processing.persist(listOf(capture), persistence)
         processing.persist(listOf(capture), persistence)
         assertEquals(2, repository.history.rows.size)
@@ -123,32 +119,15 @@ class CaptureHistoryTest {
         assertEquals("before repair", backup.toRecord().content)
     }
 
-    @Test fun rejectedRecordsAndFailedCapturesDoNotCreateHistory() {
+    @Test fun failedCapturesDoNotCreateHistory() {
         val repository = Repository()
         val persistence = RecordPersistence(repository)
-        val reject = object : CapturePolicy by Policy {
-            override fun admit(capture: ParsedCapture): List<UniversalRecord> = emptyList()
-        }
         val processing = processing()
-        val capture = processing.complete(ParsedCapture(1, listOf(record()), reject), persistence)
-        assertArrayEquals(longArrayOf(1), processing.persist(listOf(capture), persistence))
-        assertTrue(repository.history.rows.isEmpty())
-        val failed = processing.complete(ParsedCapture(2, emptyList(), Policy,
-            result = ParseResult.failure("test", IllegalArgumentException("malformed"))), persistence)
+        val failed = processing.complete(
+            ParsedCapture(2, emptyList(), result = ParseResult.failure("test", IllegalArgumentException("malformed"))),
+            persistence
+        )
         assertArrayEquals(longArrayOf(), processing.persist(listOf(failed), persistence))
         assertTrue(repository.history.rows.isEmpty())
-    }
-
-    @Test fun admissionEnrichmentDoesNotReplaceTheOriginalParsedPayload() {
-        val repository = Repository()
-        val persistence = RecordPersistence(repository)
-        val enriching = object : CapturePolicy by Policy {
-            override fun admit(capture: ParsedCapture) = capture.records.map { it.copy(content = "staged merge") }
-        }
-        val processing = processing()
-        val capture = processing.complete(ParsedCapture(1, listOf(record()), enriching), persistence)
-        processing.persist(listOf(capture), persistence)
-        assertEquals("parsed", repository.history.rows.values.single().toRecord().content)
-        assertEquals("staged merge", repository.find("p")!!.content)
     }
 }

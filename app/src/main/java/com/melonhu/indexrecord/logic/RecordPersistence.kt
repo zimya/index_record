@@ -11,26 +11,24 @@ import com.melonhu.indexrecord.data.model.RecordSnapshot_
 import com.melonhu.indexrecord.data.model.PendingRecordSnapshot
 import com.melonhu.indexrecord.data.model.PendingRecordSnapshot_
 import com.melonhu.indexrecord.data.model.encodeSnapshotRecord
+import com.melonhu.indexrecord.data.model.isAuxiliaryNoSnapshot
 import com.melonhu.indexrecord.data.model.toSnapshot
 import com.melonhu.indexrecord.data.model.identity
 import com.melonhu.indexrecord.data.model.legacySnapshotKey
 import com.melonhu.indexrecord.data.model.recordSnapshot
 import java.util.UUID
 import com.melonhu.indexrecord.data.model.UniversalRecord_
-import com.melonhu.indexrecord.parser.reddit.RedditRelations
-import com.melonhu.indexrecord.parser.reddit.RedditReadVisit
-import com.melonhu.indexrecord.parser.threads.ThreadsRelations
-import com.melonhu.indexrecord.parser.bluesky.BlueskyRelations
-import com.melonhu.indexrecord.parser.tieba.TiebaRelations
-import com.melonhu.indexrecord.parser.zhihu.ZhihuQuestionParser
-import com.melonhu.indexrecord.parser.zhihu.ZhihuRelations
+import com.melonhu.indexrecord.plugin.PluginRecordPatchDto
 
 /** Merge/link reads observe preceding writes; only parse-field completion uses the pre-write chunk view. */
 internal interface RecordRepository {
     fun find(platformId: String): UniversalRecord?
+    fun findByCanonicalId(canonicalId: String): UniversalRecord? = null
     fun children(parentId: String): List<UniversalRecord>
     fun firstChild(parentId: String): UniversalRecord? = children(parentId).firstOrNull()
-    fun unboundZhihuAnswers(): List<UniversalRecord>
+    fun unboundZhihuAnswers(): List<UniversalRecord> = findUnbound("zhihu", "answer")
+    fun findUnbound(platform: String, recordType: String): List<UniversalRecord> =
+        if (platform == "zhihu" && recordType == "answer") unboundZhihuAnswers() else emptyList()
     fun findIds(platformIds: List<String>): List<UniversalRecord>
     fun put(record: UniversalRecord)
     val history: RecordSnapshotStorage? get() = null
@@ -44,11 +42,15 @@ internal interface RecordSnapshotStorage {
     fun findRedditVisit(key: String): RecordSnapshot? = null
     fun hasRedditPostSource(identity: RecordIdentity, sourceKey: String): Boolean = false
     fun redditVisitsNear(identity: RecordIdentity, time: Long): List<RecordSnapshot> = emptyList()
+    fun findDeferredVisit(key: String): RecordSnapshot? = findRedditVisit(key)
+    fun hasDeferredVisitSource(identity: RecordIdentity, sourceKey: String): Boolean = hasRedditPostSource(identity, sourceKey)
+    fun deferredVisitsNear(identity: RecordIdentity, prefix: String, time: Long): List<RecordSnapshot> =
+        if (prefix == REDDIT_VISIT_KEY_PREFIX) redditVisitsNear(identity, time) else emptyList()
     fun findPending(key: String): PendingRecordSnapshot? = null
     fun putPending(snapshot: PendingRecordSnapshot) {}
     fun pending(): List<PendingRecordSnapshot> = emptyList()
     fun pendingFor(identity: RecordIdentity): List<PendingRecordSnapshot> =
-        if (identity.platform == "reddit") pending().filter { it.platformId in identity.storageIds() } else emptyList()
+        pending().filter { it.platformId in identity.storageIds() }
     fun removePending(snapshot: PendingRecordSnapshot) {}
 }
 
@@ -61,7 +63,6 @@ private class ObjectBoxSnapshotStorage(private val box: Box<RecordSnapshot>) : R
     override fun putPending(snapshot: PendingRecordSnapshot) { pendingBox.put(snapshot) }
     override fun pending(): List<PendingRecordSnapshot> = pendingBox.all
     override fun pendingFor(identity: RecordIdentity): List<PendingRecordSnapshot> {
-        if (identity.platform != "reddit") return emptyList()
         val query = pendingBox.query().`in`(PendingRecordSnapshot_.platformId,
             identity.storageIds().toTypedArray(), CASE_SENSITIVE).build()
         return try { query.find() } finally { query.close() }
@@ -80,20 +81,25 @@ private class ObjectBoxSnapshotStorage(private val box: Box<RecordSnapshot>) : R
             .equal(RecordSnapshot_.identityId, identity.contentId, CASE_SENSITIVE).build()
         return try { query.count() > 0 } finally { query.close() }
     }
-    override fun findRedditVisit(key: String): RecordSnapshot? {
+    override fun findRedditVisit(key: String): RecordSnapshot? = findDeferredVisit(key)
+    override fun findDeferredVisit(key: String): RecordSnapshot? {
         val query = box.query().startsWith(RecordSnapshot_.key, "$key:source:", CASE_SENSITIVE).build()
         return try { query.findFirst() } finally { query.close() }
     }
-    override fun hasRedditPostSource(identity: RecordIdentity, sourceKey: String): Boolean {
-        val query = box.query().equal(RecordSnapshot_.platform, "reddit", CASE_SENSITIVE)
+    override fun hasRedditPostSource(identity: RecordIdentity, sourceKey: String): Boolean =
+        hasDeferredVisitSource(identity, sourceKey)
+    override fun hasDeferredVisitSource(identity: RecordIdentity, sourceKey: String): Boolean {
+        val query = box.query().equal(RecordSnapshot_.platform, identity.platform, CASE_SENSITIVE)
             .equal(RecordSnapshot_.identityId, identity.contentId, CASE_SENSITIVE)
             .endsWith(RecordSnapshot_.key, ":source:$sourceKey", CASE_SENSITIVE).build()
         return try { query.count() > 0 } finally { query.close() }
     }
-    override fun redditVisitsNear(identity: RecordIdentity, time: Long): List<RecordSnapshot> {
-        val query = box.query().equal(RecordSnapshot_.platform, "reddit", CASE_SENSITIVE)
+    override fun redditVisitsNear(identity: RecordIdentity, time: Long): List<RecordSnapshot> =
+        deferredVisitsNear(identity, REDDIT_VISIT_KEY_PREFIX, time)
+    override fun deferredVisitsNear(identity: RecordIdentity, prefix: String, time: Long): List<RecordSnapshot> {
+        val query = box.query().equal(RecordSnapshot_.platform, identity.platform, CASE_SENSITIVE)
             .equal(RecordSnapshot_.identityId, identity.contentId, CASE_SENSITIVE)
-            .startsWith(RecordSnapshot_.key, REDDIT_VISIT_KEY_PREFIX, CASE_SENSITIVE)
+            .startsWith(RecordSnapshot_.key, prefix, CASE_SENSITIVE)
             .between(RecordSnapshot_.captureTime, time - REDDIT_LEGACY_VISIT_WINDOW, time + REDDIT_LEGACY_VISIT_WINDOW).build()
         return try { query.find() } finally { query.close() }
     }
@@ -123,7 +129,7 @@ internal fun archiveLegacyIndexForIdentity(
 ) {
     if (history.hasIdentity(identity)) return
     for (old in repository.findIds(identity.storageIds().toList()).filter { it.identity == identity }) {
-        if (ZhihuQuestionParser.isAuxiliaryQuestion(old)) continue
+        if (isAuxiliaryNoSnapshot(old)) continue
         val key = legacySnapshotKey(old)
         if (!history.contains(key)) history.append(recordSnapshot(key, old, legacy = true))
     }
@@ -144,6 +150,11 @@ internal class ObjectBoxRecordRepository(private val box: Box<UniversalRecord>) 
         val query = box.query().equal(UniversalRecord_.platformId, platformId, CASE_SENSITIVE).build()
         return try { query.findFirst() } finally { query.close() }
     }
+    override fun findByCanonicalId(canonicalId: String): UniversalRecord? {
+        if (canonicalId.isBlank()) return null
+        val query = box.query().equal(UniversalRecord_.canonicalId, canonicalId, CASE_SENSITIVE).build()
+        return try { query.findFirst() } finally { query.close() }
+    }
     override fun children(parentId: String): List<UniversalRecord> {
         val query = box.query().equal(UniversalRecord_.parentId, parentId, CASE_SENSITIVE).build()
         return try { query.find() } finally { query.close() }
@@ -152,12 +163,13 @@ internal class ObjectBoxRecordRepository(private val box: Box<UniversalRecord>) 
         val query = box.query().equal(UniversalRecord_.parentId, parentId, CASE_SENSITIVE).build()
         return try { query.findFirst() } finally { query.close() }
     }
-    override fun unboundZhihuAnswers(): List<UniversalRecord> {
-        val query = box.query().equal(UniversalRecord_.platform, "zhihu", CASE_SENSITIVE)
-            .equal(UniversalRecord_.recordType, "answer", CASE_SENSITIVE)
+    override fun findUnbound(platform: String, recordType: String): List<UniversalRecord> {
+        val query = box.query().equal(UniversalRecord_.platform, platform, CASE_SENSITIVE)
+            .equal(UniversalRecord_.recordType, recordType, CASE_SENSITIVE)
             .equal(UniversalRecord_.parentId, "", CASE_SENSITIVE).build()
         return try { query.find() } finally { query.close() }
     }
+    override fun unboundZhihuAnswers(): List<UniversalRecord> = findUnbound("zhihu", "answer")
     override fun findIds(platformIds: List<String>): List<UniversalRecord> {
         if (platformIds.isEmpty()) return emptyList()
         val query = box.query().`in`(UniversalRecord_.platformId, platformIds.distinct().toTypedArray(), CASE_SENSITIVE).build()
@@ -206,6 +218,10 @@ internal interface CompletionEvidence {
 /** Process-lifetime collaborators own their completion state, independently of database rollback. */
 internal class RecordPersistenceContext {
     internal val platforms: Map<String, PlatformPersistence> = defaultPersistencePlatforms()
+
+    fun clearCaches() {
+        (platforms["douban"] as? DoubanPersistence)?.clearCache()
+    }
 }
 
 internal enum class ImportRecordOutcome { INSERTED, MERGED, UNCHANGED }
@@ -237,10 +253,23 @@ internal class RecordPersistence(
         persistCompleted(record, captured)
     }
 
-    fun captureRedditPostVisits(rawId: Long, records: List<UniversalRecord>, visits: List<RedditReadVisit>, now: Long) {
+    fun captureDeferredVisits(rawId: Long, records: List<UniversalRecord>, visits: List<DeferredReadVisit>, now: Long) {
         repository.history?.let { history ->
-            RedditPostHistory(history) { archiveLegacyIndex(it, repository, history) }.accept(rawId, records, visits, now)
+            DeferredVisitCorrelator(
+                history = history,
+                beforeAppend = { archiveLegacyIndex(it, repository, history) },
+                onAdmitted = { updateIndex(it.copy(id = 0L)) }
+            ).accept(rawId, records, visits, now)
         }
+    }
+
+    fun captureRedditPostVisits(rawId: Long, records: List<UniversalRecord>, visits: List<RedditReadVisit>, now: Long) {
+        captureDeferredVisits(
+            rawId = rawId,
+            records = records,
+            visits = visits.map { DeferredReadVisit("reddit", it.postId, it.token, it.captureTime) },
+            now = now
+        )
     }
 
     /** Comments retain per-capture history; main posts use one snapshot per detail visit. */
@@ -294,20 +323,100 @@ internal class RecordPersistence(
         updateIndex(record)
     }
 
+    fun applyPatch(patch: PluginRecordPatchDto) {
+        val targets: List<UniversalRecord> = when {
+            patch.platformId.isNotBlank() -> listOfNotNull(
+                repository.find(patch.platformId) ?: repository.findByCanonicalId(patch.platformId)
+            )
+            patch.matchParentId.isNotBlank() -> repository.children(patch.matchParentId).filter {
+                patch.matchRecordType.isBlank() || it.recordType == patch.matchRecordType
+            }
+            patch.matchRecordType.isNotBlank() && patch.matchExtraKey.isNotBlank() -> {
+                repository.findUnbound(patch.platform, patch.matchRecordType).filter { rec ->
+                    val actual = runCatching { metadata(rec).text(patch.matchExtraKey) }.getOrDefault("")
+                    actual == patch.matchExtraValue
+                }
+            }
+            else -> emptyList()
+        }
+        val extraToMerge = patch.mergeExtraJson?.takeIf { it.isNotBlank() }?.let { raw ->
+            runCatching { JsonParser.parseString(raw).asJsonObject }.getOrNull()
+        }
+        for (existing in targets) {
+            if (patch.platform.isNotBlank() && existing.platform != patch.platform) continue
+            var modified = false
+            if (!patch.setTitle.isNullOrBlank() && existing.title != patch.setTitle) {
+                existing.title = patch.setTitle
+                modified = true
+            } else if (!patch.fillMissingTitle.isNullOrBlank() && existing.title.isBlank()) {
+                existing.title = patch.fillMissingTitle
+                modified = true
+            }
+            if (!patch.setParentId.isNullOrBlank() && existing.parentId != patch.setParentId) {
+                existing.parentId = patch.setParentId
+                modified = true
+            } else if (!patch.fillMissingParentId.isNullOrBlank() && existing.parentId.isBlank()) {
+                existing.parentId = patch.fillMissingParentId
+                modified = true
+            }
+            if (extraToMerge != null && extraToMerge.size() > 0) {
+                val base = runCatching { metadata(existing) }.getOrElse { JsonObject() }
+                val beforeJson = base.toString()
+                for ((k, v) in extraToMerge.entrySet()) {
+                    if (k == "_std" && v.isJsonObject) {
+                        val mergedStd = base.getAsJsonObject("_std")?.deepCopy() ?: JsonObject()
+                        mergeStdJsonObject(
+                            existingStd = mergedStd,
+                            incomingStd = v.asJsonObject,
+                            keptOldFullBody = false,
+                            preserveNonAuxiliary = false,
+                            upgradedFromAuxiliary = false
+                        )
+                        base.add("_std", mergedStd)
+                    } else if (!isJsonValueEmpty(v)) {
+                        base.add(k, v.deepCopy())
+                    }
+                }
+                val afterJson = base.toString()
+                if (afterJson != beforeJson) {
+                    existing.extraMetadata = afterJson
+                    modified = true
+                }
+            }
+            if (modified) {
+                repository.put(existing)
+            }
+        }
+    }
+
     /** Must run in the caller's raw-delete transaction. Completion/merge/afterPut never own the payload. */
     fun persistCompleted(
         record: UniversalRecord,
         captured: UniversalRecord = record.copy(),
-        captureKey: String = "capture:${UUID.randomUUID()}"
+        captureKey: String = "capture:${UUID.randomUUID()}",
+        upsertOnly: Boolean = false
     ) {
         val platform = platforms[record.platform] ?: DefaultPersistence
-        if (platform.shouldSnapshot(record, captured)) {
+        val deferredVisit = isDeferredVisitRecord(record) || isDeferredVisitRecord(captured)
+        val effectiveUpsertOnly = upsertOnly || deferredVisit
+        val allowSnapshot = if (isAuxiliaryNoSnapshot(record) || isAuxiliaryNoSnapshot(captured)) {
+            false
+        } else {
+            platform.shouldSnapshot(record, captured)
+        }
+        if (!effectiveUpsertOnly && allowSnapshot) {
             repository.history?.let { history ->
                 if (!history.contains(captureKey)) {
                     archiveLegacyIndex(captured, repository, history)
                     history.append(recordSnapshot(captureKey, captured))
                 }
             }
+        }
+        // For DEFERRED_CORRELATE records (e.g. Reddit READ mode), do not create a brand-new index row
+        // for unread feed previews before DeferredVisitCorrelator admits a real visit; still enrich
+        // already-indexed records when updated payloads arrive.
+        if (deferredVisit && repository.find(record.platformId) == null) {
+            return
         }
         updateIndex(record)
     }
@@ -345,10 +454,30 @@ internal class RecordPersistence(
     }
 
     private fun mergeFields(platform: PlatformPersistence, older: UniversalRecord, target: UniversalRecord) {
-        platform.mergeBody(older, target)
+        val oldAux = isAuxiliaryNoSnapshot(older)
+        val newAux = isAuxiliaryNoSnapshot(target)
+        val preserveNonAuxiliary = !oldAux && newAux
+        val upgradedFromAuxiliary = oldAux && !newAux
+
+        val policy = if (preserveNonAuxiliary) {
+            declaredMergePolicy(older)
+        } else {
+            declaredMergePolicy(target) ?: declaredMergePolicy(older)
+        }
+        val hasStd = hasStdMetadata(older) || hasStdMetadata(target)
+        val bodyResult = applyDeclarativeMergeBody(policy, older, target, preserveNonAuxiliary)
+        if (!bodyResult.handled) {
+            platform.mergeBody(older, target)
+        }
+        if (preserveNonAuxiliary && older.sourceUrl.isNotBlank()) {
+            target.sourceUrl = older.sourceUrl
+        }
         if (target.parentId.isBlank()) target.parentId = older.parentId
+        if (target.canonicalId.isNullOrBlank()) target.canonicalId = older.canonicalId
+        if (target.rootId.isNullOrBlank()) target.rootId = older.rootId
+        if (target.relationKind.isNullOrBlank()) target.relationKind = older.relationKind
         if (target.title.isBlank()) target.title = older.title
-        if (platform.preserveGenericContent && (target.content.isBlank() || (target.recordType == "subject" && target.content == target.title))) {
+        if ((bodyResult.handled || platform.preserveGenericContent) && (target.content.isBlank() || (target.recordType == "subject" && target.content == target.title))) {
             if (older.content.isNotBlank() && !(older.recordType == "subject" && older.content == older.title)) {
                 target.content = older.content
                 target.contentFormat = older.contentFormat
@@ -361,8 +490,314 @@ internal class RecordPersistence(
         if (target.sourceApp.isNullOrBlank() && !older.sourceApp.isNullOrBlank()) target.sourceApp = older.sourceApp
         target.publishTime = maxOf(older.publishTime, target.publishTime)
         target.captureTime = maxOf(older.captureTime, target.captureTime)
-        platform.mergeExtra(older, target)
+
+        if (bodyResult.handled || hasStd || platform === DefaultPersistence) {
+            applyDeclarativeMergeExtra(
+                older = older,
+                target = target,
+                keptOldFullBody = bodyResult.keptOldFullBody,
+                preserveNonAuxiliary = preserveNonAuxiliary,
+                upgradedFromAuxiliary = upgradedFromAuxiliary
+            )
+        } else {
+            platform.mergeExtra(older, target)
+        }
     }
+
+    private fun hasStdMetadata(record: UniversalRecord): Boolean =
+        record.extraMetadata.contains("\"_std\"")
+
+    private fun declaredMergePolicy(record: UniversalRecord): String? = runCatching {
+        if (!hasStdMetadata(record)) null
+        else metadata(record).getAsJsonObject("_std")
+            ?.get("merge_policy")
+            ?.takeIf { it.isJsonPrimitive }
+            ?.asString
+            ?.trim()
+            ?.uppercase()
+            ?.takeIf { it.isNotBlank() && it != "DEFAULT" }
+    }.getOrNull()
+
+    private data class DeclarativeBodyResult(
+        val handled: Boolean,
+        val keptOldFullBody: Boolean = false
+    )
+
+    private fun applyDeclarativeMergeBody(
+        policy: String?,
+        older: UniversalRecord,
+        target: UniversalRecord,
+        preserveNonAuxiliary: Boolean
+    ): DeclarativeBodyResult {
+        if (preserveNonAuxiliary) {
+            if (older.content.isNotBlank()) {
+                target.content = older.content
+                target.contentFormat = older.contentFormat
+            }
+            return DeclarativeBodyResult(handled = true, keptOldFullBody = true)
+        }
+        if (policy == null) return DeclarativeBodyResult(handled = false)
+        return when (policy) {
+            "PREFER_LONGER_BODY" -> {
+                // Preserve comment role when a previously recorded comment is re-captured from a feed as thread/post.
+                if (older.recordType == "comment" &&
+                    (target.parentId.isNotBlank() || older.parentId.isNotBlank()) &&
+                    target.recordType in setOf("thread", "post")
+                ) {
+                    target.recordType = "comment"
+                }
+                // Preserve Tieba structured preview/content_segments merge semantics when present.
+                val hasTiebaSegments = older.extraMetadata.contains("\"content_segments\"") ||
+                    target.extraMetadata.contains("\"content_segments\"") ||
+                    older.extraMetadata.contains("\"is_preview\"") ||
+                    target.extraMetadata.contains("\"is_preview\"")
+                if (hasTiebaSegments) {
+                    val body = TiebaMergeHelpers.mergeRecordContent(older, target)
+                    target.content = body.content
+                    target.contentFormat = body.contentFormat
+                    return DeclarativeBodyResult(handled = true)
+                }
+                if (older.content.isNotBlank() && (target.content.isBlank() || older.content.length > target.content.length)) {
+                    target.content = older.content
+                    target.contentFormat = older.contentFormat
+                }
+                DeclarativeBodyResult(handled = true)
+            }
+            "PRESERVE_FULL_BODY" -> {
+                // Preserve Reddit independent text + media split merge semantics when present.
+                val hasRedditSplitBody = older.extraMetadata.contains("\"body_source\"") ||
+                    target.extraMetadata.contains("\"body_source\"") ||
+                    older.extraMetadata.contains("\"media_markdown\"") ||
+                    target.extraMetadata.contains("\"media_markdown\"")
+                if (hasRedditSplitBody) {
+                    val oldFull = hasCompleteDeferredBody(older)
+                    val newFull = hasCompleteDeferredBody(target)
+                    RedditMergeHelpers.mergeRecord(older, target)
+                    return DeclarativeBodyResult(handled = true, keptOldFullBody = oldFull && !newFull)
+                }
+                val oldFull = hasCompleteDeferredBody(older) ||
+                    runCatching { metadata(older).get("full_text")?.asBoolean == true }.getOrDefault(false)
+                val newFull = hasCompleteDeferredBody(target) ||
+                    runCatching { metadata(target).get("full_text")?.asBoolean == true }.getOrDefault(false)
+                val keepOld = older.content.isNotBlank() && (
+                    target.content.isBlank() ||
+                        (oldFull && !newFull) ||
+                        (oldFull == newFull && older.content.length > target.content.length)
+                )
+                if (keepOld) {
+                    target.content = older.content
+                    target.contentFormat = older.contentFormat
+                }
+                DeclarativeBodyResult(handled = true, keptOldFullBody = keepOld && oldFull && !newFull)
+            }
+            "MERGE_EXTRA_NON_EMPTY", "NO_SNAPSHOT_AUXILIARY" -> DeclarativeBodyResult(handled = true)
+            else -> DeclarativeBodyResult(handled = false)
+        }
+    }
+
+    private fun applyDeclarativeMergeExtra(
+        older: UniversalRecord,
+        target: UniversalRecord,
+        keptOldFullBody: Boolean,
+        preserveNonAuxiliary: Boolean,
+        upgradedFromAuxiliary: Boolean
+    ) {
+        val oldMeta = runCatching { metadata(older) }.getOrNull() ?: return
+        val newMeta = runCatching { metadata(target) }.getOrNull() ?: return
+
+        // If Tieba structured keys exist, preserve TiebaMergeHelpers base merge before applying _std deep merge.
+        val hasTiebaExtra = oldMeta.has("content_segments") || newMeta.has("content_segments") ||
+            oldMeta.has("is_preview") || newMeta.has("is_preview")
+        val merged: JsonObject = if (hasTiebaExtra) {
+            runCatching {
+                JsonParser.parseString(TiebaMergeHelpers.mergeExtra(older.extraMetadata, target.extraMetadata)).asJsonObject
+            }.getOrElse { oldMeta.deepCopy() }
+        } else {
+            oldMeta.deepCopy()
+        }
+
+        if (upgradedFromAuxiliary) {
+            merged.remove("is_auxiliary")
+            merged.remove("is_feed_response")
+        }
+
+        for ((key, value) in newMeta.entrySet()) {
+            when {
+                key == "_std" && value.isJsonObject -> {
+                    val mergedStd = oldMeta.getAsJsonObject("_std")?.deepCopy() ?: JsonObject()
+                    mergeStdJsonObject(
+                        existingStd = mergedStd,
+                        incomingStd = value.asJsonObject,
+                        keptOldFullBody = keptOldFullBody,
+                        preserveNonAuxiliary = preserveNonAuxiliary,
+                        upgradedFromAuxiliary = upgradedFromAuxiliary
+                    )
+                    merged.add("_std", mergedStd)
+                }
+                hasTiebaExtra -> {
+                    // Already merged by TiebaMergeHelpers above
+                }
+                preserveNonAuxiliary && (key == "is_auxiliary" || key == "is_feed_response") -> {
+                    // Never pollute a full record with auxiliary markers
+                }
+                keptOldFullBody && key in FULL_BODY_GUARD_KEYS -> {
+                    // Preserve old full-body indicators (body_complete/full_text/body_source/media_complete)
+                }
+                key == "answer_refs" && value.isJsonArray -> {
+                    mergeJsonArrayById(merged, newMeta, "answer_refs")
+                }
+                isMonotonicCountKey(key) -> {
+                    mergeMaxNumericProperty(merged, key, value)
+                }
+                isPositiveRatingKey(key) -> {
+                    if (!isJsonValueEmptyOrZero(value) || !merged.has(key)) {
+                        merged.add(key, value.deepCopy())
+                    }
+                }
+                !isJsonValueEmpty(value) -> {
+                    merged.add(key, value.deepCopy())
+                }
+            }
+        }
+        target.extraMetadata = merged.toString()
+    }
+
+    private fun mergeStdJsonObject(
+        existingStd: JsonObject,
+        incomingStd: JsonObject,
+        keptOldFullBody: Boolean,
+        preserveNonAuxiliary: Boolean,
+        upgradedFromAuxiliary: Boolean
+    ) {
+        if (upgradedFromAuxiliary) {
+            val existingPolicy = existingStd.get("merge_policy")?.takeIf { it.isJsonPrimitive }?.asString
+            if (existingPolicy.equals("NO_SNAPSHOT_AUXILIARY", ignoreCase = true)) {
+                existingStd.remove("merge_policy")
+            }
+        }
+        for ((sk, sv) in incomingStd.entrySet()) {
+            when {
+                sk == "merge_policy" && preserveNonAuxiliary -> {
+                    // Never overwrite a full record's merge_policy with NO_SNAPSHOT_AUXILIARY
+                }
+                sk == "body_complete" && keptOldFullBody -> {
+                    // Keep body_complete = true when old full body was preserved
+                }
+                sk == "subject" && sv.isJsonObject -> {
+                    val existingSub = existingStd.getAsJsonObject("subject")?.deepCopy() ?: JsonObject()
+                    for ((fk, fv) in sv.asJsonObject.entrySet()) {
+                        if (!isJsonValueEmptyOrZero(fv)) existingSub.add(fk, fv.deepCopy())
+                    }
+                    existingStd.add("subject", existingSub)
+                }
+                sk == "qa" && sv.isJsonObject -> {
+                    val existingQa = existingStd.getAsJsonObject("qa")?.deepCopy() ?: JsonObject()
+                    mergeQaJsonObject(existingQa, sv.asJsonObject)
+                    existingStd.add("qa", existingQa)
+                }
+                sk == "ref_target" && sv.isJsonObject -> {
+                    val existingRef = existingStd.getAsJsonObject("ref_target")?.deepCopy() ?: JsonObject()
+                    for ((fk, fv) in sv.asJsonObject.entrySet()) {
+                        if (!isJsonValueEmpty(fv)) existingRef.add(fk, fv.deepCopy())
+                    }
+                    existingStd.add("ref_target", existingRef)
+                }
+                isMonotonicCountKey(sk) -> {
+                    mergeMaxNumericProperty(existingStd, sk, sv)
+                }
+                isPositiveRatingKey(sk) -> {
+                    if (!isJsonValueEmptyOrZero(sv) || !existingStd.has(sk)) {
+                        existingStd.add(sk, sv.deepCopy())
+                    }
+                }
+                !isJsonValueEmpty(sv) -> existingStd.add(sk, sv.deepCopy())
+            }
+        }
+    }
+
+    private fun mergeMaxNumericProperty(target: JsonObject, key: String, incoming: com.google.gson.JsonElement) {
+        if (!incoming.isJsonPrimitive || !incoming.asJsonPrimitive.isNumber) {
+            if (!isJsonValueEmpty(incoming)) target.add(key, incoming.deepCopy())
+            return
+        }
+        val oldVal = target.get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+        val newVal = incoming.asLong
+        if (oldVal == null || newVal > 0L || newVal >= oldVal) {
+            target.addProperty(key, if (oldVal != null && oldVal > 0L && newVal == 0L) oldVal else newVal)
+        }
+    }
+
+    private fun isMonotonicCountKey(key: String): Boolean =
+        key.endsWith("_count") || key in MONOTONIC_COUNT_KEYS
+
+    private fun isPositiveRatingKey(key: String): Boolean =
+        key in POSITIVE_RATING_KEYS
+
+    companion object {
+        private val FULL_BODY_GUARD_KEYS = setOf(
+            "body_complete", "full_text", "media_complete", "body_source"
+        )
+        private val MONOTONIC_COUNT_KEYS = setOf(
+            "like", "reply", "view", "favorite", "share", "danmaku", "coin",
+            "lights", "replies", "vote_good", "vote_bad", "page"
+        )
+        private val POSITIVE_RATING_KEYS = setOf(
+            "rating_value", "rating_stars", "rating_count", "star_rating"
+        )
+    }
+
+    private fun mergeQaJsonObject(target: JsonObject, incoming: JsonObject) {
+        incoming.get("excerpt")?.takeIf { !isJsonValueEmpty(it) }?.let { target.add("excerpt", it) }
+        mergeJsonArrayById(target, incoming, "topics")
+        mergeJsonArrayById(target, incoming, "answerRefs")
+    }
+
+    private fun mergeJsonArrayById(target: JsonObject, incoming: JsonObject, key: String) {
+        val existingArr = target.getAsJsonArray(key)
+        val incomingArr = incoming.getAsJsonArray(key)
+        if (incomingArr == null || incomingArr.size() == 0) return
+        val byId = LinkedHashMap<String, JsonObject>()
+        existingArr?.forEach { el ->
+            if (el.isJsonObject) {
+                val obj = el.asJsonObject
+                val id = obj.get("id")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                if (id.isNotBlank()) byId[id] = obj.deepCopy()
+            }
+        }
+        incomingArr.forEach { el ->
+            if (el.isJsonObject) {
+                val obj = el.asJsonObject
+                val id = obj.get("id")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+                if (id.isNotBlank()) {
+                    val prev = byId[id]
+                    if (prev == null) {
+                        byId[id] = obj.deepCopy()
+                    } else {
+                        for ((fk, fv) in obj.entrySet()) {
+                            if (!isJsonValueEmptyOrZero(fv)) prev.add(fk, fv)
+                        }
+                    }
+                }
+            }
+        }
+        val merged = com.google.gson.JsonArray()
+        byId.values.forEach { merged.add(it) }
+        target.add(key, merged)
+    }
+
+    private fun isJsonValueEmptyOrZero(value: com.google.gson.JsonElement): Boolean {
+        if (isJsonValueEmpty(value)) return true
+        if (value.isJsonPrimitive && value.asJsonPrimitive.isNumber) {
+            return value.asDouble == 0.0
+        }
+        return false
+    }
+
+    private fun isJsonValueEmpty(value: com.google.gson.JsonElement): Boolean =
+        value.isJsonNull ||
+            (value.isJsonPrimitive && value.asJsonPrimitive.isString && value.asString.isBlank()) ||
+            (value.isJsonArray && value.asJsonArray.size() == 0) ||
+            (value.isJsonObject && value.asJsonObject.size() == 0)
 }
 
 private object DefaultPersistence : PlatformPersistence
@@ -370,21 +805,21 @@ private object WeiboPersistence : PlatformPersistence {
     override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = mergeWeiboRecord(existing, incoming)
 }
 private object ThreadsPersistence : PlatformPersistence {
-    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = ThreadsRelations.mergeRecord(existing, incoming)
+    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = ThreadsMergeHelpers.mergeRecord(existing, incoming)
 }
 private object BlueskyPersistence : PlatformPersistence {
-    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = BlueskyRelations.mergeRecord(existing, incoming)
+    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = BlueskyMergeHelpers.mergeRecord(existing, incoming)
 }
 private object RedditPersistence : PlatformPersistence {
     override val preserveGenericContent = false
-    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = RedditRelations.mergeRecord(existing, incoming)
+    override fun mergeBody(existing: UniversalRecord, incoming: UniversalRecord) = RedditMergeHelpers.mergeRecord(existing, incoming)
 }
 private object TiebaPersistence : PlatformPersistence {
     override fun mergeExtra(existing: UniversalRecord, incoming: UniversalRecord) {
-        val body = TiebaRelations.mergeRecordContent(existing, incoming)
+        val body = TiebaMergeHelpers.mergeRecordContent(existing, incoming)
         incoming.content = body.content
         incoming.contentFormat = body.contentFormat
-        incoming.extraMetadata = TiebaRelations.mergeExtra(existing.extraMetadata, incoming.extraMetadata)
+        incoming.extraMetadata = TiebaMergeHelpers.mergeExtra(existing.extraMetadata, incoming.extraMetadata)
     }
 }
 private object XiaoheihePersistence : PlatformPersistence {
@@ -404,7 +839,7 @@ private fun JsonObject.text(key: String): String = get(key)?.asString ?: ""
 
 private object ZhihuPersistence : PlatformPersistence {
     override fun shouldSnapshot(record: UniversalRecord, captured: UniversalRecord): Boolean {
-        if (ZhihuQuestionParser.isAuxiliaryQuestion(record) || ZhihuQuestionParser.isAuxiliaryQuestion(captured)) {
+        if (ZhihuQuestionHelpers.isAuxiliaryQuestion(record) || ZhihuQuestionHelpers.isAuxiliaryQuestion(captured)) {
             return false
         }
         return true
@@ -419,7 +854,7 @@ private object ZhihuPersistence : PlatformPersistence {
     }
     override fun mergeExtra(existing: UniversalRecord, incoming: UniversalRecord) {
         if (incoming.recordType == "question") {
-            incoming.extraMetadata = ZhihuRelations.mergeQuestionExtra(existing.extraMetadata, incoming.extraMetadata)
+            incoming.extraMetadata = ZhihuQuestionHelpers.mergeQuestionExtra(existing.extraMetadata, incoming.extraMetadata)
         }
     }
     override fun afterPut(record: UniversalRecord, repository: RecordRepository) {
@@ -434,7 +869,7 @@ private object ZhihuPersistence : PlatformPersistence {
                 }
             }
         }
-        val answerIds = runCatching { ZhihuRelations.extractAnswerIdsFromQuestionExtra(record.extraMetadata) }.getOrDefault(emptyList())
+        val answerIds = runCatching { ZhihuQuestionHelpers.extractAnswerIdsFromQuestionExtra(record.extraMetadata) }.getOrDefault(emptyList())
         for (answer in repository.findIds(answerIds.map { "zhihu_answer_$it" })) {
             if (answer.parentId.isBlank()) {
                 answer.parentId = record.platformId

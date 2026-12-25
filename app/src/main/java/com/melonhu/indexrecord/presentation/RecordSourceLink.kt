@@ -6,6 +6,7 @@ import com.melonhu.indexrecord.data.model.BilibiliTopic
 import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.data.model.bilibiliTopic
 import com.melonhu.indexrecord.data.model.neteaseThread
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
 import java.net.URI
 
 internal enum class SourceLinkMode {
@@ -40,6 +41,10 @@ internal fun resolveRecordSourceLink(
     record: RecordContent,
     rootRecord: RecordContent? = null
 ): ResolvedSourceLink? {
+    // Declarative path: honor custom app deep-link schemes declared in the plugin manifest
+    // (`PlatformDescriptor.deepLinkSchemes`) via `extraMetadata.app_scheme` or `record.sourceUrl`.
+    resolveDeclaredDeepLink(record)?.let { return it }
+
     val resolved = when (record.platform) {
         "douban" -> resolveDoubanSourceLink(record, rootRecord)
         "weibo" -> resolveWeiboSourceLink(record, rootRecord)
@@ -52,6 +57,32 @@ internal fun resolveRecordSourceLink(
         return resolveRecordSourceLink(rootRecord, null)
     }
     return null
+}
+
+private fun resolveDeclaredDeepLink(record: RecordContent): ResolvedSourceLink? {
+    val allowedCustomSchemes = DynamicPlatformRegistry.current.descriptor(record.platform)
+        ?.deepLinkSchemes
+        ?.map { it.trim().lowercase() }
+        ?.filter { it.isNotBlank() && it !in setOf("http", "https") }
+        ?.toSet()
+        .orEmpty()
+    if (allowedCustomSchemes.isEmpty()) return null
+    val extra = parseMetadataObject(record.extraMetadata)
+    val candidates = listOf(extra.text("app_scheme"), record.sourceUrl)
+    val matchedSchemeUrl = candidates.firstNotNullOfOrNull { raw ->
+        val trimmed = raw.trim()
+        val scheme = runCatching { URI(trimmed).scheme?.lowercase() }.getOrNull()
+        if (scheme != null && scheme in allowedCustomSchemes) trimmed else null
+    } ?: return null
+    val targetPackage = record.sourceApp?.takeIf { it.isNotBlank() }
+        ?: PlatformCatalog.defaultPackage(record.platform).takeIf { it.isNotBlank() }
+    val webFallback = validHttpUrl(extra.text("web_url")) ?: validHttpUrl(record.sourceUrl)
+    return ResolvedSourceLink(
+        url = matchedSchemeUrl,
+        mode = SourceLinkMode.APP_SCHEME,
+        targetPackage = targetPackage,
+        fallbackBrowserUrl = webFallback
+    )
 }
 
 private fun resolveDoubanSourceLink(record: RecordContent, rootRecord: RecordContent?): ResolvedSourceLink? {

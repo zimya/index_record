@@ -3,43 +3,31 @@ package com.melonhu.indexrecord.logic
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.melonhu.indexrecord.data.model.UniversalRecord
-import com.melonhu.indexrecord.parser.douban.DoubanInterestsResult
-import com.melonhu.indexrecord.parser.douban.DoubanRelations
-import com.melonhu.indexrecord.parser.douban.DoubanTitleLookup
-import com.melonhu.indexrecord.parser.douban.DoubanTitleParseException
-
-private data class DoubanInterestsEvidence(val result: DoubanInterestsResult) : CompletionEvidence {
-    override val platform = "douban"
-}
-
-internal fun DoubanInterestsResult.completionEvidence(): CompletionEvidence = DoubanInterestsEvidence(this)
 
 private fun metadata(record: UniversalRecord): JsonObject = JsonParser.parseString(record.extraMetadata).asJsonObject
 private fun JsonObject.text(key: String): String = get(key)?.asString ?: ""
 
 internal class DoubanPersistence : PlatformPersistence {
-    // This collaborator survives processing runs through RecordPersistenceContext:
-    // a review can teach later runs a title even when the first stored child predates that title.
-    // Keys intentionally remain subjectId-only (not type+ID), and context updates intentionally
-    // survive transaction rollback. Both are legacy behaviors, not new persistence guarantees.
+    private val titles = object : LinkedHashMap<String, String>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 2048
+    }
 
-    private val titles = mutableMapOf<String, String>()
+    @Synchronized
+    private fun titleFor(subjectId: String): String = titles[subjectId].orEmpty()
 
-    private fun titleFor(subjectId: String): String =
-        titles[subjectId] ?: DoubanRelations.sampleSubjectTitle(subjectId)
-
+    @Synchronized
     private fun rememberTitle(subjectId: String, title: String) {
         if (subjectId.isNotBlank() && title.isNotBlank()) titles[subjectId] = title
     }
 
-    override fun completeEvidence(evidence: CompletionEvidence, repository: RecordRepository) {
-        if (evidence is DoubanInterestsEvidence) completeInterests(evidence.result, repository)
+    @Synchronized
+    fun clearCache() {
+        titles.clear()
     }
 
     override fun completeChunk(records: List<UniversalRecord>, repository: RecordRepository) {
-        // Former subject parsing registered a title immediately, before any chunk writes.
-        // Apply capture-order title evidence to the injected persistence context before writes;
-        // no parser object owns or consults implicit mutable title state.
+        // First pass: register all subject titles in this chunk before completing interests
+        // so interest-before-subject ordering within the same chunk still resolves titles.
         for (record in records) {
             if (record.recordType == "subject") {
                 runCatching {
@@ -47,49 +35,65 @@ internal class DoubanPersistence : PlatformPersistence {
                     rememberTitle(id, record.title)
                 }
             }
+        }
+        for (record in records) {
             complete(record, repository)
         }
     }
 
-    override fun completeFailure(error: Exception, repository: RecordRepository) {
-        if (error !is DoubanTitleParseException) return
-        if (error.subjectTitle != null) {
-            rememberTitle(error.subjectId, error.subjectTitle)
-        } else {
-            completeTitleLookup(DoubanTitleLookup(error.subjectId, error.subjectType), repository)
-        }
-    }
-
-    private fun completeTitleLookup(lookup: DoubanTitleLookup, repository: RecordRepository): String {
-        val cached = titleFor(lookup.subjectId)
+    private fun completeTitleLookup(subjectId: String, subjectType: String, repository: RecordRepository): String {
+        val cached = titleFor(subjectId)
         if (cached.isNotBlank()) return cached
         return try {
-            val parentId = "douban_${lookup.subjectType}_${lookup.subjectId}"
-            // 从该条目下的长评或讨论帖元数据中查找 subject_title
-            // Keep the original lookup order (subject, first child), not a search over all children.
+            val parentId = "douban_${subjectType}_${subjectId}"
             val title = repository.find(parentId)?.title.orEmpty().ifBlank {
                 repository.firstChild(parentId)?.let { metadata(it).text("subject_title") }.orEmpty()
             }
-            // Database hits used to warm the cache during parsing, before subsequent items
-            // in this same chunk. Preserve that precedence over later database lookups.
-            rememberTitle(lookup.subjectId, title)
+            rememberTitle(subjectId, title)
             title
         } catch (_: Exception) { "" }
-    }
-
-    private fun completeInterests(result: DoubanInterestsResult, repository: RecordRepository) {
-        val lookup = result.titleLookup ?: return
-        // One lookup per capture, including empty lists. Never repeat it for every item or write.
-        val title = completeTitleLookup(lookup, repository)
-        for (record in result.records) applyTitle(record, title)
     }
 
     private fun applyTitle(record: UniversalRecord, title: String) {
         if (title.isBlank()) return
         val meta = metadata(record)
-        record.title = "${interestLabel(meta.text("subject_type"))}：$title"
+        val subjectType = meta.text("subject_type")
+        val subjectId = meta.text("subject_id")
+        val label = interestLabel(subjectType)
+        record.title = "$label：$title"
         meta.addProperty("subject_title", title)
+        updateInterestStdTitle(meta, subjectType, subjectId, title, label)
         record.extraMetadata = meta.toString()
+    }
+
+    private fun updateInterestStdTitle(
+        meta: JsonObject,
+        subjectType: String,
+        subjectId: String,
+        title: String,
+        label: String
+    ): Boolean {
+        val std = meta.getAsJsonObject("_std") ?: return false
+        var changed = false
+        val oldGroup = std.get("group_title")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+        if (oldGroup != title) {
+            std.addProperty("group_title", title)
+            changed = true
+        }
+        if (subjectId.isNotBlank()) {
+            val existingRef = std.getAsJsonObject("ref_target")
+            val oldRefTitle = existingRef?.get("title")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty()
+            if (existingRef == null || oldRefTitle != title) {
+                val ref = existingRef?.deepCopy() ?: JsonObject()
+                ref.addProperty("recordType", "subject")
+                ref.addProperty("platformId", "douban_${subjectType.ifBlank { "movie" }}_$subjectId")
+                ref.addProperty("title", title)
+                ref.addProperty("subtitle", label)
+                std.add("ref_target", ref)
+                changed = true
+            }
+        }
+        return changed
     }
 
     override fun complete(record: UniversalRecord, repository: RecordRepository) {
@@ -97,35 +101,52 @@ internal class DoubanPersistence : PlatformPersistence {
         try {
             val meta = metadata(record)
             val id = meta.text("subject_id")
-            val title = completeTitleLookup(DoubanTitleLookup(id, meta.text("subject_type")), repository)
+            val title = completeTitleLookup(id, meta.text("subject_type"), repository)
                 .ifBlank { meta.text("subject_title") }
             rememberTitle(id, title)
             applyTitle(record, title)
         } catch (_: Exception) {}
     }
+
     override fun mergeExtra(existing: UniversalRecord, incoming: UniversalRecord) {
         if (incoming.recordType == "subject") {
-            incoming.extraMetadata = DoubanRelations.mergeSubjectExtra(existing.extraMetadata, incoming.extraMetadata)
+            incoming.extraMetadata = DoubanMergeHelpers.mergeSubjectExtra(existing.extraMetadata, incoming.extraMetadata)
         } else if (incoming.recordType in setOf("topic", "feed") && incoming.platformId.startsWith("douban_group_topic_")) {
             val merged = runCatching { metadata(existing) }.getOrElse { JsonObject() }
             metadata(incoming).entrySet().forEach { (key, value) -> merged.add(key, value) }
             incoming.extraMetadata = merged.toString()
         }
     }
+
     override fun afterPut(record: UniversalRecord, repository: RecordRepository) {
         try {
             val meta = metadata(record)
             val id = meta.text("subject_id")
-            val title = meta.text("subject_title")
+            val title = meta.text("subject_title").ifBlank {
+                if (record.recordType == "subject") record.title else ""
+            }
             val type = meta.text("subject_type").ifBlank { "movie" }
             if (id.isBlank() || title.isBlank()) return
             rememberTitle(id, title)
-            val expectedTitle = "${interestLabel(type)}：$title"
-            // Backfill only titles, after the source record is written. Do not synthesize metadata
-            // on earlier interests: their original capture/merge order must remain observable.
+            val label = interestLabel(type)
+            val expectedTitle = "$label：$title"
             for (interest in repository.children("douban_${type}_${id}")) {
-                if (interest.platform == "douban" && interest.recordType == "interest" && interest.title != expectedTitle) {
+                if (interest.platform != "douban" || interest.recordType != "interest") continue
+                val iMeta = runCatching { metadata(interest) }.getOrElse { JsonObject() }
+                var changed = false
+                if (interest.title != expectedTitle) {
                     interest.title = expectedTitle
+                    changed = true
+                }
+                if (iMeta.text("subject_title") != title) {
+                    iMeta.addProperty("subject_title", title)
+                    changed = true
+                }
+                if (updateInterestStdTitle(iMeta, type, id, title, label)) {
+                    changed = true
+                }
+                if (changed) {
+                    interest.extraMetadata = iMeta.toString()
                     repository.put(interest)
                 }
             }

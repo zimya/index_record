@@ -41,9 +41,9 @@
 ## 安装与使用
 
 1. 确保你的设备已安装 Xposed 环境（如 LSPosed）。
-2. 安装并激活 **小茵记录** 模块。
-3. 在 LSPosed 中勾选目标应用（如知乎）。
-4. 打开目标应用浏览内容，回到 **小茵记录** 下拉刷新即可看到存档。
+2. 安装 **小茵记录** 主应用，前往 **设置 → 插件管理 → 插件市场**，按需安装对应平台的记录插件（官方插件仓库：[index_record_plugins_repo](https://github.com/nanguaguag/index_record_plugins_repo)）。
+3. 在 LSPosed 中激活对应的插件并勾选目标应用作用域（如知乎）。
+4. 打开目标应用浏览内容，回到 **小茵记录** 下拉刷新即可看到存档（Root 设备建议开启 Root 模式以支持免唤醒高速同步）。
 
 ### 平台支持
 
@@ -117,8 +117,8 @@
 
 ## 技术栈
 
-- **Android**: Kotlin, Jetpack Compose, Material 3。构建时需要 Android NDK `28.2.13676358`（PiliPlus 原生桥接）。
-- **Hooking**: Xposed Framework
+- **Android**: Kotlin, Jetpack Compose, Material 3 Expressive（主应用已解耦为纯宿主，不再依赖 Android NDK）
+- **Plugin System**: LibXposed API 102 独立插件架构（见 [research/plugins_doc](research/plugins_doc/README.md) 与 [index_record_plugins_repo](https://github.com/nanguaguag/index_record_plugins_repo)）
 - **Database**: ObjectBox
 - **Networking**: OkHttp
 - **Parsing**: Gson, Jsoup, CommonMark

@@ -5,7 +5,7 @@ import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import com.melonhu.indexrecord.logic.WordCountUtils
-import com.melonhu.indexrecord.parser.zhihu.ZhihuQuestionParser
+import com.melonhu.indexrecord.logic.ZhihuQuestionHelpers
 import io.objectbox.annotation.Entity
 import io.objectbox.annotation.Id
 import io.objectbox.annotation.Index
@@ -49,6 +49,9 @@ internal fun encodeSnapshotRecord(record: UniversalRecord): String = JsonObject(
     addProperty("captureTime", record.captureTime)
     addProperty("extraMetadata", record.extraMetadata)
     addProperty("contentFormat", record.contentFormat)
+    record.canonicalId?.takeIf { it.isNotBlank() }?.let { addProperty("canonicalId", it) }
+    record.rootId?.takeIf { it.isNotBlank() }?.let { addProperty("rootId", it) }
+    record.relationKind?.takeIf { it.isNotBlank() }?.let { addProperty("relationKind", it) }
 }.toString()
 
 internal fun RecordSnapshot.toRecord(): UniversalRecord = decodeSnapshotRecord(recordJson)
@@ -57,6 +60,22 @@ internal fun decodeSnapshotRecord(recordJson: String): UniversalRecord {
     val json = JsonParser.parseString(recordJson).asJsonObject
     require(json.get("version")?.asInt == 1) { "Unsupported record snapshot version" }
     fun text(name: String): String = json.get(name).asString
+    fun optText(name: String): String? =
+        json.get(name)?.takeUnless { it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+    val extraMetadata = text("extraMetadata")
+    var canonicalId = optText("canonicalId")
+    var rootId = optText("rootId")
+    var relationKind = optText("relationKind")
+    if ((canonicalId == null || rootId == null || relationKind == null) && extraMetadata.contains("\"_std\"")) {
+        runCatching {
+            val std = JsonParser.parseString(extraMetadata).asJsonObject.getAsJsonObject("_std")
+            if (std != null) {
+                if (canonicalId == null) canonicalId = std.get("canonical_id")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+                if (rootId == null) rootId = std.get("root_id")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+                if (relationKind == null) relationKind = std.get("relation_kind")?.takeIf { it.isJsonPrimitive }?.asString?.takeIf { it.isNotBlank() }
+            }
+        }
+    }
     return UniversalRecord(
         id = json.get("id").asLong,
         platform = text("platform"), recordType = text("recordType"),
@@ -65,7 +84,51 @@ internal fun decodeSnapshotRecord(recordJson: String): UniversalRecord {
         authorId = text("authorId"), authorName = text("authorName"), authorAvatar = text("authorAvatar"),
         sourceUrl = text("sourceUrl"), parentId = text("parentId"),
         publishTime = json.get("publishTime").asLong, captureTime = json.get("captureTime").asLong,
-        extraMetadata = text("extraMetadata"), contentFormat = text("contentFormat")
+        extraMetadata = extraMetadata, contentFormat = text("contentFormat"),
+        canonicalId = canonicalId, rootId = rootId, relationKind = relationKind
+    )
+}
+
+internal fun isAuxiliaryNoSnapshot(record: UniversalRecord): Boolean =
+    isAuxiliaryNoSnapshotFields(
+        platform = record.platform,
+        recordType = record.recordType,
+        sourceUrl = record.sourceUrl,
+        extraMetadata = record.extraMetadata,
+        content = record.content,
+        authorId = record.authorId,
+        authorName = record.authorName
+    )
+
+internal fun isAuxiliaryNoSnapshotFields(
+    platform: String,
+    recordType: String,
+    sourceUrl: String,
+    extraMetadata: String,
+    content: String,
+    authorId: String,
+    authorName: String
+): Boolean {
+    if (extraMetadata.contains("NO_SNAPSHOT_AUXILIARY")) {
+        val policy = runCatching {
+            JsonParser.parseString(extraMetadata).asJsonObject
+                .getAsJsonObject("_std")
+                ?.get("merge_policy")
+                ?.takeIf { it.isJsonPrimitive }
+                ?.asString
+                ?.trim()
+                ?.uppercase()
+        }.getOrNull()
+        if (policy == "NO_SNAPSHOT_AUXILIARY") return true
+    }
+    return ZhihuQuestionHelpers.isAuxiliaryQuestion(
+        platform = platform,
+        recordType = recordType,
+        sourceUrl = sourceUrl,
+        extraMetadata = extraMetadata,
+        content = content,
+        authorId = authorId,
+        authorName = authorName
     )
 }
 
@@ -94,8 +157,10 @@ internal fun decodeSnapshotStatsEntry(recordJson: String): SnapshotStatsEntry? {
     var sourceUrl: String? = null
     var extraMetadata: String? = null
 
+    val maybeDeclarativeAuxiliary = recordJson.contains("NO_SNAPSHOT_AUXILIARY")
+
     fun needsAuxiliaryFields(): Boolean =
-        platform == null || recordType == null || (platform == "zhihu" && recordType == "question")
+        maybeDeclarativeAuxiliary || platform == null || recordType == null || (platform == "zhihu" && recordType == "question")
 
     JsonReader(StringReader(recordJson)).use { reader ->
         reader.isLenient = true
@@ -131,7 +196,7 @@ internal fun decodeSnapshotStatsEntry(recordJson: String): SnapshotStatsEntry? {
     val resolvedContent = requireNotNull(content) { "Missing content in snapshot" }
     val resolvedCaptureTime = requireNotNull(captureTime) { "Missing captureTime in snapshot" }
 
-    if (ZhihuQuestionParser.isAuxiliaryQuestion(
+    if (isAuxiliaryNoSnapshotFields(
             platform = resolvedPlatform,
             recordType = resolvedRecordType,
             sourceUrl = sourceUrl.orEmpty(),

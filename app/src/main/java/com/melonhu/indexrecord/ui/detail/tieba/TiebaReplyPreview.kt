@@ -22,7 +22,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.data.model.UniversalRecord
-import com.melonhu.indexrecord.data.model.TiebaMetadata
+import com.melonhu.indexrecord.data.model.ForumRecordMetadata
 import com.melonhu.indexrecord.presentation.displayAuthor
 import com.melonhu.indexrecord.presentation.recordPreviewText
 
@@ -34,7 +34,7 @@ internal fun TiebaReplyPreview(
     onOpenFloor: () -> Unit,
     onOpenRecord: (UniversalRecord) -> Unit
 ) {
-    if (replies.isEmpty() && (owner.recordType == "lou" || TiebaMetadata(owner.extraMetadata).replyCount == 0L)) return
+    if (replies.isEmpty() && (owner.recordType in setOf("lou", "post", "thread") || ForumRecordMetadata.from(owner).replyCount == 0L)) return
     Surface(
         modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -50,7 +50,7 @@ internal fun TiebaReplyPreview(
                 val preview = remember(reply.content, reply.contentFormat, reply.extraMetadata) {
                     recordPreviewText(reply).ifBlank { "正文尚未记录" }
                 }
-                val meta = remember(reply.extraMetadata) { TiebaMetadata(reply.extraMetadata) }
+                val meta = remember(reply.extraMetadata, reply.platform, reply.recordType) { ForumRecordMetadata.from(reply) }
                 val target = meta.replyToName.ifBlank { meta.replyToId }
                 Text(
                     "${displayAuthor(reply.authorName)}${if (target.isBlank() || preview.startsWith("回复")) "" else " 回复 $target"}：$preview",

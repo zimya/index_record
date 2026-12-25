@@ -1,7 +1,11 @@
 package com.melonhu.indexrecord.logic
 
+import android.content.Context
 import android.util.Log
-import com.google.gson.JsonObject
+import com.melonhu.indexrecord.ObjectBox
+import com.melonhu.indexrecord.data.model.RawData
+import com.melonhu.indexrecord.data.model.RawData_
+import com.melonhu.indexrecord.data.model.UniversalRecord
 import io.objectbox.Box
 import io.objectbox.BoxStore
 import io.objectbox.reactive.DataSubscription
@@ -13,12 +17,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
-import com.melonhu.indexrecord.ObjectBox
-import com.melonhu.indexrecord.data.model.RawData
-import com.melonhu.indexrecord.data.model.RawData_
-import com.melonhu.indexrecord.data.model.UniversalRecord
-import com.melonhu.indexrecord.parser.zhihu.ZhihuFeedParser
-import com.melonhu.indexrecord.parser.zhihu.ZhihuItemV2Parser
 
 object DataProcessor {
 
@@ -34,7 +32,6 @@ object DataProcessor {
     private val _syncProgress = MutableStateFlow(SyncProgress(isRunning = false, total = 0, processed = 0))
     val syncProgress: StateFlow<SyncProgress> = _syncProgress
 
-    // Completion state has process lifetime, not run lifetime; parsers remain stateless.
     private val persistenceContext = RecordPersistenceContext()
     private val processingRequests = Channel<Unit>(Channel.CONFLATED)
     private val processingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -43,10 +40,23 @@ object DataProcessor {
     private var rawSubscription: DataSubscription? = null
 
     @Volatile
+    private var appContext: Context? = null
+
+    @Volatile
     private var lastObservedMaxRawId: Long = 0L
     @Volatile
     private var lastCompletedScanMaxId: Long = 0L
+    @Volatile
+    private var databaseGeneration: Long = 0L
     private val pendingRetryRetained = AtomicBoolean(false)
+
+    fun onDatabaseCleared() {
+        databaseGeneration++
+        lastObservedMaxRawId = 0L
+        lastCompletedScanMaxId = 0L
+        pendingRetryRetained.set(false)
+        persistenceContext.clearCaches()
+    }
 
     init {
         processingScope.launch {
@@ -61,8 +71,8 @@ object DataProcessor {
         }
     }
 
-    /** Subscribes to newly inserted RawData so ingress providers need not depend on DataProcessor. */
-    fun start(store: BoxStore = ObjectBox.store) {
+    fun start(store: BoxStore = ObjectBox.store, context: Context? = null) {
+        if (context != null) appContext = context.applicationContext
         synchronized(subscriptionLock) {
             if (observedStore === store && rawSubscription != null) return
             rawSubscription?.cancel()
@@ -99,7 +109,6 @@ object DataProcessor {
         }
     }
 
-    // 请求属于进程而非页面生命周期；合并突发请求，并保留处理结束前到达的唤醒。
     fun requestProcessing(retryRetained: Boolean = true) {
         if (retryRetained) pendingRetryRetained.set(true)
         processingRequests.trySend(Unit)
@@ -168,44 +177,46 @@ object DataProcessor {
                 return
             }
 
-            Log.i(TAG, "Found $initialCount raw records. Starting chunked process (retryRetained=$retryRetained)...")
+            Log.i(TAG, "Found $initialCount raw records. Starting plugin chunked process (retryRetained=$retryRetained)...")
 
             var total = initialCount
             _syncProgress.value = SyncProgress(isRunning = true, total = total, processed = 0)
 
-            val processing = objectBoxCaptureProcessing(CHUNK_SIZE)
+            val processing = CaptureProcessing(contextProvider = { appContext })
             val recordRepository = ObjectBoxRecordRepository(recordBox)
             val persistence = RecordPersistence(recordRepository, persistenceContext)
 
-            processing.prepare()
             while (true) {
-                // 每次仅提取最多 CHUNK_SIZE 条，避免一次性加载所有巨型 JSON/HTML 导致 OOM
-                // Failed/partial raws stay in ObjectBox. Skip them for this run, rather than
-                // repeatedly selecting the first bad chunk and starving later captures.
+                val startGen = databaseGeneration
                 val chunk = query.find(retainedOffset, CHUNK_SIZE)
                 if (chunk.isEmpty()) break
 
                 val chunkMaxId = chunk.maxOf { it.id }
-                if (chunkMaxId > lastObservedMaxRawId) {
-                    lastObservedMaxRawId = chunkMaxId
+                if (chunkMaxId > lastObservedMaxRawId) lastObservedMaxRawId = chunkMaxId
+
+                val parsedItems = processing.parseChunk(chunk, persistence) { raw, e ->
+                    Log.e(TAG, "Failed to process raw ID: ${raw.id}", e)
                 }
-                if (chunkMaxId > lastCompletedScanMaxId) {
-                    lastCompletedScanMaxId = chunkMaxId
+                if (databaseGeneration != startGen) {
+                    Log.i(TAG, "Database cleared during parseChunk; aborting stale persist")
+                    break
+                }
+                chunk.zip(parsedItems).forEach { (raw, capture) ->
+                    raw.recordDiagnostic(capture)
                 }
 
-                val parsedItems = chunk.map { raw ->
-                    processing.parse(raw, persistence) { e -> Log.e(TAG, "Failed to process raw ID: ${raw.id}", e) }
-                        .also { capture -> raw.recordDiagnostic(capture) }
-                }
-
-                // 同一事务中写入有效记录，仅删除成功或主动忽略的 RawData。
+                var committed = false
                 ObjectBox.store.runInTx {
+                    if (databaseGeneration != startGen) return@runInTx
                     val processedRawIds = processing.persist(parsedItems, persistence)
                     if (processedRawIds.isNotEmpty()) rawBox.remove(*processedRawIds)
+                    committed = true
                 }
+                if (!committed) break
+                // Advance scan watermark ONLY after the transaction has durably committed.
+                if (chunkMaxId > lastCompletedScanMaxId) lastCompletedScanMaxId = chunkMaxId
                 val persisted = recordRepository.drainPersisted()
                 RecordStorageEvents.notifyRecordsPersisted(persisted)
-                // 入库量按平台汇总：漏斗最后一段必须是真实写进数据库的条数。
                 persisted.groupBy { it.platform }.forEach { (platform, records) ->
                     DiagnosticsRecorder.recordWritten(platform, records.size)
                 }
@@ -224,14 +235,5 @@ object DataProcessor {
             _syncProgress.value = SyncProgress(isRunning = false, total = 0, processed = 0)
         }
         Log.i(TAG, "Completed processing raw data. Processed count: $processed")
-    }
-
-    // --- 兼容旧版调用与单测门面 ---
-    internal fun parseZhihuItemV2(itemObj: JsonObject, raw: RawData, defaultType: String? = null): UniversalRecord? {
-        return ZhihuItemV2Parser.parse(itemObj, raw, defaultType)
-    }
-
-    internal fun parseZhihuNextRender(raw: RawData, cleanUrl: String): List<UniversalRecord> {
-        return ZhihuFeedParser.parse(raw, cleanUrl)
     }
 }

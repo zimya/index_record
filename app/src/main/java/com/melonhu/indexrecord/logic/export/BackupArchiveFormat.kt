@@ -93,6 +93,9 @@ internal object BackupArchiveFormat {
         addProperty("captureTime", record.captureTime)
         addProperty("extraMetadata", record.extraMetadata)
         addProperty("contentFormat", record.contentFormat)
+        record.canonicalId?.takeIf { it.isNotBlank() }?.let { addProperty("canonicalId", it) }
+        record.rootId?.takeIf { it.isNotBlank() }?.let { addProperty("rootId", it) }
+        record.relationKind?.takeIf { it.isNotBlank() }?.let { addProperty("relationKind", it) }
     }.toString()
 
     fun encodeSnapshot(snapshot: ExportSnapshot): String = JsonObject().apply {
@@ -112,6 +115,9 @@ internal object BackupArchiveFormat {
         addProperty("hostApp", raw.hostApp)
         addProperty("timestamp", raw.timestamp)
         addProperty("isParsed", raw.isParsed)
+        raw.pluginId?.takeIf { it.isNotBlank() }?.let { addProperty("pluginId", it) }
+        raw.contentType?.takeIf { it.isNotBlank() }?.let { addProperty("contentType", it) }
+        raw.payloadEncoding?.takeIf { it.isNotBlank() }?.let { addProperty("payloadEncoding", it) }
     }.toString()
 
     /**

@@ -20,4 +20,7 @@ interface RecordContent {
     val captureTime: Long
     val extraMetadata: String
     val contentFormat: String
+    val canonicalId: String? get() = null
+    val rootId: String? get() = null
+    val relationKind: String? get() = null
 }

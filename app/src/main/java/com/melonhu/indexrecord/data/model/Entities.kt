@@ -13,7 +13,11 @@ data class RawData(
     var hostApp: String = "",
     var timestamp: Long = System.currentTimeMillis(),
     // false = active pending/retryable raw data; true = dismissed by user (never auto-retried or shown again).
-    var isParsed: Boolean = false
+    var isParsed: Boolean = false,
+    // Nullable for ObjectBox schema backward compatibility with existing rows.
+    var pluginId: String? = null,
+    var contentType: String? = null,
+    var payloadEncoding: String? = null
 )
 
 @Entity
@@ -49,5 +53,10 @@ data class UniversalRecord(
     override var extraMetadata: String = "{}",
 
     // Stable wire value, not an enum ordinal. The default body is literal plain text.
-    override var contentFormat: String = RecordBodyFormat.PLAIN_TEXT.storageValue
+    override var contentFormat: String = RecordBodyFormat.PLAIN_TEXT.storageValue,
+
+    // 8. 通用图谱索引字段（全部可空，保证 ObjectBox 历史数据零迁移兼容）
+    @Index override var canonicalId: String? = null,
+    @Index override var rootId: String? = null,
+    override var relationKind: String? = null
 ) : RecordContent

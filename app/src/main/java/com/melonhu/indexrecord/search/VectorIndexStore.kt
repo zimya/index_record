@@ -1,9 +1,13 @@
 package com.melonhu.indexrecord.search
 
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
+
+internal data class VectorChange(val key: Long, val vector: FloatArray?)
 
 internal data class VectorHit(
     val id: Long,
@@ -59,55 +63,27 @@ internal class VectorIndexStore(
         if (nativePtr == 0L) 0L else UsearchNative.nativeSize(nativePtr)
     }
 
-    fun upsertTextVector(recordId: Long, vector: FloatArray) {
-        if (vector.size.toLong() != dimensions) return
-        rwLock.write {
-            ensureOpen()
-            UsearchNative.nativeAdd(nativePtr, textKey(recordId), vector)
-            dirty = true
-        }
-    }
-
-    fun upsertTextChunkVector(chunkId: Long, vector: FloatArray) {
-        if (vector.size.toLong() != dimensions) return
-        rwLock.write {
-            ensureOpen()
-            UsearchNative.nativeAdd(nativePtr, textChunkKey(chunkId), vector)
-            dirty = true
-        }
-    }
-
-    fun upsertImageVector(imageId: Long, vector: FloatArray) {
-        if (vector.size.toLong() != dimensions) return
-        rwLock.write {
-            ensureOpen()
-            UsearchNative.nativeAdd(nativePtr, imageKey(imageId), vector)
-            dirty = true
-        }
-    }
-
-    fun removeTextVector(recordId: Long): Boolean = rwLock.write {
-        if (nativePtr == 0L) return@write false
-        if (UsearchNative.nativeRemove(nativePtr, textKey(recordId))) {
-            dirty = true
-            true
-        } else {
-            false
-        }
-    }
-
-    fun removeRawKeys(rawKeys: LongArray): Int {
-        if (rawKeys.isEmpty()) return 0
+    fun applyChanges(changes: List<VectorChange>): Int {
+        if (changes.isEmpty()) return 0
         return rwLock.write {
-            if (nativePtr == 0L) return@write 0
-            var removed = 0
-            for (key in rawKeys) {
-                if (UsearchNative.nativeRemove(nativePtr, key)) {
-                    removed++
-                    dirty = true
+            ensureOpen()
+            var applied = 0
+            for ((key, vector) in changes) {
+                // Chunk and image keys are never reused. Replay after a crash between
+                // renaming the snapshot and clearing its journal must be idempotent.
+                val exists = UsearchNative.nativeContains(nativePtr, key)
+                if (vector == null) {
+                    if (!exists) continue
+                    check(UsearchNative.nativeRemove(nativePtr, key))
+                } else {
+                    if (exists) continue
+                    require(vector.size.toLong() == dimensions)
+                    UsearchNative.nativeAdd(nativePtr, key, vector)
                 }
+                dirty = true
+                applied++
             }
-            removed
+            applied
         }
     }
 
@@ -236,13 +212,10 @@ internal class VectorIndexStore(
             if (!dirty || nativePtr == 0L) return
             val tmpFile = File(indexFile.parentFile, "${indexFile.name}.tmp")
             UsearchNative.nativeSave(nativePtr, tmpFile.absolutePath)
-            if (indexFile.exists()) {
-                indexFile.delete()
-            }
-            if (!tmpFile.renameTo(indexFile)) {
-                tmpFile.copyTo(indexFile, overwrite = true)
-                tmpFile.delete()
-            }
+            Files.move(
+                tmpFile.toPath(), indexFile.toPath(),
+                StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING
+            )
             dirty = false
         }
     }
@@ -277,18 +250,7 @@ internal class VectorIndexStore(
 
     override fun close() {
         rwLock.write {
-            if (dirty && nativePtr != 0L) {
-                runCatching {
-                    val tmpFile = File(indexFile.parentFile, "${indexFile.name}.tmp")
-                    UsearchNative.nativeSave(nativePtr, tmpFile.absolutePath)
-                    if (indexFile.exists()) indexFile.delete()
-                    if (!tmpFile.renameTo(indexFile)) {
-                        tmpFile.copyTo(indexFile, overwrite = true)
-                        tmpFile.delete()
-                    }
-                }
-                dirty = false
-            }
+            flushIfDirty()
             if (nativePtr != 0L) {
                 UsearchNative.nativeDestroy(nativePtr)
                 nativePtr = 0L

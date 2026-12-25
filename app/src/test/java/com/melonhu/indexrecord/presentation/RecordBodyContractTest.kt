@@ -2,10 +2,8 @@ package com.melonhu.indexrecord.presentation
 
 import com.melonhu.indexrecord.data.model.*
 import com.melonhu.indexrecord.markdown.*
-import com.melonhu.indexrecord.parser.ParserRegistry
 import org.junit.Assert.*
 import org.junit.Test
-import java.io.File
 
 class RecordBodyContractTest {
     private fun record(format: RecordBodyFormat, content: String, platform: String = "unknown") =
@@ -103,26 +101,5 @@ class RecordBodyContractTest {
         val source = "**literal** <b>not html</b> &amp; [not a link](url) # heading"
         val body = record(RecordBodyFormat.MARKDOWN, escapeMarkdownText(source) + "\n\n![](https://image.example)")
         assertEquals("$source [图片]", body.bodyPlainText())
-    }
-
-    @Test fun realCapturesDeclareFormatAtTheParserBoundary() {
-        val fixtures = listOf(
-            Triple("douban", "v2_group_topic.json", "https://frodo.douban.com/api/v2/group/topic/505200892"),
-            Triple("douban", "v2_group_topic_comments.json", "https://frodo.douban.com/api/v2/group/topic/505200892/comments"),
-            Triple("douban", "v2_review.json", "https://frodo.douban.com/api/v2/review/7379728"),
-            Triple("douban", "v2_review_comments.json", "https://frodo.douban.com/api/v2/review/1967305/comments"),
-            Triple("douban", "v2_forum_topic.json", "https://frodo.douban.com/api/v2/forum_topic/22546527"),
-            Triple("douban", "v2_forum_topic_comments.json", "https://frodo.douban.com/api/v2/forum_topic/616438845/comments"),
-            Triple("douban", "v2_movie.json", "https://frodo.douban.com/api/v2/movie/1292722"),
-            Triple("douban", "v2_movie_hot_interests.json", "https://frodo.douban.com/api/v2/movie/1292722/hot_interests"),
-            Triple("x", "graphql_HomeTimeline.json", "https://api.x.com/graphql/ReFu1Zs_f4GRKnj0FeW9Rg/HomeTimeline"),
-            Triple("zhihu", "question_detail_resp.json", "https://api.zhihu.com/questions/42")
-        )
-        fixtures.forEach { (platform, name, url) ->
-            val file = sequenceOf(File("../research/$platform/$name"), File("research/$platform/$name")).first { it.exists() }
-            val records = requireNotNull(ParserRegistry.parse(RawData(url = url, json = file.readText()), url))
-            assertTrue(name, records.isNotEmpty())
-            records.forEach { assertEquals("$name: ${it.platformId}", it.contentFormat, it.bodyFormat().storageValue) }
-        }
     }
 }

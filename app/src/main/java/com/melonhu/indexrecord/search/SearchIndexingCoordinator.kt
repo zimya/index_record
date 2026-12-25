@@ -5,6 +5,7 @@ import android.util.Log
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.UniversalRecord_
+import com.melonhu.indexrecord.presentation.PlatformMetadataAdapters
 import com.melonhu.indexrecord.presentation.RecordContentPolicy
 import com.melonhu.indexrecord.presentation.recordDisplayTitle
 import com.melonhu.indexrecord.settings.ImageAutoIndexMode
@@ -15,10 +16,8 @@ import io.objectbox.BoxStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,17 +84,22 @@ internal data class SearchIndexingState(
     val textProgress: Float
         get() = if (totalTextCount == 0) 1f else ((doneTextCount + failedTextCount).toFloat() / totalTextCount).coerceIn(0f, 1f)
 
+    // A queued download also has pending OCR. Count each image just once, through OCR.
+    val pendingImageCount: Int get() = maxOf(pendingDownloadCount, pendingOcrCount)
+    val finishedImageCount: Int get() = totalDownloadCount - pendingImageCount
+    val failedImageCount: Int get() = maxOf(failedDownloadCount, finishedImageCount - doneOcrCount)
+
     val downloadProgress: Float
-        get() = if (totalDownloadCount == 0) 1f else ((doneDownloadCount + failedDownloadCount).toFloat() / totalDownloadCount).coerceIn(0f, 1f)
+        get() = if (totalDownloadCount == 0) 1f else (finishedImageCount.toFloat() / totalDownloadCount).coerceIn(0f, 1f)
 
     val imageVecProgress: Float
         get() = if (totalImageVecCount == 0) 1f else ((doneImageVecCount + failedImageVecCount).toFloat() / totalImageVecCount).coerceIn(0f, 1f)
 
     val pendingTotalCount: Int
         get() = if (isModelReady) {
-            pendingTextCount + pendingDownloadCount + pendingImageVecCount
+            pendingTextCount + pendingImageCount + pendingImageVecCount
         } else {
-            pendingDownloadCount
+            pendingImageCount
         }
 
     val overallProgressPercent: Float
@@ -109,7 +113,7 @@ internal data class SearchIndexingState(
             val total = totalTextCount + totalDownloadCount + totalImageVecCount
             if (total == 0) return 100f
             val completed = (doneTextCount + failedTextCount) +
-                (doneDownloadCount + failedDownloadCount) +
+                finishedImageCount +
                 (doneImageVecCount + failedImageVecCount)
             return (completed.toFloat() * 100f / total.toFloat()).coerceIn(0f, 100f)
         }
@@ -176,11 +180,18 @@ internal class SearchIndexingCoordinator(
     private val isImageVecRunningFlag = AtomicBoolean(false)
     private val isDownloadRunningFlag = AtomicBoolean(false)
 
-    private val downloadSemaphore = Semaphore(DOWNLOAD_CONCURRENCY)
+    private val vectorWriter = SearchVectorWriter(ftsStore, vectorStore)
+    private val progressUpdates = Channel<Unit>(Channel.CONFLATED)
     private val ocrSemaphore = Semaphore(OCR_CONCURRENCY)
 
     init {
         refreshCounts()
+        scope.launch {
+            for (signal in progressUpdates) {
+                refreshCounts()
+                delay(350)
+            }
+        }
         scope.launch {
             modelManager.activeBackendFlow.collect { backend ->
                 _state.update { it.copy(activeBackend = backend) }
@@ -269,7 +280,7 @@ internal class SearchIndexingCoordinator(
     }
 
     private fun canRunSemanticIndexing(): Boolean {
-        if (_isPaused.value) return false
+        if (_isPaused.value || modelManager.downloadState.value.status != ModelDownloadStatus.READY) return false
         return autoIndexModeFlow.value.allowsAutoIndexing(isChargingFlow.value) ||
             _manualSemanticIndexing.value
     }
@@ -374,8 +385,7 @@ internal class SearchIndexingCoordinator(
         _manualSemanticIndexing.value = false
         _manualImageIndexing.value = false
         scope.launch {
-            ftsStore.clearAll()
-            vectorStore.clear()
+            vectorWriter.clear()
             imageProcessor.clearCache()
             _isPaused.value = false
             refreshCounts()
@@ -393,17 +403,14 @@ internal class SearchIndexingCoordinator(
             toTextInput(record)
         }
         if (inputs.isEmpty()) return
-        val staleKeys = ftsStore.upsertRecordsLight(inputs)
-        if (staleKeys.isNotEmpty()) {
-            vectorStore.removeRawKeys(staleKeys.toLongArray())
-        }
-        refreshCounts()
+        vectorWriter.upsertRecords(inputs)
+        progressUpdates.trySend(Unit)
         wakeWorkersIfAllowed()
     }
 
     private suspend fun awaitIfPaused() {
         if (!_isPaused.value) return
-        vectorStore.flushIfDirty()
+        vectorWriter.flush()
         refreshCounts()
         _isPaused.filter { !it }.first()
     }
@@ -444,44 +451,26 @@ internal class SearchIndexingCoordinator(
                 ftsStore.updateRecordMetadataBatch(updates)
             }
 
+            // On resume most records already have FTS rows. Compare ids before
+            // materializing full bodies and metadata from ObjectBox.
             val existingIds = ftsStore.getAllIndexedRecordIds()
-            val query = recordBox.query().orderDesc(UniversalRecord_.id).build()
-            try {
-                var offset = 0L
-                while (true) {
-                    awaitIfPaused()
-                    val chunk = query.find(offset, BACKFILL_CHUNK_SIZE)
-                    if (chunk.isEmpty()) break
-                    val missing = ArrayList<RecordTextInput>(chunk.size)
-                    for (record in chunk) {
-                        if (record.id !in existingIds) {
-                            missing.add(toTextInput(record))
-                            existingIds.add(record.id)
-                        }
-                    }
-                    if (missing.isNotEmpty()) {
-                        val staleKeys = ftsStore.upsertRecordsLight(missing)
-                        if (staleKeys.isNotEmpty()) {
-                            vectorStore.removeRawKeys(staleKeys.toLongArray())
-                        }
-                        refreshCounts()
-                        wakeWorkersIfAllowed()
-                    }
-                    offset += chunk.size
-                }
-            } finally {
-                query.close()
+            val ids = recordBox.query().orderDesc(UniversalRecord_.id).build().use { it.findIds() }
+            val missing = ids.asSequence().filterNot { it in existingIds }
+            for (batch in missing.chunked(BACKFILL_CHUNK_SIZE)) {
+                awaitIfPaused()
+                vectorWriter.upsertRecords(recordBox.get(batch).map(::toTextInput))
+                progressUpdates.trySend(Unit)
+                wakeWorkersIfAllowed()
             }
 
-            val specialRecords = recordBox.query(
+            val specialIds = recordBox.query(
                 UniversalRecord_.recordType.equal("question")
                     .or(UniversalRecord_.recordType.equal("subject"))
-            ).build().find()
-            if (specialRecords.isNotEmpty()) {
-                val staleKeys = ftsStore.upsertRecordsLight(specialRecords.map { toTextInput(it) })
-                if (staleKeys.isNotEmpty()) {
-                    vectorStore.removeRawKeys(staleKeys.toLongArray())
-                }
+            ).build().use { it.findIds() }
+            for (batch in specialIds.asSequence().filter { it in existingIds }.chunked(BACKFILL_CHUNK_SIZE)) {
+                awaitIfPaused()
+                vectorWriter.upsertRecords(recordBox.get(batch).map(::toTextInput))
+                wakeWorkersIfAllowed()
             }
 
             if (!ftsStore.isTextChunkMigrationDone()) {
@@ -491,6 +480,7 @@ internal class SearchIndexingCoordinator(
             Log.e(TAG, "Backfill failed", t)
         } finally {
             isBackfillingFlag.set(false)
+            flushVectorsIfIdle()
             refreshCounts()
         }
     }
@@ -499,7 +489,7 @@ internal class SearchIndexingCoordinator(
         var afterRecordId = 0L
         while (true) {
             awaitIfPaused()
-            val batchIds = ftsStore.nextLegacyDoneTextRecordIds(afterRecordId, BACKFILL_CHUNK_SIZE.toInt())
+            val batchIds = ftsStore.nextLegacyDoneTextRecordIds(afterRecordId, BACKFILL_CHUNK_SIZE)
             if (batchIds.isEmpty()) break
             afterRecordId = batchIds.last()
 
@@ -534,9 +524,10 @@ internal class SearchIndexingCoordinator(
                 _manualSemanticIndexing.value = false
                 return
             }
-            val counts = ftsStore.getIndexingCounts()
-            if (counts.pendingText == 0 && counts.pendingImageVec == 0) {
-                _manualSemanticIndexing.value = false
+            if (ftsStore.nextPendingTextRecordIds(1).isEmpty() && ftsStore.nextPendingVectorImages(1).isEmpty()) {
+                if (_manualSemanticIndexing.value && ftsStore.getIndexingCounts().pendingImageVec == 0) {
+                    _manualSemanticIndexing.value = false
+                }
                 return
             }
 
@@ -552,135 +543,53 @@ internal class SearchIndexingCoordinator(
             if (!modelReady || !canRunSemanticIndexing()) return
 
             val recordBox = store.boxFor(UniversalRecord::class.java)
-            var dirtyCount = 0
-
             while (canRunSemanticIndexing()) {
-                // Phase 1 (Strict Priority): Text semantic embeddings
-                val pendingTextIds = ftsStore.nextPendingTextRecordIds(TEXT_BATCH_SIZE)
-                if (pendingTextIds.isNotEmpty()) {
+                if (ftsStore.nextPendingTextRecordIds(1).isNotEmpty()) {
                     isTextRunningFlag.set(true)
                     isImageVecRunningFlag.set(false)
                     refreshCounts()
-
-                    val records = recordBox.get(pendingTextIds)
-                    val byId = records.associateBy { it.id }
-
-                    for ((idx, recordId) in pendingTextIds.withIndex()) {
-                        if (!canRunSemanticIndexing()) break
-                        val record = byId[recordId]
-                        if (record == null) {
-                            ftsStore.updateTextVectorStatus(recordId, IndexStatus.FAILED)
-                            continue
-                        }
-                        val title = recordDisplayTitle(record)
-                        val body = buildSearchableBody(record)
-                        if (title.isBlank() && body.isBlank()) {
-                            ftsStore.updateTextVectorStatus(recordId, IndexStatus.FAILED)
-                            continue
-                        }
-
-                        val chunks = ftsStore.ensureTextChunks(recordId, TextChunker.chunk(body))
-                        var interrupted = false
-                        for (chunk in chunks) {
-                            if (chunk.vecStatus != IndexStatus.PENDING) continue
-                            if (!canRunSemanticIndexing()) {
-                                interrupted = true
-                                break
+                    runTextPipeline(
+                        batchSize = TEXT_INFERENCE_BATCH,
+                        allowed = ::canRunSemanticIndexing,
+                        nextPage = { before -> ftsStore.nextTextPage(before, TEXT_PAGE_SIZE) },
+                        prepare = { page ->
+                            val records = recordBox.get(page.keys.toList()).associateBy { it.id }
+                            val docs = page.map { (id, hash) ->
+                                val record = records[id] ?: return@map TextIndexDocument(id, hash, "", "")
+                                val metadata = PlatformMetadataAdapters(record.extraMetadata, record.platform)
+                                TextIndexDocument(
+                                    id, hash, recordDisplayTitle(record, metadata), buildSearchableBody(record, metadata)
+                                )
                             }
-                            val safeStart = chunk.charStart.coerceIn(0, body.length)
-                            val safeEnd = chunk.charEnd.coerceIn(safeStart, body.length)
-                            val chunkText = body.substring(safeStart, safeEnd)
-                            val vector = modelManager.embedDocumentChunk(title, chunkText)
-                            if (vector != null) {
-                                vectorStore.upsertTextChunkVector(chunk.chunkId, vector)
-                                ftsStore.markTextChunkVectorStatus(chunk.chunkId, IndexStatus.DONE)
-                                dirtyCount++
-                            } else {
-                                ftsStore.markTextChunkVectorStatus(chunk.chunkId, IndexStatus.FAILED)
-                            }
-                            if (dirtyCount >= FLUSH_EVERY_N) {
-                                vectorStore.flushIfDirty()
-                                dirtyCount = 0
-                            }
+                            ftsStore.prepareTextPage(docs)
+                        },
+                        infer = modelManager::embedDocuments,
+                        persist = { results ->
+                            vectorWriter.writeText(results)
+                            progressUpdates.trySend(Unit)
                         }
-
-                        if (interrupted) {
-                            break
-                        }
-
-                        val allDone = ftsStore.finalizeRecordTextVectorStatus(recordId)
-                        if (allDone && vectorStore.removeTextVector(recordId)) {
-                            dirtyCount++
-                        }
-                        if (dirtyCount >= FLUSH_EVERY_N) {
-                            vectorStore.flushIfDirty()
-                            dirtyCount = 0
-                        }
-                        if ((idx + 1) % UI_REFRESH_EVERY_N == 0) {
-                            refreshCounts()
-                        }
-                    }
-                    refreshCounts()
+                    )
+                    // Recheck the head for records captured while paging through the backlog.
                     continue
                 }
 
                 isTextRunningFlag.set(false)
-
-                // Phase 2: Image visual embeddings (only runs after all pending text is done)
                 val readyImages = ftsStore.nextPendingVectorImages(IMAGE_VEC_BATCH_SIZE)
-                    .filter { it.downloadStatus == IndexStatus.DONE }
-                if (readyImages.isEmpty()) {
-                    // Either all image vectors are done, or remaining images are still downloading in Pool A.
-                    break
-                }
-
+                if (readyImages.isEmpty()) break
                 isImageVecRunningFlag.set(true)
-                refreshCounts()
-
+                progressUpdates.trySend(Unit)
                 for (task in readyImages) {
-                    if (!canRunSemanticIndexing()) break
-                    // Yield back immediately if new text records arrived while embedding images.
-                    if (ftsStore.nextPendingTextRecordIds(1).isNotEmpty()) {
-                        break
+                    if (!canRunSemanticIndexing() || ftsStore.nextPendingTextRecordIds(1).isNotEmpty()) break
+                    imageProcessor.withImage(task.imageUrl, ::canRunSemanticIndexing) { file ->
+                        if (!canRunSemanticIndexing()) return@withImage
+                        val bytes = file?.let { imageProcessor.encodeVisionBytes(it) }
+                        val vector = bytes?.let { modelManager.embedImage(it) }
+                        vectorWriter.writeImage(task.imageId, vector)
+                        progressUpdates.trySend(Unit)
                     }
-
-                    val cachedFile = imageProcessor.cachedFileFor(task.imageUrl)
-                    val fileToEmbed = if (cachedFile.exists() && cachedFile.length() > 0L) {
-                        cachedFile
-                    } else {
-                        // User cleared cache before image was vectorized; re-download on demand.
-                        imageProcessor.downloadAndPrepare(task.imageUrl)
-                    }
-
-                    if (fileToEmbed == null) {
-                        ftsStore.markImageVectorResult(task.imageId, IndexStatus.FAILED)
-                        continue
-                    }
-
-                    val visionBytes = imageProcessor.encodeVisionBytes(fileToEmbed)
-                    val imgVector = if (visionBytes != null) {
-                        modelManager.embedImage(visionBytes)
-                    } else {
-                        null
-                    }
-
-                    if (imgVector != null) {
-                        vectorStore.upsertImageVector(task.imageId, imgVector)
-                        ftsStore.markImageVectorResult(task.imageId, IndexStatus.DONE)
-                        dirtyCount++
-                    } else {
-                        ftsStore.markImageVectorResult(task.imageId, IndexStatus.FAILED)
-                    }
-
-                    if (dirtyCount >= FLUSH_EVERY_N) {
-                        vectorStore.flushIfDirty()
-                        dirtyCount = 0
-                    }
-                    refreshCounts()
                 }
             }
 
-            vectorStore.flushIfDirty()
             if (canRunSemanticIndexing()) {
                 val remaining = ftsStore.getIndexingCounts()
                 if (remaining.pendingText == 0 && remaining.pendingImageVec == 0) {
@@ -689,7 +598,6 @@ internal class SearchIndexingCoordinator(
             }
         } catch (t: Throwable) {
             Log.e(TAG, "GPU indexing worker error", t)
-            runCatching { vectorStore.flushIfDirty() }
             _state.update {
                 it.copy(
                     isModelInitializing = false,
@@ -699,78 +607,58 @@ internal class SearchIndexingCoordinator(
         } finally {
             isTextRunningFlag.set(false)
             isImageVecRunningFlag.set(false)
+            flushVectorsIfIdle()
             refreshCounts()
         }
     }
 
-    /**
-     * Independent concurrent image download + ML Kit OCR pool:
-     * - 5 concurrent HTTP downloads -> writes to cache immediately
-     * - 2 concurrent ML Kit OCR workers -> writes OCR text immediately to FTS5
-     * - Wakes GPU worker as images become ready on disk.
-     */
-    private suspend fun runDownloadAndOcrLoop() {
-        if (!canRunImageDownloadAndOcr()) {
-            return
+    // Downloads may wake the GPU one image at a time. Let the last active worker
+    // publish the final snapshot instead of saving after every network response.
+    private fun flushVectorsIfIdle() {
+        if (isTextRunningFlag.get() || isImageVecRunningFlag.get() ||
+            isDownloadRunningFlag.get() || isBackfillingFlag.get()
+        ) return
+        runCatching { vectorWriter.flush() }.onFailure { error ->
+            Log.e(TAG, "Vector snapshot failed", error)
+            _state.update { it.copy(lastError = error.message ?: error.javaClass.simpleName) }
         }
+    }
+
+    private suspend fun runDownloadAndOcrLoop() {
+        if (!canRunImageDownloadAndOcr()) return
         isDownloadRunningFlag.set(true)
         refreshCounts()
         try {
-            while (canRunImageDownloadAndOcr()) {
-                val batch = ftsStore.nextPendingDownloadOrOcrImages(DOWNLOAD_BATCH_SIZE)
-                if (batch.isEmpty()) break
-
-                coroutineScope {
-                    batch.map { task ->
-                        async(Dispatchers.IO) {
-                            if (!canRunImageDownloadAndOcr()) return@async
-
-                            val cachedFile = if (task.downloadStatus == IndexStatus.DONE) {
-                                val existing = imageProcessor.cachedFileFor(task.imageUrl)
-                                if (existing.exists() && existing.length() > 0L) existing else null
-                            } else {
-                                null
-                            } ?: downloadSemaphore.withPermit {
-                                if (!canRunImageDownloadAndOcr()) return@withPermit null
-                                val downloaded = imageProcessor.downloadAndPrepare(task.imageUrl)
-                                if (downloaded != null) {
-                                    ftsStore.markImageDownloaded(task.imageId, IndexStatus.DONE)
-                                    refreshCounts()
-                                    if (canRunSemanticIndexing()) {
-                                        gpuWakeChannel.trySend(Unit)
-                                    }
-                                    downloaded
-                                } else {
-                                    ftsStore.markImageDownloaded(task.imageId, IndexStatus.FAILED)
-                                    refreshCounts()
-                                    null
-                                }
-                            }
-
-                            if (cachedFile != null && task.ocrStatus == IndexStatus.PENDING && canRunImageDownloadAndOcr()) {
-                                ocrSemaphore.withPermit {
-                                    if (!canRunImageDownloadAndOcr()) return@withPermit
-                                    val ocrText = imageProcessor.extractOcrText(cachedFile)
-                                    if (ocrText != null) {
-                                        ftsStore.markImageOcrResult(
-                                            imageId = task.imageId,
-                                            recordId = task.recordId,
-                                            ocrText = ocrText,
-                                            ocrStatus = IndexStatus.DONE
-                                        )
-                                    } else {
-                                        ftsStore.markImageOcrResult(
-                                            imageId = task.imageId,
-                                            recordId = task.recordId,
-                                            ocrText = null,
-                                            ocrStatus = IndexStatus.FAILED
-                                        )
-                                    }
-                                    refreshCounts()
-                                }
-                            }
+            runImagePipeline(
+                window = IMAGE_WINDOW,
+                allowed = ::canRunImageDownloadAndOcr,
+                pending = ftsStore::nextPendingDownloadOrOcrImages
+            ) { tasks ->
+                imageProcessor.withImage(tasks.first().imageUrl, ::canRunImageDownloadAndOcr) { file ->
+                    if (file == null && !canRunImageDownloadAndOcr()) return@withImage
+                    for (task in tasks) {
+                        if (file == null || task.downloadStatus != IndexStatus.DONE) {
+                            ftsStore.markImageDownloaded(
+                                task.imageId, if (file == null) IndexStatus.FAILED else IndexStatus.DONE
+                            )
                         }
-                    }.awaitAll()
+                    }
+                    progressUpdates.trySend(Unit)
+                    if (file == null) return@withImage
+                    if (canRunSemanticIndexing() && !isTextRunningFlag.get()) gpuWakeChannel.trySend(Unit)
+                    val ocrTasks = tasks.filter { it.ocrStatus == IndexStatus.PENDING }
+                    if (ocrTasks.isEmpty() || !canRunImageDownloadAndOcr()) return@withImage
+                    ocrSemaphore.withPermit {
+                        if (!canRunImageDownloadAndOcr()) return@withPermit
+                        val text = imageProcessor.extractOcrText(file)
+                        for (task in ocrTasks) {
+                            ftsStore.markImageOcrResult(
+                                task.imageId, task.recordId, text,
+                                if (text == null) IndexStatus.FAILED else IndexStatus.DONE
+                            )
+                        }
+                        progressUpdates.trySend(Unit)
+                    }
                 }
             }
         } catch (t: Throwable) {
@@ -780,6 +668,7 @@ internal class SearchIndexingCoordinator(
             }
         } finally {
             isDownloadRunningFlag.set(false)
+            flushVectorsIfIdle()
             val counts = ftsStore.getIndexingCounts()
             if (_manualImageIndexing.value && counts.pendingDownload == 0 && counts.pendingOcr == 0) {
                 _manualImageIndexing.value = false
@@ -791,6 +680,7 @@ internal class SearchIndexingCoordinator(
         }
     }
 
+    @Synchronized
     private fun refreshCounts() {
         val counts = ftsStore.getIndexingCounts()
         val semanticAllowed = canRunSemanticIndexing()
@@ -829,29 +719,30 @@ internal class SearchIndexingCoordinator(
         }
     }
 
-    private fun toTextInput(record: UniversalRecord): RecordTextInput = RecordTextInput(
-        recordId = record.id,
-        title = recordDisplayTitle(record),
-        author = record.authorName,
-        bodyText = buildSearchableBody(record),
-        imageUrls = ImageSearchProcessor.extractImageUrls(record),
-        captureTime = record.captureTime,
-        platform = record.platform.ifBlank { "unknown" },
-        recordType = record.recordType,
-        sourceApp = RecordContentPolicy.sourceApp(record)
-    )
+    private fun toTextInput(record: UniversalRecord): RecordTextInput {
+        val metadata = PlatformMetadataAdapters(record.extraMetadata, record.platform)
+        return RecordTextInput(
+            recordId = record.id,
+            title = recordDisplayTitle(record, metadata),
+            author = record.authorName,
+            bodyText = buildSearchableBody(record, metadata),
+            imageUrls = ImageSearchProcessor.extractImageUrls(record),
+            captureTime = record.captureTime,
+            platform = record.platform.ifBlank { "unknown" },
+            recordType = record.recordType,
+            sourceApp = RecordContentPolicy.sourceApp(record)
+        )
+    }
 
     companion object {
         private const val TAG = "SearchIndexing"
-        private const val BACKFILL_CHUNK_SIZE = 200L
+        private const val BACKFILL_CHUNK_SIZE = 200
         private const val METADATA_BACKFILL_BATCH = 500
-        private const val TEXT_BATCH_SIZE = 25
+        private const val TEXT_PAGE_SIZE = 32
+        private const val TEXT_INFERENCE_BATCH = 4
         private const val IMAGE_VEC_BATCH_SIZE = 12
-        private const val DOWNLOAD_BATCH_SIZE = 18
-        private const val DOWNLOAD_CONCURRENCY = 3
+        private const val IMAGE_WINDOW = 24
         private const val OCR_CONCURRENCY = 2
-        private const val FLUSH_EVERY_N = 20
-        private const val UI_REFRESH_EVERY_N = 5
 
         fun create(
             context: Context,

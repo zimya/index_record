@@ -12,9 +12,12 @@ enum class RecordBodyFormat(val storageValue: String, val renderingFormat: Markd
     MARKDOWN_MATH("markdown_math", MarkdownContentFormat.MARKDOWN, true);
 
     companion object {
-        fun fromStorage(value: String): RecordBodyFormat = requireNotNull(entries.firstOrNull { it.storageValue == value }) {
-                    "Unsupported record body format: '$value'"
-                }
+        fun fromStorage(value: String): RecordBodyFormat = requireNotNull(fromStorageOrNull(value)) {
+            "Unsupported record body format: '$value'"
+        }
+
+        fun fromStorageOrNull(value: String?): RecordBodyFormat? =
+            if (value.isNullOrBlank()) null else entries.firstOrNull { it.storageValue == value }
     }
 }
 

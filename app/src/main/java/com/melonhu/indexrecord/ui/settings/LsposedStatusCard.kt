@@ -106,7 +106,11 @@ fun LsposedStatusCard(
                     Column {
                         val title = when (status) {
                             is LsposedStatus.Active -> stringResource(R.string.lsposed_active, status.frameworkName)
-                            is LsposedStatus.Inactive -> stringResource(R.string.lsposed_inactive)
+                            is LsposedStatus.Inactive -> if (status.nativeOnly) {
+                                stringResource(R.string.native_integration_inactive)
+                            } else {
+                                stringResource(R.string.lsposed_inactive)
+                            }
                             is LsposedStatus.Checking -> stringResource(R.string.lsposed_checking)
                         }
                         Text(
@@ -118,7 +122,11 @@ fun LsposedStatusCard(
                                 val versionStr = status.frameworkVersion?.let { " ($it)" } ?: ""
                                 stringResource(R.string.lsposed_active_scopes, status.activeScopes.size, versionStr)
                             }
-                            is LsposedStatus.Inactive -> stringResource(R.string.lsposed_inactive_tip)
+                            is LsposedStatus.Inactive -> if (status.nativeOnly) {
+                                stringResource(R.string.native_integration_inactive_tip)
+                            } else {
+                                stringResource(R.string.lsposed_inactive_tip)
+                            }
                             is LsposedStatus.Checking -> stringResource(R.string.lsposed_connecting)
                         }
                         Text(
@@ -141,9 +149,13 @@ fun LsposedStatusCard(
             }
 
             if (isActive) {
-                val activeScopes = (status as LsposedStatus.Active).activeScopes.toSet()
-                // 支持的预设包列表 + 任何用户勾选了但不在默认列表中的额外包
-                val allDisplayPackages = (PlatformCatalog.hostPackages + activeScopes).distinct()
+                val activeStatus = status as LsposedStatus.Active
+                val activeScopes = activeStatus.activeScopes.toSet()
+                val nativeScopes = activeStatus.nativeScopes
+                // 仅展示已启用插件声明的目标应用与实际激活作用域，避免泄漏未安装的硬编码老包名
+                val allDisplayPackages = (
+                    com.melonhu.indexrecord.plugin.DynamicPlatformRegistry.current.activeTargetPackages + activeScopes
+                ).distinct()
 
                 AnimatedVisibility(
                     visible = expanded,
@@ -159,6 +171,7 @@ fun LsposedStatusCard(
                         )
                         allDisplayPackages.forEach { pkg ->
                             val isChecked = activeScopes.contains(pkg)
+                            val isNative = pkg in nativeScopes
                             val appName = PlatformCatalog.packageLabel(pkg) ?: pkg
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -187,7 +200,11 @@ fun LsposedStatusCard(
                                     }
                                 ) {
                                     Text(
-                                        text = if (isChecked) stringResource(R.string.lsposed_status_activated) else stringResource(R.string.lsposed_status_unactivated),
+                                        text = when {
+                                            isChecked && isNative -> stringResource(R.string.native_integration_activated)
+                                            isChecked -> stringResource(R.string.lsposed_status_activated)
+                                            else -> stringResource(R.string.lsposed_status_unactivated)
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (isChecked) {
                                             MaterialTheme.colorScheme.primary

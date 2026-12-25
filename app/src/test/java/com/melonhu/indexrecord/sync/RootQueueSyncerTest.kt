@@ -135,7 +135,7 @@ class RootQueueSyncerTest {
         val logs = mutableListOf<String>()
         val (pulled, committed) = RootQueueSyncer.consumeTarStream(
             input = BufferedInputStream(ByteArrayInputStream(out.toByteArray())),
-            allowedPackages = allowed,
+            allowedTargetKeys = allowed,
             logger = { msg, _ -> logs.add(msg) },
             onCommitBatch = { items ->
                 items.forEach { seen.add("${it.token}:${it.meta.timestamp}:${String(it.payloadBytes)}") }

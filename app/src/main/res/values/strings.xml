@@ -193,6 +193,8 @@
     <string
         name="settings_include_replies_stats_desc"
     >开启后将回复和评论纳入本地条目、字数、分布和连续天数统计。</string>
+    <string name="settings_section_plugins">插件管理</string>
+    <string name="settings_section_plugins_desc">浏览、安装与管理 LSPosed 采集插件</string>
     <string name="settings_section_record">记录</string>
     <string name="settings_root_mode">Root 模式</string>
     <string name="settings_root_mode_desc">开启后可以更快地拉取数据</string>
@@ -253,6 +255,9 @@
     <string name="lsposed_collapse_scopes">收起作用域</string>
     <string name="lsposed_status_activated">已激活</string>
     <string name="lsposed_status_unactivated">未激活</string>
+    <string name="native_integration_inactive">原生适配未开启</string>
+    <string name="native_integration_inactive_tip">请在已接入的应用内开启小茵记录同步</string>
+    <string name="native_integration_activated">原生已激活</string>
 
     <!-- Stats -->
     <string name="stats_title">统计</string>

@@ -450,6 +450,7 @@ internal class EmbeddingModelManager(
                 }
                 if (initialized != null) {
                     engine = initialized.first
+                    skipBatches = 0
                     _activeBackend.value = initialized.second
                     initializedBackendMode = desiredMode
                     lastInitError = null
@@ -496,19 +497,45 @@ internal class EmbeddingModelManager(
         }
     }
 
-    suspend fun embedDocument(title: String, body: String): FloatArray? =
-        embedDocumentChunk(title, body)
+    private val options = EmbeddingOptions(normalize = true)
+    private var skipBatches = 0
 
-    suspend fun embedDocumentChunk(title: String, chunkText: String): FloatArray? {
-        if (!ensureInitialized()) return null
-        val cleanTitle = title.trim().take(MAX_TITLE_CHARS).ifBlank { "none" }
-        val cleanChunk = chunkText.trim()
-        for (limit in intArrayOf(MAX_DOC_CHARS, 320, 160)) {
-            val prompt = "title: $cleanTitle | text: ${cleanChunk.take(limit)}"
-            val result = computeSingle(listOf(InputData.Text(prompt)))
-            if (result != null) return result
-        }
-        return null
+    private fun prompt(input: DocumentInput, limit: Int = MAX_DOC_CHARS) =
+        listOf(InputData.Text("title: ${input.title} | text: ${input.text.take(limit)}"))
+
+    suspend fun embedDocuments(inputs: List<DocumentInput>): List<FloatArray?> {
+        if (!ensureInitialized()) return List(inputs.size) { null }
+        return resolveDocumentBatch(inputs, batch = { documents ->
+            inferenceMutex.withLock {
+                val active = engine ?: return@withLock null
+                if (skipBatches > 0) {
+                    skipBatches--
+                    return@withLock null
+                }
+                withContext(Dispatchers.Default) {
+                    try {
+                        val response = active.computeEmbeddingBatch(documents.map { prompt(it) }, options)
+                        if (response.size == documents.size) lastInferenceError = null else skipBatches = 64
+                        response.map { it.embedding }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // A backend may reject batches or a single unusually long prompt.
+                        // Back off without disabling batching for the whole backlog.
+                        skipBatches = 64
+                        Log.w(TAG, "Batch inference unavailable, retrying individually", e)
+                        null
+                    }
+                }
+            }
+        }, single = { input ->
+            var result = computeSingle(prompt(input))
+            for (limit in intArrayOf(320, 160)) {
+                if (result != null) break
+                if (input.text.length > limit) result = computeSingle(prompt(input, limit))
+            }
+            result
+        })
     }
 
     suspend fun embedQuery(query: String): FloatArray? {
@@ -529,11 +556,10 @@ internal class EmbeddingModelManager(
         val activeEngine = engine ?: return null
         withContext(Dispatchers.Default) {
             try {
-                val options = EmbeddingOptions(normalize = true)
                 val response = activeEngine.computeEmbedding(inputs, options)
-                val vec = response.embedding.takeIf { it.isNotEmpty() }
+                val vec = response.embedding.takeIf { it.size.toLong() == VectorIndexStore.DEFAULT_DIMENSIONS }
                 if (vec == null) {
-                    lastInferenceError = "EmbeddingGemma 2 returned empty embedding"
+                    lastInferenceError = "EmbeddingGemma 2 returned invalid embedding"
                 } else {
                     lastInferenceError = null
                 }
@@ -563,7 +589,6 @@ internal class EmbeddingModelManager(
         const val EXPECTED_MODEL_BYTES = 387_710_976L
         const val EXPECTED_MODEL_SHA256 =
             "92dcbea108899e5d6e30d919b0744f90d9967e80c67a4ab5503ac16d54f62eb0"
-        private const val MAX_TITLE_CHARS = 120
         private const val MAX_DOC_CHARS = TextChunker.CHUNK_SIZE
         private const val MAX_QUERY_CHARS = 300
 

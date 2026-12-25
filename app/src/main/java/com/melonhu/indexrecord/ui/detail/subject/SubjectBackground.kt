@@ -38,7 +38,6 @@ internal fun rememberSubjectBackgroundColor(coverUrl: String, headerBgColorHex: 
                     .data(coverUrl)
                     .allowHardware(false)
                     .crossfade(false)
-                    .setHeader("Referer", "https://frodo.douban.com/")
                     .build()
                 val result = (imageLoader.execute(request) as? SuccessResult)?.drawable
                 val bitmap = (result as? BitmapDrawable)?.bitmap ?: result?.toBitmap()

@@ -2,8 +2,8 @@ package com.melonhu.indexrecord.presentation
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import com.melonhu.indexrecord.data.model.TiebaMetadata
 import com.melonhu.indexrecord.data.model.RecordIdentity
+import com.melonhu.indexrecord.data.model.TiebaMetadata
 
 /** Decode once at the boundary; platform adapters only receive the captured object. */
 internal fun parseMetadataObject(extraMetadata: String): JsonObject =
@@ -78,11 +78,63 @@ internal class NeteaseRecordMetadata(values: JsonObject) {
         .orEmpty()
 }
 
-/** Only the selected platform gets an adapter, even if the payload contains foreign keys. */
+internal data class StandardRefTarget(
+    val recordType: String,
+    val platformId: String,
+    val title: String,
+    val subtitle: String
+)
+
+internal class StandardPluginMetadata(values: JsonObject) {
+    val score: Long? = values.optionalLong("score")
+    val useScoreMetric: Boolean = values.get("use_score_metric")?.takeIf { it.isJsonPrimitive }?.asBoolean == true
+    val commentsHasNextPage: Boolean? = values.get("comments_has_next_page")
+        ?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean
+    val danmakuCount: Long? = values.optionalEngagementCount("danmaku_count")
+    val coinCount: Long? = values.optionalEngagementCount("coin_count")
+    val batteryCount: Long? = values.optionalEngagementCount("battery_count")
+    val ipLocation: String? = values.metadataText("ip_location").takeIf { it.isNotBlank() }
+    val coverUrl: String = values.metadataText("cover_url")
+    val durationSeconds: Long? = values.optionalEngagementCount("duration_sec")
+    val likeLabel: String? = values.metadataText("like_label").takeIf { it.isNotBlank() }
+    val replyLabel: String? = values.metadataText("reply_label").takeIf { it.isNotBlank() }
+    val rootId: String? = values.metadataText("root_id").takeIf { it.isNotBlank() }
+    val authorHeadline: String? = values.metadataText("author_headline").takeIf { it.isNotBlank() }
+    val starRating: Double? = values.metadataDecimal("star_rating")?.takeIf { it > 0.0 && it <= 5.0 }
+    val contextLabel: String? = values.metadataText("context_label").takeIf { it.isNotBlank() }
+    val previewText: String? = values.metadataText("preview_text").takeIf { it.isNotBlank() }
+    val previewFormat: String? = values.metadataText("preview_format").takeIf { it.isNotBlank() }
+    val threadTitle: String? = values.metadataText("thread_title").takeIf { it.isNotBlank() }
+    val groupTitle: String? = values.metadataText("group_title").takeIf { it.isNotBlank() }
+    val groupTypeLabel: String? = values.metadataText("group_type_label").takeIf { it.isNotBlank() }
+    val images: List<String> = values.get("images")?.takeIf { it.isJsonArray }?.asJsonArray
+        ?.mapNotNull { it.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString }
+        .orEmpty()
+    val extraBadges: List<String> = values.get("extra_badges")?.takeIf { it.isJsonArray }?.asJsonArray
+        ?.mapNotNull { it.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString }
+        .orEmpty()
+    val refTarget: StandardRefTarget? = values.getAsJsonObject("ref_target")?.let { o ->
+        val pid = o.metadataText("platformId")
+        val title = o.metadataText("title")
+        if (pid.isBlank() || title.isBlank()) null
+        else StandardRefTarget(
+            recordType = o.metadataText("recordType").ifBlank { "subject" },
+            platformId = pid,
+            title = title,
+            subtitle = o.metadataText("subtitle")
+        )
+    }
+}
+
+/**
+ * Unified metadata view: `_std` (`standard`) is the primary platform-agnostic contract.
+ * Legacy platform adapters remain populated lazily for pre-decoupling historical DB rows.
+ */
 internal class PlatformMetadataAdapters(values: JsonObject, platform: String) {
     constructor(extraMetadata: String, platform: String) : this(parseMetadataObject(extraMetadata), platform)
 
     val hasValues: Boolean = values.size() > 0
+    val standard: StandardPluginMetadata? = values.get("_std")?.takeIf { it.isJsonObject }?.asJsonObject?.let(::StandardPluginMetadata)
     val engagement: EngagementMetadata = platformEngagement(platform, values)
     val zhihu: ZhihuRecordMetadata? = if (platform == "zhihu") ZhihuRecordMetadata(values) else null
     val douban: DoubanRecordMetadata? = if (platform == "douban") DoubanRecordMetadata(values) else null

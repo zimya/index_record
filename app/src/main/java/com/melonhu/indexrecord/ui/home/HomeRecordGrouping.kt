@@ -1,8 +1,8 @@
 package com.melonhu.indexrecord.ui.home
 
+import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.presentation.HomeRecordGroupKind
 import com.melonhu.indexrecord.presentation.homeRecordGroupPresentation
-import com.melonhu.indexrecord.data.model.UniversalRecord
 
 internal sealed interface HomeListItem {
     val key: String
@@ -16,7 +16,9 @@ internal data class AnswerGroupListItem(
     val questionKey: String,
     val questionTitle: String,
     val answers: List<UniversalRecord>,
-    val firstId: Long
+    val firstId: Long,
+    val platform: String = answers.firstOrNull()?.platform.orEmpty(),
+    val badgeText: String = ""
 ) : HomeListItem {
     override val key: String = "answer_group_${questionKey}_$firstId"
 }
@@ -26,7 +28,9 @@ internal data class InterestGroupListItem(
     val subjectTitle: String,
     val typeLabel: String,
     val interests: List<UniversalRecord>,
-    val firstId: Long
+    val firstId: Long,
+    val platform: String = interests.firstOrNull()?.platform.orEmpty(),
+    val badgeText: String = ""
 ) : HomeListItem {
     override val key: String = "interest_group_${subjectKey}_$firstId"
 }
@@ -44,14 +48,27 @@ internal fun groupRecordsForHome(records: List<UniversalRecord>): List<HomeListI
         if (group != null && end - i >= 2) {
             val members = records.subList(i, end).toList()
             val firstId = members.first().id
-            result.add(when (group.kind) {
-                HomeRecordGroupKind.ANSWERS -> AnswerGroupListItem(
-                    group.target.contentId, group.title, members, firstId
-                )
-                HomeRecordGroupKind.INTERESTS -> InterestGroupListItem(
-                    group.target.contentId, group.title, group.typeLabel, members, firstId
-                )
-            })
+            result.add(
+                when (group.kind) {
+                    HomeRecordGroupKind.ANSWERS -> AnswerGroupListItem(
+                        questionKey = group.target.contentId,
+                        questionTitle = group.title,
+                        answers = members,
+                        firstId = firstId,
+                        platform = group.platform,
+                        badgeText = group.badgeText
+                    )
+                    HomeRecordGroupKind.INTERESTS -> InterestGroupListItem(
+                        subjectKey = group.target.contentId,
+                        subjectTitle = group.title,
+                        typeLabel = group.typeLabel,
+                        interests = members,
+                        firstId = firstId,
+                        platform = group.platform,
+                        badgeText = group.badgeText
+                    )
+                }
+            )
         } else {
             result.add(RecordListItem(records[i]))
         }

@@ -1,0 +1,99 @@
+package com.melonhu.indexrecord.search
+
+import java.io.File
+
+/** Keep LRU order and byte counts in memory. Only startup enumerates the cache directory. */
+internal class ImageDiskCache(directory: File) {
+    private val entries = LinkedHashMap<File, Long>()
+    private val readers = HashMap<File, Int>()
+    private val deleteOnRelease = HashSet<File>()
+
+    @Volatile
+    var sizeBytes = 0L
+        private set
+
+    init {
+        directory.mkdirs()
+        val files = directory.listFiles().orEmpty()
+        files.forEach { if (it.name.endsWith(".img.tmp")) it.delete() }
+        files.filter { it.name.endsWith(".img") && it.isFile }
+            .map { it to it.lastModified() }
+            .sortedBy { it.second }
+            .forEach { (file, _) -> track(file, file.length()) }
+    }
+
+    private fun track(file: File, length: Long) {
+        val prev = entries.remove(file) ?: 0L
+        val next = if (length > 0) {
+            entries[file] = length
+            length
+        } else {
+            0L
+        }
+        sizeBytes += next - prev
+    }
+
+    @Synchronized
+    fun acquireIfPresent(file: File): Boolean {
+        val length = file.length()
+        track(file, length)
+        if (length <= 0) return false
+        readers[file] = (readers[file] ?: 0) + 1
+        file.setLastModified(System.currentTimeMillis())
+        return true
+    }
+
+    @Synchronized
+    fun acquire(file: File): Boolean {
+        readers[file] = (readers[file] ?: 0) + 1
+        // Android may reclaim cache files even while the application is running.
+        val length = file.length()
+        track(file, length)
+        if (length > 0) file.setLastModified(System.currentTimeMillis())
+        return length > 0
+    }
+
+    @Synchronized
+    fun published(file: File, limit: Long) {
+        track(file, file.length())
+        trim(limit)
+    }
+
+    @Synchronized
+    fun release(file: File, limit: Long) {
+        val count = readers.getValue(file)
+        if (count == 1) {
+            readers.remove(file)
+            if (deleteOnRelease.remove(file) && (file.delete() || !file.exists())) track(file, 0L)
+        } else {
+            readers[file] = count - 1
+        }
+        trim(limit)
+    }
+
+    @Synchronized
+    fun trim(limit: Long): Long {
+        if (limit <= 0 || sizeBytes <= limit) return 0L
+        return evictUntil(limit)
+    }
+
+    @Synchronized
+    fun clear(): Long {
+        deleteOnRelease.addAll(readers.keys)
+        return evictUntil(0L)
+    }
+
+    private fun evictUntil(targetBytes: Long): Long {
+        val before = sizeBytes
+        val iterator = entries.iterator()
+        while (sizeBytes > targetBytes && iterator.hasNext()) {
+            val (file, length) = iterator.next()
+            if (file in readers) continue
+            if (file.delete() || !file.exists()) {
+                sizeBytes -= length
+                iterator.remove()
+            }
+        }
+        return before - sizeBytes
+    }
+}

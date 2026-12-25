@@ -1,8 +1,9 @@
 package com.melonhu.indexrecord.data
 
 import com.melonhu.indexrecord.R
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
 
-/** Shared platform vocabulary. Capture protocols and UI colors deliberately stay outside this catalog. */
+/** Shared platform vocabulary merging installed/cached plugins with legacy display fallbacks. */
 object PlatformCatalog {
     data class Platform(val id: String, val name: String, val defaultPackage: String)
 
@@ -39,17 +40,52 @@ object PlatformCatalog {
         ZHIHU_PLUS_LITE_PACKAGE to "知乎++ Lite",
         TIEBA_LITE_PACKAGE to "Tieba Lite"
     )
-    val hostPackages: List<String> = packageNames.keys.toList()
+    val hostPackages: List<String>
+        get() = (DynamicPlatformRegistry.current.activeTargetPackages + packageNames.keys).distinct()
 
-    fun displayName(platform: String): String = byId[platform]?.name
-        ?: platform.trim().ifEmpty { "平台未知" }
+    private fun resolveLocalized(defaultText: String, i18n: Map<String, String>): String {
+        if (i18n.isEmpty()) return defaultText
+        val locale = java.util.Locale.getDefault()
+        val langTag = locale.toLanguageTag()
+        val langCountry = if (locale.country.isNotBlank()) "${locale.language}-${locale.country}" else locale.language
+        return i18n[langTag]?.takeIf { it.isNotBlank() }
+            ?: i18n[langCountry]?.takeIf { it.isNotBlank() }
+            ?: i18n[locale.language]?.takeIf { it.isNotBlank() }
+            ?: defaultText
+    }
 
-    fun defaultPackage(platform: String): String = byId[platform]?.defaultPackage.orEmpty()
+    fun displayName(platform: String): String =
+        DynamicPlatformRegistry.current.descriptor(platform)?.let { desc ->
+            resolveLocalized(desc.displayName, desc.displayNameI18n).takeIf { it.isNotBlank() }
+        }
+            ?: byId[platform]?.name
+            ?: platform.trim().ifEmpty { "平台未知" }
 
-    fun packageLabel(packageName: String): String? = packageNames[packageName]
-    fun knownDisplayName(platform: String): String? = byId[platform]?.name
+    fun defaultPackage(platform: String): String =
+        DynamicPlatformRegistry.current.descriptor(platform)?.defaultPackage?.takeIf { it.isNotBlank() }
+            ?: byId[platform]?.defaultPackage.orEmpty()
+
+    fun packageLabel(packageName: String): String? =
+        DynamicPlatformRegistry.current.packageLabels[packageName] ?: packageNames[packageName]
+
+    fun knownDisplayName(platform: String): String? =
+        DynamicPlatformRegistry.current.descriptor(platform)?.let { desc ->
+            resolveLocalized(desc.displayName, desc.displayNameI18n).takeIf { it.isNotBlank() }
+        }
+            ?: byId[platform]?.name
+
+    fun allPlatforms(): List<Platform> {
+        val merged = LinkedHashMap<String, Platform>()
+        for (p in platforms) merged[p.id] = p
+        for (id in DynamicPlatformRegistry.allKnownPlatformIds()) {
+            val desc = DynamicPlatformRegistry.current.descriptor(id) ?: continue
+            merged[id] = Platform(id, desc.displayName.ifBlank { id }, desc.defaultPackage)
+        }
+        return merged.values.toList()
+    }
 
     fun platformForPackage(packageName: String): String? {
+        DynamicPlatformRegistry.current.packageToPlatformId[packageName]?.let { return it }
         if (packageName == "com.weico.international") return "weibo"
         if (packageName.equals(BILIBILI_INTERNATIONAL_PACKAGE, ignoreCase = true) ||
             packageName.equals(PILIPLUS_PACKAGE, ignoreCase = true)
@@ -71,10 +107,15 @@ object PlatformCatalog {
         "song" to "歌曲", "playlist" to "歌单", "album" to "专辑", "program" to "播客"
     )
 
-    fun typeLabel(platform: String, type: String): String = when {
-        type == "comment" && platform == "tieba" -> "楼中楼"
-        type == "comment" && platform in setOf("reddit", "threads", "hupu", "xiaoheihe", "bluesky", "nga") -> "回复"
-        else -> typeNames[type] ?: type.trim().ifEmpty { "类型未知" }
+    fun typeLabel(platform: String, type: String): String {
+        DynamicPlatformRegistry.recordTypeDescriptor(platform, type)?.let { rt ->
+            resolveLocalized(rt.label, rt.labelI18n).takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return when {
+            type == "comment" && platform == "tieba" -> "楼中楼"
+            type == "comment" && platform in setOf("reddit", "threads", "hupu", "xiaoheihe", "bluesky", "nga") -> "回复"
+            else -> typeNames[type] ?: type.trim().ifEmpty { "类型未知" }
+        }
     }
 
     fun recordLabel(platform: String, type: String): String =

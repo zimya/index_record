@@ -3,9 +3,6 @@ package com.melonhu.indexrecord.logic
 import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.bodyPlainText
-import com.melonhu.indexrecord.parser.reddit.RedditRelations
-import com.melonhu.indexrecord.parser.threads.ThreadsRelations
-import com.melonhu.indexrecord.parser.tieba.TiebaRelations
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -49,7 +46,7 @@ class BodyMergeFormatTest {
         for (platform in listOf("threads", "weibo")) for (oldFormat in formats) for (newFormat in formats) {
             val old = record(platform, "**long saved body**", oldFormat)
             val before = old.copy()
-            val merge = if (platform == "threads") ThreadsRelations::mergeRecord else ::mergeWeiboRecord
+            val merge = if (platform == "threads") ThreadsMergeHelpers::mergeRecord else ::mergeWeiboRecord
             for (body in listOf("", " ", "short")) {
                 val patch = record(platform, body, newFormat)
                 merge(old, patch)
@@ -68,7 +65,7 @@ class BodyMergeFormatTest {
             val old = record(platform, "old", RecordBodyFormat.HTML.storageValue)
             val incoming = record(platform, "new", RecordBodyFormat.PLAIN_TEXT.storageValue)
             val expected = incoming.copy()
-            if (platform == "threads") ThreadsRelations.mergeRecord(old, incoming) else mergeWeiboRecord(old, incoming)
+            if (platform == "threads") ThreadsMergeHelpers.mergeRecord(old, incoming) else mergeWeiboRecord(old, incoming)
             assertBody(expected, incoming)
         }
     }
@@ -91,16 +88,16 @@ class BodyMergeFormatTest {
             val beforeFull = full.copy()
             val beforePreview = preview.copy()
             for ((a, b) in listOf(full to preview, preview to full)) {
-                val body = TiebaRelations.mergeRecordContent(a, b)
+                val body = TiebaMergeHelpers.mergeRecordContent(a, b)
                 assertEquals(full.content, body.content)
                 assertEquals(full.contentFormat, body.contentFormat)
             }
             val tie = full.copy(content = "same", contentFormat = newFormat)
-            assertEquals(oldFormat, TiebaRelations.mergeRecordContent(full, tie).contentFormat)
+            assertEquals(oldFormat, TiebaMergeHelpers.mergeRecordContent(full, tie).contentFormat)
             val longer = full.copy(content = "longer full body", contentFormat = newFormat)
-            assertEquals(newFormat, TiebaRelations.mergeRecordContent(full, longer).contentFormat)
-            assertEquals(oldFormat, TiebaRelations.mergeRecordContent(full, preview.copy(content = "")).contentFormat)
-            assertEquals(oldFormat, TiebaRelations.mergeRecordContent(preview.copy(content = ""), full).contentFormat)
+            assertEquals(newFormat, TiebaMergeHelpers.mergeRecordContent(full, longer).contentFormat)
+            assertEquals(oldFormat, TiebaMergeHelpers.mergeRecordContent(full, preview.copy(content = "")).contentFormat)
+            assertEquals(oldFormat, TiebaMergeHelpers.mergeRecordContent(preview.copy(content = ""), full).contentFormat)
             assertEquals(beforeFull, full)
             assertEquals(beforePreview, preview)
         }
@@ -126,18 +123,18 @@ class BodyMergeFormatTest {
         for (oldFormat in formats) for (newFormat in formats) {
             val full = record("reddit", "**full**", oldFormat, """{"body_source":"markdown","body_length":8}""")
             val preview = record("reddit", "a much longer preview", newFormat, """{"body_source":"preview"}""", 200)
-            RedditRelations.mergeRecord(full, preview)
+            RedditMergeHelpers.mergeRecord(full, preview)
             assertBody(full, preview)
             val edit = record("reddit", "new", newFormat, """{"body_source":"markdown","body_length":3}""", 300)
             val expectedEdit = edit.copy()
-            RedditRelations.mergeRecord(full, edit)
+            RedditMergeHelpers.mergeRecord(full, edit)
             assertBody(expectedEdit, edit)
             val older = full.copy(captureTime = 50)
-            RedditRelations.mergeRecord(edit, older)
+            RedditMergeHelpers.mergeRecord(edit, older)
             assertBody(edit, older)
             val cleared = edit.copy(content = "", contentFormat = oldFormat,
                 extraMetadata = """{"body_source":"markdown","body_length":0}""", captureTime = 400)
-            RedditRelations.mergeRecord(edit, cleared)
+            RedditMergeHelpers.mergeRecord(edit, cleared)
             assertEquals("", cleared.content)
             assertEquals(oldFormat, cleared.contentFormat)
         }
@@ -147,7 +144,7 @@ class BodyMergeFormatTest {
         val full = record("reddit", "**full**", RecordBodyFormat.MARKDOWN.storageValue, """{"body_source":"markdown","body_length":8}""")
         val media = record("reddit", "![image](https://example.test/image)", RecordBodyFormat.MARKDOWN.storageValue,
             """{"media_markdown":["![image](https://example.test/image)"]}""", 200)
-        RedditRelations.mergeRecord(full, media)
+        RedditMergeHelpers.mergeRecord(full, media)
         assertEquals(RecordBodyFormat.MARKDOWN.storageValue, media.contentFormat)
         assertEquals("**full**\n\n![image](https://example.test/image)", media.content)
         assertEquals("full [图片]", media.bodyPlainText())

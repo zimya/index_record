@@ -11,10 +11,9 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -23,18 +22,22 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.toEntity
-import com.melonhu.indexrecord.ui.components.DetailTopAppBar
-import com.melonhu.indexrecord.ui.components.SourceLinkAction
-import com.melonhu.indexrecord.ui.detail.history.RecordHistoryAction
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
 import com.melonhu.indexrecord.presentation.resolveRecordSourceLink
-
+import com.melonhu.indexrecord.ui.components.DetailTopAppBar
 import com.melonhu.indexrecord.ui.components.ImageViewerDialog
-import com.melonhu.indexrecord.ui.theme.isAppInDarkTheme
+import com.melonhu.indexrecord.ui.components.SourceLinkAction
 import com.melonhu.indexrecord.ui.detail.DetailLoadContent
-import androidx.compose.runtime.collectAsState
+import com.melonhu.indexrecord.ui.detail.history.RecordHistoryAction
+import com.melonhu.indexrecord.ui.theme.isAppInDarkTheme
 
+/**
+ * Platform-agnostic SUBJECT_COLLECTION archetype screen
+ * (e.g., books, movies, TV, games, music, courses, products).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubjectDetailScreen(
@@ -48,35 +51,56 @@ fun SubjectDetailScreen(
     val isRetrying by viewModel.isRetrying.collectAsState()
     val subject = data.subject
     val relatedRecords = data.snapshot.relatedRecords
+    val subjectRecord = data.snapshot.record
 
     var viewerUrls by remember { mutableStateOf<List<String>>(emptyList()) }
     var viewerIndex by remember { mutableStateOf(0) }
     var isIntroExpanded by rememberSaveable { mutableStateOf(false) }
-    var relatedFilter by rememberSaveable { mutableStateOf(SubjectRelatedFilter.ALL) }
-    val interestCount = remember(relatedRecords) { relatedRecords.count { it.recordType == "interest" } }
-    val reviewCount = remember(relatedRecords) { relatedRecords.count { it.recordType == "review" } }
-    val topicCount = remember(relatedRecords) { relatedRecords.count { it.recordType == "topic" } }
+    var selectedType by rememberSaveable { mutableStateOf<String?>(null) }
 
-    val filteredList = remember(relatedRecords, relatedFilter) {
-        when (relatedFilter) {
-            SubjectRelatedFilter.ALL -> relatedRecords
-            SubjectRelatedFilter.INTEREST -> relatedRecords.filter { it.recordType == "interest" }
-            SubjectRelatedFilter.REVIEW -> relatedRecords.filter { it.recordType == "review" }
-            SubjectRelatedFilter.TOPIC -> relatedRecords.filter { it.recordType == "topic" }
+    val filterTabs = remember(subjectRecord.platform, relatedRecords) {
+        val countsByType = LinkedHashMap<String, Int>()
+        for (item in relatedRecords) {
+            countsByType[item.recordType] = (countsByType[item.recordType] ?: 0) + 1
         }
+        val declared = DynamicPlatformRegistry.relatedFilterTabsFor(subjectRecord.platform)
+        val ordered = LinkedHashMap<String, SubjectFilterTab>()
+        for (tab in declared) {
+            val count = countsByType[tab.recordType] ?: 0
+            if (count > 0) {
+                ordered[tab.recordType] = SubjectFilterTab(tab.recordType, tab.label, count)
+            }
+        }
+        for ((type, count) in countsByType) {
+            if (count > 0 && type !in ordered) {
+                ordered[type] = SubjectFilterTab(
+                    recordType = type,
+                    label = PlatformCatalog.typeLabel(subjectRecord.platform, type),
+                    count = count
+                )
+            }
+        }
+        ordered.values.toList()
     }
+
+    val filteredList = remember(relatedRecords, selectedType) {
+        val type = selectedType
+        if (type == null) relatedRecords else relatedRecords.filter { it.recordType == type }
+    }
+
     val isDark = isAppInDarkTheme()
-    val animatedBgColor = rememberSubjectBackgroundColor(
-        subject.coverUrl, subject.headerBackgroundColor
-    )
-    val subjectRecord = data.snapshot.record
+    val animatedBgColor = rememberSubjectBackgroundColor(subject.coverUrl, subject.accentColor)
     val sourceLink = remember(subjectRecord) { resolveRecordSourceLink(subjectRecord) }
+    val platformTitle = remember(subjectRecord.platform, subject.subtypeLabel) {
+        "${PlatformCatalog.displayName(subjectRecord.platform)} · ${subject.subtypeLabel}"
+    }
+
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         containerColor = animatedBgColor,
         topBar = {
             DetailTopAppBar(
-                title = "豆瓣 · ${subject.subtypeLabel}",
+                title = platformTitle,
                 onBack = onBack,
                 containerColor = animatedBgColor,
                 fontWeight = FontWeight.SemiBold,
@@ -92,11 +116,9 @@ fun SubjectDetailScreen(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(animatedBgColor)
-
                     .padding(horizontal = 16.dp),
                 state = listState
             ) {
-
                 item {
                     SubjectHeader(subject, onCoverClick = { url ->
                         viewerUrls = listOf(url)
@@ -104,7 +126,9 @@ fun SubjectDetailScreen(
                     })
                 }
                 item { SubjectRatingCard(subject, isDark) }
-                item { SubjectMetadataCard(subject, isDark) }
+                if (subject.infoRows.isNotEmpty()) {
+                    item { SubjectMetadataCard(subject, isDark) }
+                }
                 if (subject.intro.isNotBlank()) {
                     item {
                         SubjectIntroduction(
@@ -120,22 +144,21 @@ fun SubjectDetailScreen(
                 }
                 item {
                     SubjectRelatedFilter(
-                        relatedRecords, relatedFilter, { relatedFilter = it },
-                        interestCount, reviewCount, topicCount
+                        totalCount = relatedRecords.size,
+                        tabs = filterTabs,
+                        selectedType = selectedType,
+                        onSelectType = { selectedType = it }
                     )
                 }
                 if (filteredList.isEmpty()) {
-                    item { SubjectRelatedEmptyState() }
+                    item { SubjectRelatedEmptyState(platform = subjectRecord.platform) }
                 } else {
                     items(filteredList, key = { it.id }) { item ->
                         SubjectRelatedRecordItem(record = item, onClick = { onOpenRecord(item.toEntity()) })
                         Spacer(modifier = Modifier.height(8.dp))
                     }
                 }
-
-                item {
-                    Spacer(modifier = Modifier.height(32.dp))
-                }
+                item { Spacer(modifier = Modifier.height(32.dp)) }
             }
         }
     }

@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import com.melonhu.indexrecord.logic.DataProcessor
 import com.melonhu.indexrecord.logic.StatsChartMetric
 import com.melonhu.indexrecord.logic.StatsWeekStart
+import com.melonhu.indexrecord.plugin.PluginDiscoveryManager
 import com.melonhu.indexrecord.sync.RootQueueSyncer
 import com.melonhu.indexrecord.search.SearchIndexingState
 import com.melonhu.indexrecord.search.SearchRuntime
@@ -22,21 +23,17 @@ import com.melonhu.indexrecord.settings.AppLanguage
 import com.melonhu.indexrecord.settings.LocaleHelper
 import com.melonhu.indexrecord.settings.ImageAutoIndexMode
 import com.melonhu.indexrecord.settings.RecordSettings
-import com.melonhu.indexrecord.settings.RedditRecordMode
 import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
 import com.melonhu.indexrecord.settings.SemanticBackendMode
-import com.melonhu.indexrecord.settings.TweetRecordMode
-import com.melonhu.indexrecord.settings.WeiboRecordMode
-import com.melonhu.indexrecord.settings.ThreadsRecordMode
-import com.melonhu.indexrecord.settings.BlueskyRecordMode
 
 sealed interface LsposedStatus {
     object Checking : LsposedStatus
-    object Inactive : LsposedStatus
+    data class Inactive(val nativeOnly: Boolean = false) : LsposedStatus
     data class Active(
         val frameworkName: String,
         val frameworkVersion: String?,
-        val activeScopes: List<String>
+        val activeScopes: List<String>,
+        val nativeScopes: Set<String> = emptySet()
     ) : LsposedStatus
 }
 
@@ -64,21 +61,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     private val _themeColor = MutableStateFlow(loadThemeColor())
     val themeColor: StateFlow<ThemeColor> = _themeColor.asStateFlow()
-
-    private val _tweetRecordMode = MutableStateFlow(RecordSettings.tweetRecordMode)
-    val tweetRecordMode: StateFlow<TweetRecordMode> = _tweetRecordMode.asStateFlow()
-
-    private val _weiboRecordMode = MutableStateFlow(RecordSettings.weiboRecordMode)
-    val weiboRecordMode: StateFlow<WeiboRecordMode> = _weiboRecordMode.asStateFlow()
-
-    private val _threadsRecordMode = MutableStateFlow(RecordSettings.threadsRecordMode)
-    val threadsRecordMode: StateFlow<ThreadsRecordMode> = _threadsRecordMode.asStateFlow()
-
-    private val _redditRecordMode = MutableStateFlow(RecordSettings.redditRecordMode)
-    val redditRecordMode: StateFlow<RedditRecordMode> = _redditRecordMode.asStateFlow()
-
-    private val _blueskyRecordMode = MutableStateFlow(RecordSettings.blueskyRecordMode)
-    val blueskyRecordMode: StateFlow<BlueskyRecordMode> = _blueskyRecordMode.asStateFlow()
 
     val includeRepliesAndCommentsInStats: StateFlow<Boolean> = RecordSettings.includeRepliesAndCommentsInStats
 
@@ -119,6 +101,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
             try {
                 if (RootQueueSyncer.probeRoot()) {
                     RecordSettings.setRootModeEnabled(true)
+                    PluginDiscoveryManager.refreshSync()
                 } else {
                     RecordSettings.setRootModeEnabled(false)
                     _rootModeDenied.value = true
@@ -184,31 +167,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
 
     fun setSearchResultLimit(limit: Int) {
         RecordSettings.setSearchResultLimit(limit)
-    }
-
-    fun setRedditRecordMode(mode: RedditRecordMode) {
-        RecordSettings.redditRecordMode = mode
-        _redditRecordMode.value = mode
-    }
-
-    fun setBlueskyRecordMode(mode: BlueskyRecordMode) {
-        RecordSettings.blueskyRecordMode = mode
-        _blueskyRecordMode.value = mode
-    }
-
-    fun setThreadsRecordMode(mode: ThreadsRecordMode) {
-        RecordSettings.threadsRecordMode = mode
-        _threadsRecordMode.value = mode
-    }
-
-    fun setWeiboRecordMode(mode: WeiboRecordMode) {
-        RecordSettings.weiboRecordMode = mode
-        _weiboRecordMode.value = mode
-    }
-
-    fun setTweetRecordMode(mode: TweetRecordMode) {
-        RecordSettings.tweetRecordMode = mode
-        _tweetRecordMode.value = mode
     }
 
     fun setThemeMode(mode: ThemeMode) {

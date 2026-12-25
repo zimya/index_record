@@ -2,9 +2,12 @@ package com.melonhu.indexrecord.sync
 
 import android.content.Context
 import android.util.Log
-import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
+import com.melonhu.indexrecord.diagnostics.DiagnosticProtocol
 import com.melonhu.indexrecord.logic.DiagnosticsRecorder
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
+import com.melonhu.indexrecord.plugin.PluginDiscoveryManager
+import com.melonhu.indexrecord.plugin.PluginProtocol
 import io.objectbox.BoxStore
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -20,22 +23,26 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * Pulls host capture queues directly through a single interactive `su` session,
- * bypassing broadcast wake-up and ContentProvider/Binder IPC.
+ * Multi-plugin Root queue syncer v2.
+ * Pulls per-plugin isolated capture queues (`cache/index_record_queue/<pluginId>/`) through
+ * a single interactive `su -M` session with symlink, UID ownership, and POSIX lock defenses.
+ * Also supports legacy 4-segment root queue paths when `pluginId` is blank.
  */
 object RootQueueSyncer {
     private const val TAG = "RootQueueSyncer"
-    private const val QUEUE_DIR = HookCaptureClient.QUEUE_DIR
+    private const val QUEUE_DIR = PluginProtocol.QUEUE_DIR
     private const val PROBE_TIMEOUT_MS = 30_000L
     private const val SESSION_TIMEOUT_MS = 30_000L
     private const val BATCH_SIZE = 25
     private const val BATCH_FLUSH_BYTES = 1024 * 1024
     private const val DELETE_CHUNK_SIZE = 100
     private const val MAX_META_BYTES = 64 * 1024
+    private const val MAX_BIN_BYTES = PluginProtocol.MAX_SINGLE_PAYLOAD_BYTES
     private const val MAX_STDERR_BYTES = 4096
     private const val MAX_LINE_BYTES = 64 * 1024
 
     private val SAFE_PACKAGE_REGEX = Regex("^[A-Za-z0-9._]+$")
+    private val SAFE_PLUGIN_REGEX = Regex("^[a-z0-9._-]+$")
     private val syncMutex = Mutex()
     private val watchdog = Executors.newSingleThreadScheduledExecutor { runnable ->
         Thread(runnable, "root-queue-watchdog").apply { isDaemon = true }
@@ -51,16 +58,27 @@ object RootQueueSyncer {
         data class RootUnavailable(val reason: String) : SyncResult
     }
 
-    internal data class QueueEntryRef(val pkg: String, val token: String)
-    internal data class ParsedQueuePath(val pkg: String, val token: String, val isMeta: Boolean)
+    data class ScanTarget(
+        val pkg: String,
+        val pluginId: String = "",
+        val expectedUid: Int? = null
+    ) {
+        val key: String get() = if (pluginId.isBlank()) pkg else "$pkg/$pluginId"
+        val relativeQueueDir: String
+            get() = if (pluginId.isBlank()) "$pkg/cache/$QUEUE_DIR" else "$pkg/cache/$QUEUE_DIR/$pluginId"
+    }
+
+    internal data class QueueEntryRef(val pkg: String, val token: String, val pluginId: String = "")
+    internal data class ParsedQueuePath(val pkg: String, val token: String, val isMeta: Boolean, val pluginId: String = "")
     internal data class CapturedItem(
         val pkg: String,
         val token: String,
         val meta: CaptureQueue.Metadata,
-        val payloadBytes: ByteArray
+        val payloadBytes: ByteArray,
+        val pluginId: String = ""
     )
 
-    private data class PendingMeta(val pkg: String, val token: String, val bytes: ByteArray)
+    private data class PendingMeta(val pkg: String, val pluginId: String, val token: String, val bytes: ByteArray)
 
     fun probeRoot(): Boolean {
         val process = try {
@@ -93,40 +111,202 @@ object RootQueueSyncer {
         }
     }
 
+    fun collectAuthorizedTargets(context: Context): List<ScanTarget> {
+        val pm = context.packageManager
+        val targets = ArrayList<ScanTarget>()
+        val missingUidPkgs = LinkedHashSet<String>()
+        val pending = ArrayList<Pair<String, String>>()
+        for (plugin in DynamicPlatformRegistry.current.activePlugins) {
+            if (!plugin.manifest.capabilities.rootPullSupported) continue
+            if (!plugin.rootPullAuthorized) continue
+            for (pkg in plugin.manifest.allTargetPackages()) {
+                if (!PluginProtocol.SAFE_PACKAGE_REGEX.matches(pkg)) continue
+                if (PluginProtocol.isBlockedTargetPackage(pkg)) continue
+                val appInfo = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
+                if (appInfo != null) {
+                    targets.add(ScanTarget(pkg = pkg, pluginId = plugin.pluginId, expectedUid = appInfo.uid))
+                } else {
+                    missingUidPkgs.add(pkg)
+                    pending.add(pkg to plugin.pluginId)
+                }
+            }
+        }
+        if (pending.isNotEmpty()) {
+            val probedUids = probeInstalledPackageUids(context, missingUidPkgs)
+            for ((pkg, pluginId) in pending) {
+                if (pkg in probedUids) {
+                    targets.add(ScanTarget(pkg = pkg, pluginId = pluginId, expectedUid = probedUids[pkg]))
+                }
+            }
+        }
+        return targets.distinctBy { it.key }
+    }
+
     suspend fun syncAll(context: Context, store: BoxStore): SyncResult {
         val dataRoot = File(context.applicationInfo.dataDir).parentFile
             ?: return SyncResult.RootUnavailable("Missing app data parent directory")
+        val targets = collectAuthorizedTargets(context)
         val rawBox = store.boxFor(RawData::class.java)
-        return syncFromDataRoot(
+        return syncTargets(
             dataRootPath = dataRoot.absolutePath,
-            packages = PlatformCatalog.hostPackages,
+            targets = targets,
             suCommand = listOf("su", "-M"),
             onCommitBatch = { items ->
-                val entities = items.mapNotNull { item ->
+                val toStore = ArrayList<Pair<RawData, QueueEntryRef>>()
+                val committedRefs = ArrayList<QueueEntryRef>()
+                for (item in items) {
+                    val ref = QueueEntryRef(item.pkg, item.token, item.pluginId)
+                    if (DiagnosticProtocol.isDiagnosticUrl(item.meta.url)) {
+                        DiagnosticsRecorder.recordFrame(
+                            item.meta.url,
+                            String(item.payloadBytes, StandardCharsets.UTF_8)
+                        )
+                        committedRefs.add(ref)
+                        continue
+                    }
                     val hostApp = item.meta.hostApp.ifBlank { item.pkg }
-                    val encoded = RawPayloadCodec.encode(item.payloadBytes, hostApp)
-                    if (encoded.isBlank()) {
-                        null
+                    val resolvedPluginId = item.pluginId.ifBlank { item.meta.pluginId }
+                    if (resolvedPluginId.isNotBlank() && hostApp.isNotBlank()) {
+                        PluginDiscoveryManager.recordObservedScope(resolvedPluginId, hostApp)
+                    }
+                    val encoded = RawPayloadCodec.encodeWithMetadata(
+                        bytes = item.payloadBytes,
+                        contentType = item.meta.contentType,
+                        hostApp = hostApp
+                    )
+                    if (encoded.text.isNotBlank()) {
+                        toStore.add(
+                            RawData(
+                                url = item.meta.url,
+                                json = encoded.text,
+                                hostApp = hostApp,
+                                timestamp = item.meta.timestamp,
+                                pluginId = resolvedPluginId.ifBlank { null },
+                                contentType = item.meta.contentType.ifBlank { null },
+                                payloadEncoding = encoded.encoding
+                            ) to ref
+                        )
                     } else {
-                        RawData(
-                            url = item.meta.url,
-                            json = encoded,
-                            hostApp = hostApp,
-                            timestamp = item.meta.timestamp
-                        ) to QueueEntryRef(item.pkg, item.token)
+                        // Commit empty/zero-byte payloads so they are deleted instead of re-pulled forever.
+                        committedRefs.add(ref)
                     }
                 }
-                if (entities.isEmpty()) {
-                    emptyList()
-                } else {
-                    rawBox.put(entities.map { it.first })
-                    entities.forEach { (raw, _) -> DiagnosticsRecorder.recordReceived(raw.hostApp) }
-                    entities.map { it.second }
+                if (toStore.isNotEmpty()) {
+                    rawBox.put(toStore.map { it.first })
+                    toStore.forEach { (raw, _) -> DiagnosticsRecorder.recordReceived(raw.hostApp) }
+                    toStore.forEach { committedRefs.add(it.second) }
                 }
+                committedRefs
             }
         )
     }
 
+    fun probeInstalledPackages(context: Context, candidatePackages: Collection<String>): Set<String> =
+        probeInstalledPackageUids(context, candidatePackages).keys
+
+    private fun probeInstalledPackageUids(
+        context: Context,
+        candidatePackages: Collection<String>
+    ): Map<String, Int?> {
+        val safePkgs = candidatePackages
+            .filter { PluginProtocol.SAFE_PACKAGE_REGEX.matches(it) && !PluginProtocol.isBlockedTargetPackage(it) }
+            .distinct()
+        if (safePkgs.isEmpty()) return emptyMap()
+        val dataRoot = File(context.applicationInfo.dataDir).parentFile?.absolutePath?.trimEnd('/') ?: return emptyMap()
+        val pkgArgs = safePkgs.joinToString(" ") { shellQuote(it) }
+        val script = """
+            DATA_ROOT=${shellQuote(dataRoot)}
+            for pkg in $pkgArgs; do
+              pdir="${'$'}DATA_ROOT/${'$'}pkg"
+              if [ -d "${'$'}pdir" ] && [ ! -L "${'$'}pdir" ]; then
+                uid=${'$'}(stat -c '%u' "${'$'}pdir" 2>/dev/null || true)
+                echo "${'$'}pkg ${'$'}{uid:-_}"
+              elif pm path "${'$'}pkg" >/dev/null 2>&1; then
+                echo "${'$'}pkg _"
+              fi
+            done
+        """.trimIndent()
+        val process = try {
+            ProcessBuilder("su", "-M", "-c", script).redirectErrorStream(true).start()
+        } catch (_: Exception) {
+            return emptyMap()
+        }
+        val timer = watchdog.schedule({ process.destroyForcibly() }, 8_000L, TimeUnit.MILLISECONDS)
+        return try {
+            val out = process.inputStream.use { it.readBytes().toString(StandardCharsets.UTF_8) }
+            process.waitFor(8_000L, TimeUnit.MILLISECONDS)
+            val result = HashMap<String, Int?>()
+            for (line in out.lineSequence()) {
+                val parts = line.trim().split(' ')
+                if (parts.isNotEmpty() && parts[0].isNotBlank()) {
+                    val uid = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it >= 0 }
+                    result[parts[0]] = uid
+                }
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        } finally {
+            timer.cancel(false)
+            process.destroyForcibly()
+        }
+    }
+
+    fun probeObservedHookDirs(context: Context): Map<String, Set<String>> {
+        val dataRoot = File(context.applicationInfo.dataDir).parentFile ?: return emptyMap()
+        val targets = collectAuthorizedTargets(context).filter(::isSafeTarget)
+        if (targets.isEmpty()) return emptyMap()
+
+        val minActiveEpochMs = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000L
+        val specs = targets.joinToString(" ") { "${it.pkg}:${it.pluginId}" }
+        val script = """
+            DATA_ROOT=${shellQuote(dataRoot.absolutePath.trimEnd('/'))}
+            QDIR='$QUEUE_DIR'
+            for spec in $specs; do
+              pkg="${'$'}{spec%%:*}"
+              pid="${'$'}{spec#*:}"
+              cdir="${'$'}DATA_ROOT/${'$'}pkg/cache"
+              qroot="${'$'}cdir/${'$'}QDIR"
+              d="${'$'}qroot/${'$'}pid"
+              hb="${'$'}d/.hook_active"
+              if [ -d "${'$'}d" ] && [ ! -L "${'$'}cdir" ] && [ ! -L "${'$'}qroot" ] && [ ! -L "${'$'}d" ] && [ -f "${'$'}hb" ] && [ ! -L "${'$'}hb" ]; then
+                ts=${'$'}(cat "${'$'}hb" 2>/dev/null | tr -dc '0-9' | head -c 16)
+                if [ -n "${'$'}ts" ]; then
+                  echo "${'$'}pid ${'$'}pkg ${'$'}ts"
+                fi
+              fi
+            done
+        """.trimIndent()
+
+        val process = try {
+            ProcessBuilder("su", "-M", "-c", script).redirectErrorStream(true).start()
+        } catch (_: Exception) {
+            return emptyMap()
+        }
+        val timer = watchdog.schedule({ process.destroyForcibly() }, 8_000L, TimeUnit.MILLISECONDS)
+        return try {
+            val out = process.inputStream.use { it.readBytes().toString(StandardCharsets.UTF_8) }
+            process.waitFor(8_000L, TimeUnit.MILLISECONDS)
+            val result = HashMap<String, MutableSet<String>>()
+            for (line in out.lineSequence()) {
+                val parts = line.trim().split(' ')
+                if (parts.size == 3 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
+                    val ts = parts[2].toLongOrNull() ?: continue
+                    if (ts >= minActiveEpochMs) {
+                        result.getOrPut(parts[0]) { LinkedHashSet() }.add(parts[1])
+                    }
+                }
+            }
+            result
+        } catch (_: Exception) {
+            emptyMap()
+        } finally {
+            timer.cancel(false)
+            process.destroyForcibly()
+        }
+    }
+
+    /** Backwards-compatible facade for legacy 4-segment queue tests. */
     internal suspend fun syncFromDataRoot(
         dataRootPath: String,
         packages: List<String>,
@@ -134,21 +314,45 @@ object RootQueueSyncer {
         timeoutMs: Long = SESSION_TIMEOUT_MS,
         logger: (String, Throwable?) -> Unit = ::defaultLog,
         onCommitBatch: (List<CapturedItem>) -> List<QueueEntryRef>
+    ): SyncResult = syncTargets(
+        dataRootPath = dataRootPath,
+        targets = packages.map { ScanTarget(pkg = it) },
+        suCommand = suCommand,
+        timeoutMs = timeoutMs,
+        logger = logger,
+        onCommitBatch = onCommitBatch
+    )
+
+    internal suspend fun syncTargets(
+        dataRootPath: String,
+        targets: List<ScanTarget>,
+        suCommand: List<String>,
+        timeoutMs: Long = SESSION_TIMEOUT_MS,
+        logger: (String, Throwable?) -> Unit = ::defaultLog,
+        onCommitBatch: (List<CapturedItem>) -> List<QueueEntryRef>
     ): SyncResult = syncMutex.withLock {
-        runSingleSession(dataRootPath, packages, suCommand, timeoutMs, logger, onCommitBatch)
+        runSingleSession(dataRootPath, targets, suCommand, timeoutMs, logger, onCommitBatch)
+    }
+
+    private fun isSafeTarget(target: ScanTarget): Boolean {
+        if (!SAFE_PACKAGE_REGEX.matches(target.pkg) || target.pkg.contains("..")) return false
+        if (target.pluginId.isNotEmpty()) {
+            if (!SAFE_PLUGIN_REGEX.matches(target.pluginId) || target.pluginId.contains("..")) return false
+        }
+        return true
     }
 
     private fun runSingleSession(
         dataRootPath: String,
-        packages: List<String>,
+        targets: List<ScanTarget>,
         suCommand: List<String>,
         timeoutMs: Long,
         logger: (String, Throwable?) -> Unit,
         onCommitBatch: (List<CapturedItem>) -> List<QueueEntryRef>
     ): SyncResult {
-        val validPackages = packages.filter { SAFE_PACKAGE_REGEX.matches(it) }
-        val allowedSet = validPackages.toSet()
-        if (validPackages.isEmpty()) {
+        val validTargets = targets.filter(::isSafeTarget).distinctBy { it.key }
+        val targetsByKey = validTargets.associateBy { it.key }
+        if (validTargets.isEmpty()) {
             return SyncResult.Success(pulled = 0, deleted = 0, skippedLocked = 0)
         }
 
@@ -168,7 +372,9 @@ object RootQueueSyncer {
         val output = BufferedOutputStream(process.outputStream, 16 * 1024)
         val normalizedRoot = dataRootPath.trimEnd('/')
         val quotedRoot = shellQuote(normalizedRoot)
-        val pkgList = validPackages.joinToString(" ")
+        val targetSpecList = validTargets.joinToString(" ") { t ->
+            "${t.pkg}:${t.pluginId}:${t.expectedUid?.toString() ?: ""}"
+        }
 
         val startMs = System.nanoTime() / 1_000_000L
         var pulled = 0
@@ -176,31 +382,46 @@ object RootQueueSyncer {
         var skippedLocked = 0
 
         try {
-            // Phase 1: single scan across all hostPackages queue dirs + batched stat & /proc/locks.
+            // Phase 1: single scan across all (pkg, pluginId) queue dirs with symlink guards + lock check.
             writeCommand(
                 output,
                 """
                 LC_ALL=C
                 DATA_ROOT=$quotedRoot
                 QDIR='$QUEUE_DIR'
-                PKGS='$pkgList'
+                SPECS='$targetSpecList'
                 echo IR_PHASE1
                 NON_EMPTY=""
-                for pkg in ${'$'}PKGS; do
-                  d="${'$'}DATA_ROOT/${'$'}pkg/cache/${'$'}QDIR"
-                  [ -d "${'$'}d" ] || continue
+                for spec in ${'$'}SPECS; do
+                  pkg="${'$'}{spec%%:*}"
+                  rest="${'$'}{spec#*:}"
+                  pid="${'$'}{rest%%:*}"
+                  cdir="${'$'}DATA_ROOT/${'$'}pkg/cache"
+                  qroot="${'$'}cdir/${'$'}QDIR"
+                  if [ -n "${'$'}pid" ]; then
+                    d="${'$'}qroot/${'$'}pid"
+                    key="${'$'}pkg/${'$'}pid"
+                    [ -d "${'$'}d" ] && [ ! -L "${'$'}cdir" ] && [ ! -L "${'$'}qroot" ] && [ ! -L "${'$'}d" ] || continue
+                  else
+                    d="${'$'}qroot"
+                    key="${'$'}pkg"
+                    [ -d "${'$'}d" ] && [ ! -L "${'$'}cdir" ] && [ ! -L "${'$'}qroot" ] || continue
+                  fi
                   set -- "${'$'}d"/*.meta
                   [ -e "${'$'}1" ] || continue
-                  NON_EMPTY="${'$'}NON_EMPTY ${'$'}pkg"
+                  NON_EMPTY="${'$'}NON_EMPTY ${'$'}key"
                 done
                 if [ -z "${'$'}NON_EMPTY" ]; then
                   echo IR_EMPTY
                 else
                   echo IR_STAT_BEGIN
                   set --
-                  for pkg in ${'$'}NON_EMPTY; do
-                    l="${'$'}DATA_ROOT/${'$'}pkg/cache/${'$'}QDIR/.sync.lock"
-                    [ -f "${'$'}l" ] && set -- "${'$'}@" "${'$'}l"
+                  for key in ${'$'}NON_EMPTY; do
+                    case "${'$'}key" in
+                      */*) l="${'$'}DATA_ROOT/${'$'}{key%%/*}/cache/${'$'}QDIR/${'$'}{key#*/}/.sync.lock" ;;
+                      *) l="${'$'}DATA_ROOT/${'$'}key/cache/${'$'}QDIR/.sync.lock" ;;
+                    esac
+                    [ -f "${'$'}l" ] && [ ! -L "${'$'}l" ] && set -- "${'$'}@" "${'$'}l"
                   done
                   [ "${'$'}#" -gt 0 ] && stat -c '%d %i %n' "${'$'}@" 2>/dev/null || true
                   echo IR_STAT_END
@@ -231,43 +452,68 @@ object RootQueueSyncer {
                 throw IOException("Unexpected phase 1 response: $phase1Line")
             }
 
-            val lockKeys = parseStatLines(input, "IR_STAT_END", normalizedRoot, allowedSet)
+            val lockKeys = parseStatLines(input, "IR_STAT_END", normalizedRoot, targetsByKey.keys)
             expectLine(input, "IR_LOCKS_BEGIN")
             val lockedKeys = parseLockedKeys(input, "IR_LOCKS_END")
             val nonEmptyLine = readAsciiLine(input).orEmpty()
             if (!nonEmptyLine.startsWith("IR_NON_EMPTY")) {
                 throw IOException("Unexpected non-empty marker: $nonEmptyLine")
             }
-            val nonEmptyPkgs = nonEmptyLine
+            val nonEmptyKeys = nonEmptyLine
                 .removePrefix("IR_NON_EMPTY")
                 .trim()
                 .split(' ')
-                .filter { it in allowedSet }
+                .filter { it in targetsByKey }
 
-            val eligiblePkgs = nonEmptyPkgs.filter { pkg ->
-                val lockKey = lockKeys[pkg]
-                lockKey == null || lockKey !in lockedKeys
+            val eligibleTargets = nonEmptyKeys.mapNotNull { key ->
+                val lockKey = lockKeys[key]
+                if (lockKey == null || lockKey !in lockedKeys) targetsByKey[key] else null
             }
-            skippedLocked = nonEmptyPkgs.size - eligiblePkgs.size
-            if (eligiblePkgs.isEmpty()) {
+            skippedLocked = nonEmptyKeys.size - eligibleTargets.size
+            if (eligibleTargets.isEmpty()) {
                 sendExit(output)
                 waitForExit(process)
                 return SyncResult.Success(pulled = 0, deleted = 0, skippedLocked = skippedLocked)
             }
 
-            // Phase 2: stream matching .meta + .bin pairs through a single tar stream.
-            val eligibleList = eligiblePkgs.joinToString(" ")
+            // Phase 2: re-verify non-symlink parent dirs, validate regular files + strict filenames + UID + size, stream tar.
+            val eligibleSpecs = eligibleTargets.joinToString(" ") { t ->
+                "${t.pkg}:${t.pluginId}:${t.expectedUid?.toString() ?: ""}"
+            }
             writeCommand(
                 output,
                 """
-                for pkg in $eligibleList; do
-                  d="${'$'}DATA_ROOT/${'$'}pkg/cache/${'$'}QDIR"
+                for spec in $eligibleSpecs; do
+                  pkg="${'$'}{spec%%:*}"
+                  rest="${'$'}{spec#*:}"
+                  pid="${'$'}{rest%%:*}"
+                  euid="${'$'}{rest#*:}"
+                  cdir="${'$'}DATA_ROOT/${'$'}pkg/cache"
+                  qroot="${'$'}cdir/${'$'}QDIR"
+                  if [ -n "${'$'}pid" ]; then
+                    rel="${'$'}pkg/cache/${'$'}QDIR/${'$'}pid"
+                    d="${'$'}qroot/${'$'}pid"
+                    [ ! -L "${'$'}cdir" ] && [ ! -L "${'$'}qroot" ] && [ ! -L "${'$'}d" ] || continue
+                  else
+                    rel="${'$'}pkg/cache/${'$'}QDIR"
+                    d="${'$'}qroot"
+                    [ ! -L "${'$'}cdir" ] && [ ! -L "${'$'}qroot" ] || continue
+                  fi
                   for m in "${'$'}d"/*.meta; do
-                    [ -f "${'$'}m" ] || continue
+                    [ -f "${'$'}m" ] && [ ! -L "${'$'}m" ] || continue
+                    mname="${'$'}{m##*/}"
+                    case "${'$'}mname" in ''|-*|*[!A-Za-z0-9._-]*) continue ;; esac
                     b="${'$'}{m%.meta}.bin"
-                    [ -f "${'$'}b" ] || continue
-                    echo "${'$'}pkg/cache/${'$'}QDIR/${'$'}{m##*/}"
-                    echo "${'$'}pkg/cache/${'$'}QDIR/${'$'}{b##*/}"
+                    [ -f "${'$'}b" ] && [ ! -L "${'$'}b" ] || continue
+                    bsize=${'$'}(wc -c < "${'$'}b" 2>/dev/null | tr -dc '0-9')
+                    [ -n "${'$'}bsize" ] && [ "${'$'}bsize" -le $MAX_BIN_BYTES ] || continue
+                    if [ -n "${'$'}euid" ]; then
+                      muid=${'$'}(stat -c '%u' "${'$'}m" 2>/dev/null) || continue
+                      buid=${'$'}(stat -c '%u' "${'$'}b" 2>/dev/null) || continue
+                      [ "${'$'}muid" = "${'$'}euid" ] && [ "${'$'}buid" = "${'$'}euid" ] || continue
+                    fi
+                    echo "${'$'}rel/${'$'}mname"
+                    echo "${'$'}rel/${'$'}{mname%.meta}.bin"
                   done
                 done | {
                   if IFS= read -r first; then
@@ -288,7 +534,7 @@ object RootQueueSyncer {
             if (transferMarker == "IR_TAR") {
                 val (batchPulled, committedRefs) = consumeTarStream(
                     input = input,
-                    allowedPackages = allowedSet,
+                    allowedTargetKeys = targetsByKey.keys,
                     logger = logger,
                     onCommitBatch = onCommitBatch
                 )
@@ -298,17 +544,22 @@ object RootQueueSyncer {
                 throw IOException("Unexpected phase 2 marker: $transferMarker")
             }
 
-            // Phase 3: re-check host POSIX locks and batch-delete .meta markers first, then .bin payloads.
+            // Phase 3: re-check POSIX locks and delete .meta first, then .bin.
             if (committed.isNotEmpty()) {
-                val committedPkgs = committed.mapTo(LinkedHashSet()) { it.pkg }.joinToString(" ")
+                val committedKeys = committed
+                    .mapTo(LinkedHashSet()) { if (it.pluginId.isBlank()) it.pkg else "${it.pkg}/${it.pluginId}" }
+                    .joinToString(" ")
                 writeCommand(
                     output,
                     """
                     echo IR_DEL_STAT_BEGIN
                     set --
-                    for pkg in $committedPkgs; do
-                      l="${'$'}DATA_ROOT/${'$'}pkg/cache/${'$'}QDIR/.sync.lock"
-                      [ -f "${'$'}l" ] && set -- "${'$'}@" "${'$'}l"
+                    for key in $committedKeys; do
+                      case "${'$'}key" in
+                        */*) l="${'$'}DATA_ROOT/${'$'}{key%%/*}/cache/${'$'}QDIR/${'$'}{key#*/}/.sync.lock" ;;
+                        *) l="${'$'}DATA_ROOT/${'$'}key/cache/${'$'}QDIR/.sync.lock" ;;
+                      esac
+                      [ -f "${'$'}l" ] && [ ! -L "${'$'}l" ] && set -- "${'$'}@" "${'$'}l"
                     done
                     [ "${'$'}#" -gt 0 ] && stat -c '%d %i %n' "${'$'}@" 2>/dev/null || true
                     echo IR_DEL_STAT_END
@@ -318,27 +569,40 @@ object RootQueueSyncer {
                     """.trimIndent()
                 )
                 expectLine(input, "IR_DEL_STAT_BEGIN")
-                val delLockKeys = parseStatLines(input, "IR_DEL_STAT_END", normalizedRoot, allowedSet)
+                val delLockKeys = parseStatLines(input, "IR_DEL_STAT_END", normalizedRoot, targetsByKey.keys)
                 expectLine(input, "IR_DEL_LOCKS_BEGIN")
                 val delLockedKeys = parseLockedKeys(input, "IR_DEL_LOCKS_END")
 
                 val unlockedToDelete = committed.filter { ref ->
-                    val lockKey = delLockKeys[ref.pkg]
+                    val key = if (ref.pluginId.isBlank()) ref.pkg else "${ref.pkg}/${ref.pluginId}"
+                    val lockKey = delLockKeys[key]
                     lockKey == null || lockKey !in delLockedKeys
                 }
                 if (unlockedToDelete.isNotEmpty()) {
                     val script = buildString {
-                        // Delete commit markers (.meta) before payloads (.bin) to match CaptureQueue.deletePair.
-                        for (suffix in listOf(".meta", ".bin")) {
-                            unlockedToDelete.chunked(DELETE_CHUNK_SIZE).forEach { chunk ->
-                                append("rm -f --")
-                                chunk.forEach { ref ->
-                                    val fullPath = "$normalizedRoot/${ref.pkg}/cache/$QUEUE_DIR/${ref.token}$suffix"
-                                    append(' ')
-                                    append(shellQuote(fullPath))
-                                }
-                                append(" 2>/dev/null || true\n")
+                        val groupedByDir = unlockedToDelete.groupBy { it.pkg to it.pluginId }
+                        for ((dirKey, refs) in groupedByDir) {
+                            val (pkg, pid) = dirKey
+                            val cdir = "$normalizedRoot/$pkg/cache"
+                            val qroot = "$cdir/$QUEUE_DIR"
+                            val targetDir = if (pid.isBlank()) qroot else "$qroot/$pid"
+                            val guard = if (pid.isBlank()) {
+                                "[ ! -L ${shellQuote(cdir)} ] && [ ! -L ${shellQuote(qroot)} ]"
+                            } else {
+                                "[ ! -L ${shellQuote(cdir)} ] && [ ! -L ${shellQuote(qroot)} ] && [ ! -L ${shellQuote(targetDir)} ]"
                             }
+                            append("if ").append(guard).append("; then\n")
+                            for (suffix in listOf(".meta", ".bin")) {
+                                refs.chunked(DELETE_CHUNK_SIZE).forEach { chunk ->
+                                    append("  rm -f --")
+                                    chunk.forEach { ref ->
+                                        append(' ')
+                                        append(shellQuote("$targetDir/${ref.token}$suffix"))
+                                    }
+                                    append(" 2>/dev/null || true\n")
+                                }
+                            }
+                            append("fi\n")
                         }
                         append("echo IR_DELETED\n")
                     }
@@ -370,11 +634,11 @@ object RootQueueSyncer {
 
     internal fun consumeTarStream(
         input: BufferedInputStream,
-        allowedPackages: Set<String>,
+        allowedTargetKeys: Set<String>,
         logger: (String, Throwable?) -> Unit = ::defaultLog,
         onCommitBatch: (List<CapturedItem>) -> List<QueueEntryRef>
     ): Pair<Int, List<QueueEntryRef>> {
-        val reader = TarStreamReader(input)
+        val reader = TarStreamReader(input, maxEntryBytes = MAX_BIN_BYTES)
         val committed = ArrayList<QueueEntryRef>()
         val pendingBatch = ArrayList<CapturedItem>(BATCH_SIZE)
         var pendingPayloadBytes = 0
@@ -400,10 +664,10 @@ object RootQueueSyncer {
         while (true) {
             val tarEntry = reader.nextEntry() ?: break
             if (commitFailed) continue
-            val parsedPath = parseQueuePath(tarEntry.name, allowedPackages) ?: continue
+            val parsedPath = parseQueuePath(tarEntry.name, allowedTargetKeys) ?: continue
             if (parsedPath.isMeta) {
                 pendingMeta = if (tarEntry.bytes.size <= MAX_META_BYTES) {
-                    PendingMeta(parsedPath.pkg, parsedPath.token, tarEntry.bytes)
+                    PendingMeta(parsedPath.pkg, parsedPath.pluginId, parsedPath.token, tarEntry.bytes)
                 } else {
                     null
                 }
@@ -411,7 +675,9 @@ object RootQueueSyncer {
             }
 
             val meta = pendingMeta ?: continue
-            if (meta.pkg != parsedPath.pkg || meta.token != parsedPath.token) continue
+            if (meta.pkg != parsedPath.pkg || meta.pluginId != parsedPath.pluginId || meta.token != parsedPath.token) {
+                continue
+            }
             pendingMeta = null
 
             val metadata = try {
@@ -421,7 +687,13 @@ object RootQueueSyncer {
                 continue
             }
 
-            pendingBatch.add(CapturedItem(meta.pkg, meta.token, metadata, tarEntry.bytes))
+            // Enforce directory pluginId == meta pluginId when present.
+            if (meta.pluginId.isNotBlank() && metadata.pluginId.isNotBlank() && metadata.pluginId != meta.pluginId) {
+                logger("PluginId mismatch (${metadata.pluginId} != ${meta.pluginId}); skipped ${meta.token}", null)
+                continue
+            }
+
+            pendingBatch.add(CapturedItem(meta.pkg, meta.token, metadata, tarEntry.bytes, meta.pluginId))
             pendingPayloadBytes += tarEntry.bytes.size
             if (pendingBatch.size >= BATCH_SIZE || pendingPayloadBytes >= BATCH_FLUSH_BYTES) {
                 flushBatch()
@@ -442,34 +714,48 @@ object RootQueueSyncer {
         return pulled to committed
     }
 
-    internal fun parseQueuePath(path: String, allowedPackages: Set<String>): ParsedQueuePath? {
+    internal fun parseQueuePath(path: String, allowedTargetKeys: Set<String>): ParsedQueuePath? {
         val parts = path.split('/')
-        if (parts.size != 4) return null
-        val pkg = parts[0]
-        if (pkg !in allowedPackages || parts[1] != "cache" || parts[2] != QUEUE_DIR) return null
-        val name = parts[3]
+        val pkg: String
+        val pluginId: String
+        val name: String
+        when (parts.size) {
+            4 -> {
+                pkg = parts[0]
+                if (parts[1] != "cache" || parts[2] != QUEUE_DIR) return null
+                if (pkg !in allowedTargetKeys) return null
+                pluginId = ""
+                name = parts[3]
+            }
+            5 -> {
+                pkg = parts[0]
+                if (parts[1] != "cache" || parts[2] != QUEUE_DIR) return null
+                pluginId = parts[3]
+                if ("$pkg/$pluginId" !in allowedTargetKeys) return null
+                name = parts[4]
+            }
+            else -> return null
+        }
         if (name.isEmpty() || name.contains('\\') || name.contains('\u0000')) {
             return null
         }
         return when {
             name.endsWith(".meta") -> {
                 val token = name.removeSuffix(".meta")
-                if (token.isEmpty() || token == "." || token == "..") null else ParsedQueuePath(pkg, token, isMeta = true)
+                if (token.isEmpty() || token == "." || token == "..") null
+                else ParsedQueuePath(pkg, token, isMeta = true, pluginId = pluginId)
             }
             name.endsWith(".bin") -> {
                 val token = name.removeSuffix(".bin")
-                if (token.isEmpty() || token == "." || token == "..") null else ParsedQueuePath(pkg, token, isMeta = false)
+                if (token.isEmpty() || token == "." || token == "..") null
+                else ParsedQueuePath(pkg, token, isMeta = false, pluginId = pluginId)
             }
             else -> null
         }
     }
 
     private fun defaultLog(message: String, error: Throwable?) {
-        if (error != null) {
-            Log.w(TAG, message, error)
-        } else {
-            Log.i(TAG, message)
-        }
+        if (error != null) Log.w(TAG, message, error) else Log.i(TAG, message)
     }
 
     internal fun formatLockKey(deviceId: Long, inode: Long): String {
@@ -505,11 +791,11 @@ object RootQueueSyncer {
         input: BufferedInputStream,
         endMarker: String,
         normalizedRoot: String,
-        allowedPackages: Set<String>
+        allowedTargetKeys: Set<String>
     ): Map<String, String> {
         val result = HashMap<String, String>()
         val prefix = "$normalizedRoot/"
-        val suffix = "/cache/$QUEUE_DIR/.sync.lock"
+        val lockSuffix = "/.sync.lock"
         while (true) {
             val line = readAsciiLine(input) ?: throw IOException("Unexpected EOF before $endMarker")
             if (line == endMarker) break
@@ -520,10 +806,16 @@ object RootQueueSyncer {
             val dev = line.substring(0, s1).toLongOrNull() ?: continue
             val inode = line.substring(s1 + 1, s2).toLongOrNull() ?: continue
             val path = line.substring(s2 + 1)
-            if (!path.startsWith(prefix) || !path.endsWith(suffix)) continue
-            val pkg = path.substring(prefix.length, path.length - suffix.length)
-            if (pkg in allowedPackages) {
-                result[pkg] = formatLockKey(dev, inode)
+            if (!path.startsWith(prefix) || !path.endsWith(lockSuffix)) continue
+            val rel = path.substring(prefix.length, path.length - lockSuffix.length)
+            val segments = rel.split('/')
+            val key = when {
+                segments.size == 3 && segments[1] == "cache" && segments[2] == QUEUE_DIR -> segments[0]
+                segments.size == 4 && segments[1] == "cache" && segments[2] == QUEUE_DIR -> "${segments[0]}/${segments[3]}"
+                else -> continue
+            }
+            if (key in allowedTargetKeys) {
+                result[key] = formatLockKey(dev, inode)
             }
         }
         return result
@@ -556,9 +848,7 @@ object RootQueueSyncer {
     private fun sendExit(output: BufferedOutputStream) {
         try {
             writeCommand(output, "exit\n")
-        } catch (_: IOException) {
-            // Process may have already exited.
-        }
+        } catch (_: IOException) {}
     }
 
     private fun waitForExit(process: Process): Int = try {

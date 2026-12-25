@@ -974,10 +974,10 @@ private fun IndexingProgressSheetContent(
                     append(stringResource(R.string.search_pipeline_ocr_count, state.doneOcrCount, state.totalDownloadCount))
                 }
             },
-            done = state.doneDownloadCount + state.failedDownloadCount,
+            done = state.finishedImageCount,
             total = state.totalDownloadCount,
-            pending = state.pendingDownloadCount,
-            failed = state.failedDownloadCount,
+            pending = state.pendingImageCount,
+            failed = state.failedImageCount,
             progress = state.downloadProgress
         )
 
@@ -1021,7 +1021,7 @@ private fun IndexingProgressSheetContent(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            val totalFailed = state.failedTextCount + state.failedDownloadCount + state.failedImageVecCount
+            val totalFailed = state.failedTextCount + state.failedImageCount + state.failedImageVecCount
             OutlinedButton(
                 onClick = onRetry,
                 enabled = totalFailed > 0 || !state.isRunning,

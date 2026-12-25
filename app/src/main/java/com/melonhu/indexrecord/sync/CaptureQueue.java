@@ -43,6 +43,7 @@ public final class CaptureQueue {
         public final String hostApp;
         public final String contentType;
         public final long timestamp;
+        public final String pluginId;
 
         public Metadata(
             String url,
@@ -50,10 +51,21 @@ public final class CaptureQueue {
             String contentType,
             long timestamp
         ) {
+            this(url, hostApp, contentType, timestamp, "");
+        }
+
+        public Metadata(
+            String url,
+            String hostApp,
+            String contentType,
+            long timestamp,
+            String pluginId
+        ) {
             this.url = url;
             this.hostApp = hostApp;
             this.contentType = contentType;
             this.timestamp = timestamp;
+            this.pluginId = pluginId == null ? "" : pluginId;
         }
     }
 
@@ -108,6 +120,17 @@ public final class CaptureQueue {
         String hostApp,
         long timestamp
     ) throws IOException {
+        enqueue(url, bytes, contentType, hostApp, timestamp, "");
+    }
+
+    public void enqueue(
+        String url,
+        byte[] bytes,
+        String contentType,
+        String hostApp,
+        long timestamp,
+        String pluginId
+    ) throws IOException {
         ensureDirectory();
         String token = timestamp + "_" + UUID.randomUUID();
         File payload = new File(directory, token + ".bin");
@@ -117,17 +140,16 @@ public final class CaptureQueue {
             out.write(bytes);
             out.getFD().sync();
         }
-        String meta =
-            safeLine(url) +
-            "\n" +
-            safeLine(hostApp) +
-            "\n" +
-            safeLine(contentType) +
-            "\n" +
-            timestamp +
-            "\n";
+        StringBuilder metaBuilder = new StringBuilder()
+            .append(safeLine(url)).append('\n')
+            .append(safeLine(hostApp)).append('\n')
+            .append(safeLine(contentType)).append('\n')
+            .append(timestamp).append('\n');
+        if (pluginId != null && !pluginId.isEmpty()) {
+            metaBuilder.append(safeLine(pluginId)).append('\n');
+        }
         try (FileOutputStream out = new FileOutputStream(pending)) {
-            out.write(meta.getBytes(StandardCharsets.UTF_8));
+            out.write(metaBuilder.toString().getBytes(StandardCharsets.UTF_8));
             out.getFD().sync();
         }
         if (!pending.renameTo(new File(directory, token + ".meta"))) {
@@ -193,11 +215,13 @@ public final class CaptureQueue {
             );
         }
         if (timestamp == 0) timestamp = System.currentTimeMillis();
+        String pluginId = lines.size() >= 5 ? lines.get(4).trim() : "";
         return new Metadata(
             lines.get(0),
             lines.get(1),
             lines.size() >= 3 ? lines.get(2) : "",
-            timestamp
+            timestamp,
+            pluginId
         );
     }
 

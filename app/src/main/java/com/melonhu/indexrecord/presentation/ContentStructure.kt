@@ -2,6 +2,7 @@ package com.melonhu.indexrecord.presentation
 
 import com.melonhu.indexrecord.data.model.RecordContent
 import com.melonhu.indexrecord.data.model.directRelation
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
 
 /** Layout capabilities describe content structure, not a navigation entry's platform. */
 internal data class ContentStructure(
@@ -10,16 +11,19 @@ internal data class ContentStructure(
     val hasRelatedContent: Boolean
 )
 
-internal fun contentStructure(record: RecordContent): ContentStructure = ContentStructure(
-    hasTitle = record.title.isNotBlank(),
-    supportsLocalReplies = record.recordType in setOf(
-        "answer", "article", "pin", "comment", "tweet", "status", "thread", "post",
-        "topic", "review", "interest", "note", "lou", "floor",
-        "feed", "rating", "feedArticle", "question", "video", "opus",
-        "song", "playlist", "album", "program"
-    ),
-    hasRelatedContent = record.directRelation() != null
-)
+internal fun contentStructure(record: RecordContent): ContentStructure {
+    val dynamicSupports = DynamicPlatformRegistry.recordTypeDescriptor(record.platform, record.recordType)?.supportsLocalReplies
+    return ContentStructure(
+        hasTitle = record.title.isNotBlank(),
+        supportsLocalReplies = dynamicSupports ?: (record.recordType in setOf(
+            "answer", "article", "pin", "comment", "tweet", "status", "thread", "post",
+            "topic", "review", "interest", "note", "lou", "floor",
+            "feed", "rating", "feedArticle", "question", "video", "opus",
+            "song", "playlist", "album", "program"
+        )),
+        hasRelatedContent = record.directRelation() != null
+    )
+}
 
 
 internal data class ReplySectionPresentation(
@@ -33,7 +37,7 @@ internal fun replySectionPresentation(record: RecordContent, localCount: Int): R
     val metadata = PlatformMetadataAdapters(record.extraMetadata, record.platform)
     val platformCount = recordStatistics(record, StatisticsSurface.DETAIL, metadata)
         .firstOrNull { it.kind == StatisticKind.REPLY }?.value
-    val hasMore = metadata.reddit?.commentsHasNextPage
+    val hasMore = metadata.standard?.commentsHasNextPage ?: metadata.reddit?.commentsHasNextPage
     val message = when {
         localCount > 0 -> null
         !contentStructure(record).supportsLocalReplies -> "当前内容类型暂不支持展示本地回复"

@@ -34,7 +34,10 @@ internal data class ExportRecord(
     val publishTime: Long,
     val captureTime: Long,
     val extraMetadata: String,
-    val contentFormat: String
+    val contentFormat: String,
+    val canonicalId: String? = null,
+    val rootId: String? = null,
+    val relationKind: String? = null
 ) {
     /** 跨设备稳定的内容身份，用于生成可复现的文件名与增量索引键。 */
     val identityKey: String get() = "$platform:$recordType:$platformId"
@@ -56,7 +59,10 @@ internal data class ExportRawData(
     val json: String,
     val hostApp: String,
     val timestamp: Long,
-    val isParsed: Boolean
+    val isParsed: Boolean,
+    val pluginId: String? = null,
+    val contentType: String? = null,
+    val payloadEncoding: String? = null
 )
 
 /** 导出层唯一的数据入口。Android 侧由 ObjectBox 实现，桌面端可由 SQLite 实现。 */

@@ -17,6 +17,10 @@ import com.melonhu.indexrecord.settings.RecordSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -25,14 +29,9 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
 import java.security.MessageDigest
+import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
-
-internal data class ProcessedImageData(
-    val cachedFile: File,
-    val jpegBytesForVision: ByteArray,
-    val ocrText: String
-)
 
 internal class ImageSearchProcessor(
     context: Context,
@@ -40,7 +39,9 @@ internal class ImageSearchProcessor(
 ) {
 
     private val cacheDir = File(context.cacheDir, "search_image_cache").apply { mkdirs() }
-    private val cacheTrimLock = Any()
+    private val cache = ImageDiskCache(cacheDir)
+    private val downloadSlots = Semaphore(8)
+    private val downloadLocks = Array(128) { Mutex() }
 
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -52,20 +53,40 @@ internal class ImageSearchProcessor(
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
 
-    suspend fun downloadAndPrepare(imageUrl: String): File? = withContext(Dispatchers.IO) {
-        val cleanUrl = imageUrl.trim()
+    /** A file in use by the OCR or vision worker must survive concurrent LRU eviction. */
+    suspend fun withImage(imageUrl: String, allowed: () -> Boolean, consume: suspend (File?) -> Unit) {
+        val url = imageUrl.trim()
+        val target = File(cacheDir, "${sha256(url)}.img")
+        var acquired = false
+        try {
+            val file = if (cache.acquireIfPresent(target)) {
+                acquired = true
+                target
+            } else {
+                val mutex = downloadLocks[(url.hashCode() and Int.MAX_VALUE) % downloadLocks.size]
+                mutex.withLock {
+                    val cached = cache.acquire(target)
+                    acquired = true
+                    if (cached) target else downloadSlots.withPermit {
+                        if (!allowed()) return
+                        download(url, target, allowed)
+                    }
+                }
+            }
+            consume(file)
+        } finally {
+            if (acquired) cache.release(target, maxCacheBytesProvider())
+        }
+    }
+
+    private suspend fun download(cleanUrl: String, target: File, allowed: () -> Boolean): File? = withContext(Dispatchers.IO) {
         if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
             return@withContext null
         }
         cacheDir.mkdirs()
-        val target = cachedFileFor(cleanUrl)
-        if (target.exists() && target.length() > 0L) {
-            runCatching { target.setLastModified(System.currentTimeMillis()) }
-            return@withContext target
-        }
-
         val tmp = File(cacheDir, "${target.name}.tmp")
         for (attempt in 1..MAX_DOWNLOAD_ATTEMPTS) {
+            if (!allowed()) return@withContext null
             var shouldRetry = false
             try {
                 val request = Request.Builder().url(cleanUrl).get().build()
@@ -104,13 +125,8 @@ internal class ImageSearchProcessor(
                         tmp.delete()
                         return@withContext null
                     }
-                    if (target.exists()) target.delete()
-                    if (!tmp.renameTo(target)) {
-                        tmp.copyTo(target, overwrite = true)
-                        tmp.delete()
-                    }
-                    runCatching { target.setLastModified(System.currentTimeMillis()) }
-                    trimCacheIfNeeded(preserveFile = target)
+                    if (!tmp.renameTo(target)) throw IOException("Cannot publish image")
+                    cache.published(target, maxCacheBytesProvider())
                     return@withContext target
                 }
             } catch (e: IOException) {
@@ -124,6 +140,7 @@ internal class ImageSearchProcessor(
                 return@withContext null
             }
             if (shouldRetry && attempt < MAX_DOWNLOAD_ATTEMPTS) {
+                if (!allowed()) return@withContext null
                 delay(RETRY_BASE_DELAY_MS * attempt)
             }
         }
@@ -157,49 +174,24 @@ internal class ImageSearchProcessor(
         }
     }
 
-    fun cachedFileFor(imageUrl: String): File = File(cacheDir, "${sha256(imageUrl)}.img")
+    fun getCacheSizeBytes(): Long = cache.sizeBytes
 
-    fun getCacheSizeBytes(): Long {
-        val files = cacheDir.listFiles() ?: return 0L
-        var total = 0L
-        for (file in files) {
-            if (file.isFile) total += file.length()
-        }
-        return total
-    }
+    fun clearCache(): Long = cache.clear()
 
-    fun clearCache(): Long = synchronized(cacheTrimLock) {
-        val files = cacheDir.listFiles() ?: return 0L
-        var freed = 0L
-        for (file in files) {
-            if (file.isFile) {
-                freed += file.length()
-                file.delete()
-            }
-        }
-        return freed
-    }
+    fun trimCacheIfNeeded(): Long = cache.trim(maxCacheBytesProvider())
 
-    fun trimCacheIfNeeded(preserveFile: File? = null): Long = synchronized(cacheTrimLock) {
-        trimImageCacheDirectory(
-            cacheDir = cacheDir,
-            maxBytes = maxCacheBytesProvider(),
-            preserveFile = preserveFile
-        )
-    }
-
-    private suspend fun runOcr(bitmap: Bitmap): String = suspendCancellableCoroutine { cont ->
+    private suspend fun runOcr(bitmap: Bitmap): String? = suspendCancellableCoroutine { cont ->
         val inputImage = InputImage.fromBitmap(bitmap, 0)
         ocrRecognizer.process(inputImage)
-            .addOnSuccessListener { visionText ->
+            .addOnSuccessListener(DIRECT_EXECUTOR) { visionText ->
                 if (cont.isActive) {
                     cont.resume(visionText.text.trim())
                 }
             }
-            .addOnFailureListener { e ->
+            .addOnFailureListener(DIRECT_EXECUTOR) { e ->
                 Log.w(TAG, "ML Kit OCR failed", e)
                 if (cont.isActive) {
-                    cont.resume("")
+                    cont.resume(null)
                 }
             }
     }
@@ -230,19 +222,6 @@ internal class ImageSearchProcessor(
         }
     }
 
-    private fun encodeForVision(bitmap: Bitmap, maxDimension: Int): ByteArray {
-        val scaled = scaleDownIfNeeded(bitmap, maxDimension)
-        return try {
-            val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 88, out)
-            out.toByteArray()
-        } finally {
-            if (scaled !== bitmap && !scaled.isRecycled) {
-                scaled.recycle()
-            }
-        }
-    }
-
     private fun scaleDownIfNeeded(bitmap: Bitmap, maxDimension: Int): Bitmap {
         val width = bitmap.width
         val height = bitmap.height
@@ -252,6 +231,7 @@ internal class ImageSearchProcessor(
         val newW = (width * ratio).toInt().coerceAtLeast(1)
         val newH = (height * ratio).toInt().coerceAtLeast(1)
         val scaled = Bitmap.createScaledBitmap(bitmap, newW, newH, true)
+        if (scaled !== bitmap) bitmap.recycle()
         return scaled
     }
 
@@ -267,6 +247,7 @@ internal class ImageSearchProcessor(
     }
 
     companion object {
+        private val DIRECT_EXECUTOR = Executor { it.run() }
         private const val TAG = "ImageSearchProcessor"
         private const val MAX_DOWNLOAD_BYTES = 15L * 1024L * 1024L
         private const val MAX_DOWNLOAD_ATTEMPTS = 3
@@ -321,33 +302,4 @@ internal class ImageSearchProcessor(
             return urls.toList()
         }
     }
-}
-
-internal fun trimImageCacheDirectory(
-    cacheDir: File,
-    maxBytes: Long,
-    preserveFile: File? = null
-): Long {
-    if (maxBytes <= 0L) return 0L
-    val files = cacheDir.listFiles()?.filter { it.isFile && it.name.endsWith(".img") } ?: return 0L
-    var totalBytes = 0L
-    for (file in files) {
-        totalBytes += file.length()
-    }
-    if (totalBytes <= maxBytes) return 0L
-
-    val candidates = files
-        .filter { preserveFile == null || it.absolutePath != preserveFile.absolutePath }
-        .sortedBy { it.lastModified() }
-
-    var freed = 0L
-    for (file in candidates) {
-        if (totalBytes <= maxBytes) break
-        val len = file.length()
-        if (file.delete()) {
-            totalBytes -= len
-            freed += len
-        }
-    }
-    return freed
 }

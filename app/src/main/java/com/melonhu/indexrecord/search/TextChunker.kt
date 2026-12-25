@@ -1,6 +1,7 @@
 package com.melonhu.indexrecord.search
 
 import com.melonhu.indexrecord.data.model.RecordContent
+import com.melonhu.indexrecord.presentation.PlatformMetadataAdapters
 import com.melonhu.indexrecord.presentation.recordContext
 import com.melonhu.indexrecord.presentation.recordPreviewText
 
@@ -11,9 +12,12 @@ internal data class TextChunk(
     val text: String
 )
 
-internal fun buildSearchableBody(record: RecordContent): String {
-    val contextText = recordContext(record)
-    val preview = recordPreviewText(record)
+internal fun buildSearchableBody(
+    record: RecordContent,
+    metadata: PlatformMetadataAdapters = PlatformMetadataAdapters(record.extraMetadata, record.platform)
+): String {
+    val contextText = recordContext(record, metadata)
+    val preview = recordPreviewText(record, metadata)
     return buildString {
         if (contextText.isNotBlank()) append(contextText).append('\n')
         if (preview.isNotBlank()) append(preview)

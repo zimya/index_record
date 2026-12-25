@@ -20,7 +20,7 @@ class ImageCacheTrimTest {
         val f1 = writeImg(dir, "a.img", 100, 1000L)
         val f2 = writeImg(dir, "b.img", 100, 2000L)
 
-        val freed = trimImageCacheDirectory(dir, maxBytes = 0L)
+        val freed = ImageDiskCache(dir).trim(0L)
         assertEquals(0L, freed)
         assertTrue(f1.exists())
         assertTrue(f2.exists())
@@ -34,12 +34,68 @@ class ImageCacheTrimTest {
         val middle = writeImg(dir, "3.img", 60, 3000L)
         val newest = writeImg(dir, "4.img", 60, 4000L)
 
-        val freed = trimImageCacheDirectory(dir, maxBytes = 120L, preserveFile = protectedOld)
+        val cache = ImageDiskCache(dir)
+        assertTrue(cache.acquire(protectedOld))
+        val freed = cache.trim(120L)
+        cache.release(protectedOld, 120L)
+        assertEquals(120L, cache.sizeBytes)
         assertEquals(120L, freed)
         assertFalse(oldest.exists())
         assertTrue(protectedOld.exists())
         assertFalse(middle.exists())
         assertTrue(newest.exists())
+    }
+
+    @Test
+    fun publicationTracksBytesAndClearWaitsForTheLastReader() {
+        val dir = tempFolder.newFolder("active")
+        val old = writeImg(dir, "old.img", 20, 1L)
+        val tmp = writeImg(dir, "orphan.img.tmp", 50, 2L)
+        val cache = ImageDiskCache(dir)
+        assertFalse(tmp.exists())
+        val image = File(dir, "new.img")
+        assertFalse(cache.acquire(image))
+        image.writeBytes(ByteArray(80))
+        cache.published(image, 80)
+        assertFalse(old.exists())
+        assertTrue(cache.acquire(image))
+        assertEquals(80L, cache.sizeBytes)
+        cache.clear()
+        cache.release(image, 80)
+        assertTrue(image.exists())
+        cache.release(image, 80)
+        assertFalse(image.exists())
+        assertEquals(0L, cache.sizeBytes)
+    }
+
+    @Test
+    fun externalEvictionDoesNotDoubleCountRedownload() {
+        val dir = tempFolder.newFolder("reclaimed")
+        val image = writeImg(dir, "a.img", 100, 1L)
+        val cache = ImageDiskCache(dir)
+        image.delete()
+        assertFalse(cache.acquire(image))
+        assertEquals(0L, cache.sizeBytes)
+        image.writeBytes(ByteArray(50))
+        cache.published(image, 0)
+        cache.release(image, 0)
+        assertEquals(50L, cache.sizeBytes)
+    }
+
+    @Test
+    fun acquireIfPresentPinsHitsWithoutLeakingMisses() {
+        val dir = tempFolder.newFolder("fastpath")
+        val present = writeImg(dir, "hit.img", 60, 1L)
+        val missing = File(dir, "miss.img")
+        val cache = ImageDiskCache(dir)
+
+        assertFalse(cache.acquireIfPresent(missing))
+        assertTrue(cache.acquireIfPresent(present))
+        cache.clear()
+        assertTrue(present.exists())
+        cache.release(present, 0L)
+        assertFalse(present.exists())
+        assertEquals(0L, cache.sizeBytes)
     }
 
     private fun writeImg(dir: File, name: String, sizeBytes: Int, lastModified: Long): File {

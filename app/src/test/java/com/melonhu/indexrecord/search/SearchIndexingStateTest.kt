@@ -2,6 +2,7 @@ package com.melonhu.indexrecord.search
 
 import com.melonhu.indexrecord.settings.ImageAutoIndexMode
 import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -95,5 +96,21 @@ class SearchIndexingStateTest {
         assertFalse(manualImage.isImageAutoAllowed)
         assertTrue(manualImage.canRunImageNow)
         assertFalse(manualImage.isImageWaitingForPolicy)
+    }
+
+    @Test
+    fun fastDownloadsDoNotHideQueuedOrFailedOcr() {
+        val state = SearchIndexingState(
+            totalDownloadCount = 10,
+            doneDownloadCount = 9,
+            failedDownloadCount = 1,
+            pendingOcrCount = 4,
+            doneOcrCount = 4
+        )
+        assertEquals(4, state.pendingTotalCount)
+        assertEquals(6, state.finishedImageCount)
+        assertEquals(2, state.failedImageCount)
+        assertEquals(60f, state.overallProgressPercent, 0.01f)
+        assertEquals(4, state.copy(pendingDownloadCount = 3, doneDownloadCount = 6).pendingTotalCount)
     }
 }

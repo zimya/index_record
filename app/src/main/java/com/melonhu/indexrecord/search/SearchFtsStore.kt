@@ -85,13 +85,15 @@ internal data class IndexingCounts(
     val failedDownload: Int,
     val pendingOcr: Int,
     val doneOcr: Int,
+    val pendingImages: Int,
+    val failedImages: Int,
     val pendingImageVec: Int,
     val doneImageVec: Int,
     val failedImageVec: Int
 ) {
     val totalText: Int get() = pendingText + doneText + failedText
     val totalImages: Int get() = pendingDownload + doneDownload + failedDownload
-    val totalPending: Int get() = pendingText + pendingDownload + pendingImageVec
+    val totalPending: Int get() = pendingText + pendingImages + pendingImageVec
 }
 
 internal data class RecordTextInput(
@@ -121,6 +123,19 @@ internal class SearchFtsStore(
 
     private val lock = Any()
     private val connection: SQLiteConnection
+    private val statements = HashMap<String, SQLiteStatement>()
+
+    // Only for fixed indexing SQL, under lock. Never cache user queries or variable IN lists.
+    // Reset before COMMIT so RETURNING statements do not keep the transaction open.
+    private inline fun <T> withStatement(sql: String, block: (SQLiteStatement) -> T): T {
+        val stmt = statements.getOrPut(sql) { connection.prepare(sql) }
+        return try {
+            block(stmt)
+        } finally {
+            stmt.reset()
+            stmt.clearBindings()
+        }
+    }
 
     init {
         if (dbPath != ":memory:") {
@@ -152,6 +167,7 @@ internal class SearchFtsStore(
                 record_id INTEGER PRIMARY KEY,
                 text_hash TEXT NOT NULL,
                 text_vec_status INTEGER NOT NULL DEFAULT 0,
+                bge_vec_status INTEGER NOT NULL DEFAULT 0,
                 capture_time INTEGER NOT NULL DEFAULT 0,
                 platform TEXT NOT NULL DEFAULT '',
                 record_type TEXT NOT NULL DEFAULT '',
@@ -176,20 +192,23 @@ internal class SearchFtsStore(
             """.trimIndent()
         )
 
-        connection.exec(
-            """
-            CREATE TABLE IF NOT EXISTS text_chunk_index_state (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                record_id INTEGER NOT NULL,
-                chunk_index INTEGER NOT NULL,
-                char_start INTEGER NOT NULL,
-                char_end INTEGER NOT NULL,
-                vec_status INTEGER NOT NULL DEFAULT 0,
-                updated_at INTEGER NOT NULL,
-                UNIQUE(record_id, chunk_index)
-            );
-            """.trimIndent()
-        )
+        for (mode in TextIndexMode.entries) {
+            connection.exec(
+                """
+                CREATE TABLE IF NOT EXISTS ${mode.chunks} (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    record_id INTEGER NOT NULL,
+                    chunk_index INTEGER NOT NULL,
+                    char_start INTEGER NOT NULL,
+                    char_end INTEGER NOT NULL,
+                    vec_status INTEGER NOT NULL DEFAULT 0,
+                    updated_at INTEGER NOT NULL,
+                    UNIQUE(record_id, chunk_index)
+                );
+                """.trimIndent()
+            )
+            connection.exec("CREATE TABLE IF NOT EXISTS ${mode.journal} (vector_key INTEGER PRIMARY KEY, payload BLOB);")
+        }
         connection.exec(
             """
             CREATE TABLE IF NOT EXISTS index_meta (
@@ -198,10 +217,6 @@ internal class SearchFtsStore(
             );
             """.trimIndent()
         )
-
-        // Rows stay here until the corresponding USearch snapshot is atomically replaced.
-        // A NULL payload records a removal, including invalidation by a newer capture.
-        connection.exec("CREATE TABLE IF NOT EXISTS vector_delta (vector_key INTEGER PRIMARY KEY, payload BLOB);")
 
         ensureRecordMetadataColumns()
         ensureDownloadStatusColumn()
@@ -223,6 +238,8 @@ internal class SearchFtsStore(
         connection.exec("CREATE INDEX IF NOT EXISTS idx_text_chunk_record_id ON text_chunk_index_state(record_id);")
         connection.exec("CREATE INDEX IF NOT EXISTS idx_text_chunk_vec_status ON text_chunk_index_state(vec_status, record_id);")
 
+        connection.exec("CREATE INDEX IF NOT EXISTS idx_bge_pending ON record_index_state(record_id) WHERE bge_vec_status = 0;")
+        connection.exec("DROP INDEX IF EXISTS idx_bge_done;")
         initTextChunkMigrationFlagIfFresh()
         initProgressCounts()
     }
@@ -260,6 +277,9 @@ internal class SearchFtsStore(
             while (stmt.step()) {
                 existingCols.add(stmt.getText(1))
             }
+        }
+        if ("bge_vec_status" !in existingCols) {
+            connection.exec("ALTER TABLE record_index_state ADD COLUMN bge_vec_status INTEGER NOT NULL DEFAULT 0;")
         }
         if ("capture_time" !in existingCols) {
             connection.exec("ALTER TABLE record_index_state ADD COLUMN capture_time INTEGER NOT NULL DEFAULT 0;")
@@ -343,27 +363,27 @@ internal class SearchFtsStore(
         ids
     }
 
-    fun upsertRecordsLight(items: List<RecordTextInput>, now: Long = System.currentTimeMillis()): List<Long> {
+    fun upsertRecordsLight(items: List<RecordTextInput>, now: Long = System.currentTimeMillis()): List<VectorChange> {
         if (items.isEmpty()) return emptyList()
-        val staleVectorKeys = ArrayList<Long>()
+        val removals = ArrayList<VectorChange>()
         synchronized(lock) {
             inTx {
                 for (item in items) {
-                    upsertSingleInternal(item, now, staleVectorKeys)
+                    upsertSingleInternal(item, now, removals)
                 }
-                if (staleVectorKeys.isNotEmpty()) saveDelta(staleVectorKeys.map { VectorChange(it, null) })
+                for ((mode, changes) in removals.groupBy { it.mode }) saveDelta(changes, mode)
             }
         }
-        return staleVectorKeys
+        return removals
     }
 
     fun upsertRecordLight(item: RecordTextInput, now: Long = System.currentTimeMillis()): List<Long> =
-        upsertRecordsLight(listOf(item), now)
+        upsertRecordsLight(listOf(item), now).filter { !it.mode.isFast }.map { it.key }
 
     private fun upsertSingleInternal(
         item: RecordTextInput,
         now: Long,
-        staleVectorKeys: MutableList<Long>
+        removals: MutableList<VectorChange>
     ) {
         val hash = sha256("${item.title}\u0000${item.author}\u0000${item.bodyText}")
         val existingHash = querySingleText(
@@ -373,41 +393,39 @@ internal class SearchFtsStore(
 
         if (existingHash != hash) {
             if (existingHash != null) {
-                staleVectorKeys.add(VectorIndexStore.textKey(item.recordId))
-                connection.prepare("SELECT id FROM text_chunk_index_state WHERE record_id = ?").use { stmt ->
-                    stmt.bindLong(1, item.recordId)
-                    while (stmt.step()) {
-                        staleVectorKeys.add(VectorIndexStore.textChunkKey(stmt.getLong(0)))
+                removals.add(VectorChange(VectorIndexStore.textKey(item.recordId), null))
+                for (mode in TextIndexMode.entries) {
+                    withStatement("DELETE FROM ${mode.chunks} WHERE record_id = ? RETURNING id") { stmt ->
+                        stmt.bindLong(1, item.recordId)
+                        while (stmt.step()) {
+                            removals.add(VectorChange(VectorIndexStore.textChunkKey(stmt.getLong(0)), null, mode))
+                        }
                     }
-                }
-                connection.prepare("DELETE FROM text_chunk_index_state WHERE record_id = ?").use { stmt ->
-                    stmt.bindLong(1, item.recordId)
-                    stmt.step()
                 }
             }
 
             val titleTokens = SearchTokenizer.tokenizeForIndex(item.title)
             val authorTokens = SearchTokenizer.tokenizeForIndex(item.author)
             val bodyTokens = SearchTokenizer.tokenizeForIndex(item.bodyText)
-            val ocrTokens = loadAggregatedOcrTokens(item.recordId)
+            val ocrTokens = if (existingHash == null) "" else loadAggregatedOcrTokens(item.recordId)
 
-            replaceFtsRow(item.recordId, titleTokens, authorTokens, bodyTokens, ocrTokens)
+            replaceFtsRow(item.recordId, titleTokens, authorTokens, bodyTokens, ocrTokens, existingHash != null)
 
-            connection.prepare(
+            withStatement(
                 """
                 INSERT INTO record_index_state(
                     record_id, text_hash, text_vec_status, capture_time, platform, record_type, source_app, updated_at
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(record_id) DO UPDATE SET
                     text_hash = excluded.text_hash,
-                    text_vec_status = ?,
+                    text_vec_status = ?, bge_vec_status = 0,
                     capture_time = excluded.capture_time,
                     platform = excluded.platform,
                     record_type = excluded.record_type,
                     source_app = excluded.source_app,
                     updated_at = excluded.updated_at
                 """.trimIndent()
-            ).use { stmt ->
+            ) { stmt ->
                 stmt.bindLong(1, item.recordId)
                 stmt.bindText(2, hash)
                 stmt.bindLong(3, IndexStatus.PENDING.toLong())
@@ -420,13 +438,13 @@ internal class SearchFtsStore(
                 stmt.step()
             }
         } else if (item.platform.isNotEmpty()) {
-            connection.prepare(
+            withStatement(
                 """
                 UPDATE record_index_state
                 SET capture_time = ?, platform = ?, record_type = ?, source_app = ?
                 WHERE record_id = ?
                 """.trimIndent()
-            ).use { stmt ->
+            ) { stmt ->
                 stmt.bindLong(1, item.captureTime)
                 stmt.bindText(2, item.platform)
                 stmt.bindText(3, item.recordType)
@@ -439,13 +457,13 @@ internal class SearchFtsStore(
         for (rawUrl in item.imageUrls) {
             val url = rawUrl.trim()
             if (url.isEmpty()) continue
-            connection.prepare(
+            withStatement(
                 """
                 INSERT OR IGNORE INTO image_index_state(
                     record_id, image_url, ocr_text, download_status, ocr_status, vec_status, updated_at
                 ) VALUES (?, ?, '', 0, 0, 0, ?)
                 """.trimIndent()
-            ).use { stmt ->
+            ) { stmt ->
                 stmt.bindLong(1, item.recordId)
                 stmt.bindText(2, url)
                 stmt.bindLong(3, now)
@@ -454,11 +472,11 @@ internal class SearchFtsStore(
         }
     }
 
-    fun updateTextVectorStatus(recordId: Long, status: Int, now: Long = System.currentTimeMillis()) {
+    fun updateTextVectorStatus(recordId: Long, status: Int, now: Long = System.currentTimeMillis(), mode: TextIndexMode = TextIndexMode.QUALITY) {
         synchronized(lock) {
-            connection.prepare(
-                "UPDATE record_index_state SET text_vec_status = ?, updated_at = ? WHERE record_id = ?"
-            ).use { stmt ->
+            withStatement(
+                "UPDATE record_index_state SET ${mode.statusColumn} = ?, updated_at = ? WHERE record_id = ?"
+            ) { stmt ->
                 stmt.bindLong(1, status.toLong())
                 stmt.bindLong(2, now)
                 stmt.bindLong(3, recordId)
@@ -467,12 +485,12 @@ internal class SearchFtsStore(
         }
     }
 
-    fun nextTextPage(before: Long, limit: Int): Map<Long, String> = synchronized(lock) {
+    fun nextTextPage(before: Long, limit: Int, mode: TextIndexMode = TextIndexMode.QUALITY): Map<Long, String> = synchronized(lock) {
         val page = LinkedHashMap<Long, String>(limit)
-        connection.prepare(
+        withStatement(
             "SELECT record_id, text_hash FROM record_index_state " +
-                "WHERE text_vec_status = 0 AND record_id < ? ORDER BY record_id DESC LIMIT ?"
-        ).use { stmt ->
+                "WHERE ${mode.statusColumn} = 0 AND record_id < ? ORDER BY record_id DESC LIMIT ?"
+        ) { stmt ->
             stmt.bindLong(1, before)
             stmt.bindLong(2, limit.toLong())
             while (stmt.step()) page[stmt.getLong(0)] = stmt.getText(1)
@@ -480,31 +498,31 @@ internal class SearchFtsStore(
         page
     }
 
-    fun prepareTextPage(documents: List<TextIndexDocument>): List<TextIndexTask> = synchronized(lock) {
+    fun prepareTextPage(documents: List<TextIndexDocument>, mode: TextIndexMode = TextIndexMode.QUALITY): List<TextIndexTask> = synchronized(lock) {
         val tasks = ArrayList<TextIndexTask>()
         val now = System.currentTimeMillis()
         inTx {
             // The record may have changed during ObjectBox loading / body rendering.
-            connection.prepare(
-                "SELECT text_hash FROM record_index_state WHERE record_id = ? AND text_vec_status = 0"
-            ).use { check ->
+            withStatement(
+                "SELECT text_hash FROM record_index_state WHERE record_id = ? AND ${mode.statusColumn} = 0"
+            ) { check ->
                 for (doc in documents) {
                     check.reset()
                     check.bindLong(1, doc.recordId)
                     if (!check.step() || check.getText(0) != doc.expectedHash) continue
                     if (doc.title.isBlank() && doc.body.isBlank()) {
-                        updateTextVectorStatus(doc.recordId, IndexStatus.FAILED, now)
+                        updateTextVectorStatus(doc.recordId, IndexStatus.FAILED, now, mode)
                         continue
                     }
-                    val title = doc.title.trim().take(DocumentInput.MAX_TITLE_CHARS).ifBlank { "none" }
-                    val chunks = ensureChunksInternal(doc.recordId, doc.chunks, now)
+                    val title = doc.title.trim().take(DocumentInput.MAX_TITLE_CHARS).ifBlank { if (mode.isFast) "" else "none" }
+                    val chunks = ensureChunksInternal(doc.recordId, doc.chunks, now, mode)
                     for (chunk in chunks) {
                         if (chunk.vecStatus != IndexStatus.PENDING) continue
                         val text = doc.textFor(chunk)
                         tasks.add(TextIndexTask(chunk.chunkId, DocumentInput(title, text)))
                     }
                     if (chunks.none { it.vecStatus == IndexStatus.PENDING }) {
-                        finalizeRecordTextVectorStatus(doc.recordId, now)
+                        finalizeRecordTextVectorStatus(doc.recordId, now, mode)
                     }
                 }
             }
@@ -520,16 +538,16 @@ internal class SearchFtsStore(
         inTx { ensureChunksInternal(recordId, chunks, now) }
     }
 
-    private fun ensureChunksInternal(recordId: Long, chunks: List<TextChunk>, now: Long): List<PendingTextChunk> {
-        val existing = loadTextChunksForRecordInternal(recordId)
+    private fun ensureChunksInternal(recordId: Long, chunks: List<TextChunk>, now: Long, mode: TextIndexMode = TextIndexMode.QUALITY): List<PendingTextChunk> {
+        val existing = loadTextChunksForRecordInternal(recordId, mode)
         if (existing.isNotEmpty()) return existing
-        return connection.prepare(
+        return withStatement(
             """
-            INSERT INTO text_chunk_index_state(
+            INSERT INTO ${mode.chunks}(
                 record_id, chunk_index, char_start, char_end, vec_status, updated_at
             ) VALUES (?, ?, ?, ?, 0, ?) RETURNING id
             """.trimIndent()
-        ).use { stmt ->
+        ) { stmt ->
             chunks.map { chunk ->
                 stmt.reset()
                 stmt.bindLong(1, recordId)
@@ -543,16 +561,16 @@ internal class SearchFtsStore(
         }
     }
 
-    private fun loadTextChunksForRecordInternal(recordId: Long): List<PendingTextChunk> {
+    private fun loadTextChunksForRecordInternal(recordId: Long, mode: TextIndexMode): List<PendingTextChunk> {
         val result = ArrayList<PendingTextChunk>()
-        connection.prepare(
+        withStatement(
             """
             SELECT id, record_id, chunk_index, char_start, char_end, vec_status
-            FROM text_chunk_index_state
+            FROM ${mode.chunks}
             WHERE record_id = ?
             ORDER BY chunk_index ASC
             """.trimIndent()
-        ).use { stmt ->
+        ) { stmt ->
             stmt.bindLong(1, recordId)
             while (stmt.step()) {
                 result.add(
@@ -576,9 +594,9 @@ internal class SearchFtsStore(
         now: Long = System.currentTimeMillis()
     ) {
         synchronized(lock) {
-            connection.prepare(
+            withStatement(
                 "UPDATE text_chunk_index_state SET vec_status = ?, updated_at = ? WHERE id = ?"
-            ).use { stmt ->
+            ) { stmt ->
                 stmt.bindLong(1, vecStatus.toLong())
                 stmt.bindLong(2, now)
                 stmt.bindLong(3, chunkId)
@@ -593,14 +611,15 @@ internal class SearchFtsStore(
      */
     fun finalizeRecordTextVectorStatus(
         recordId: Long,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        mode: TextIndexMode = TextIndexMode.QUALITY
     ): Boolean = synchronized(lock) {
         var total = 0
         var pending = 0
         var failed = 0
-        connection.prepare(
-            "SELECT vec_status FROM text_chunk_index_state WHERE record_id = ?"
-        ).use { stmt ->
+        withStatement(
+            "SELECT vec_status FROM ${mode.chunks} WHERE record_id = ?"
+        ) { stmt ->
             stmt.bindLong(1, recordId)
             while (stmt.step()) {
                 total++
@@ -615,9 +634,9 @@ internal class SearchFtsStore(
             total == 0 || failed > 0 -> IndexStatus.FAILED
             else -> IndexStatus.DONE
         }
-        connection.prepare(
-            "UPDATE record_index_state SET text_vec_status = ?, updated_at = ? WHERE record_id = ?"
-        ).use { stmt ->
+        withStatement(
+            "UPDATE record_index_state SET ${mode.statusColumn} = ?, updated_at = ? WHERE record_id = ?"
+        ) { stmt ->
             stmt.bindLong(1, nextStatus.toLong())
             stmt.bindLong(2, now)
             stmt.bindLong(3, recordId)
@@ -626,16 +645,16 @@ internal class SearchFtsStore(
         nextStatus == IndexStatus.DONE
     }
 
-    fun commitTextVectors(results: List<TextIndexResult>): List<VectorChange> = synchronized(lock) {
+    fun commitTextVectors(results: List<TextIndexResult>, mode: TextIndexMode = TextIndexMode.QUALITY): List<VectorChange> = synchronized(lock) {
         val now = System.currentTimeMillis()
         val records = LinkedHashSet<Long>()
         val changes = ArrayList<VectorChange>()
         inTx {
             // Chunk ids are AUTOINCREMENT. A stale result cannot finish a replacement record.
-            connection.prepare(
-                "UPDATE text_chunk_index_state SET vec_status = ?, updated_at = ? " +
+            withStatement(
+                "UPDATE ${mode.chunks} SET vec_status = ?, updated_at = ? " +
                     "WHERE id = ? AND vec_status = 0 RETURNING record_id"
-            ).use { stmt ->
+            ) { stmt ->
                 for ((id, vector) in results) {
                     stmt.reset()
                     stmt.bindLong(1, if (vector == null) 2L else 1L)
@@ -643,47 +662,49 @@ internal class SearchFtsStore(
                     stmt.bindLong(3, id)
                     if (!stmt.step()) continue
                     records.add(stmt.getLong(0))
-                    if (vector != null) changes.add(VectorChange(VectorIndexStore.textChunkKey(id), vector))
+                    if (vector != null) changes.add(VectorChange(VectorIndexStore.textChunkKey(id), vector, mode))
                 }
             }
             for (id in records) {
-                if (finalizeRecordTextVectorStatus(id, now)) {
+                if (finalizeRecordTextVectorStatus(id, now, mode) && !mode.isFast) {
                     changes.add(VectorChange(VectorIndexStore.textKey(id), null))
                 }
             }
-            saveDelta(changes)
+            saveDelta(changes, mode)
         }
         changes
     }
 
     fun commitImageVector(id: Long, vector: FloatArray?): List<VectorChange> = synchronized(lock) {
         inTx {
-            val updated = connection.prepare(
+            val updated = withStatement(
                 "UPDATE image_index_state SET vec_status = ?, updated_at = ? " +
                     "WHERE id = ? AND vec_status = 0 RETURNING id"
-            ).use { stmt ->
+            ) { stmt ->
                 stmt.bindLong(1, if (vector == null) 2L else 1L)
                 stmt.bindLong(2, System.currentTimeMillis())
                 stmt.bindLong(3, id)
                 stmt.step()
             }
             if (!updated || vector == null) return@inTx emptyList()
-            listOf(VectorChange(VectorIndexStore.imageKey(id), vector)).also(::saveDelta)
+            listOf(VectorChange(VectorIndexStore.imageKey(id), vector)).also { saveDelta(it, TextIndexMode.QUALITY) }
         }
     }
 
-    private fun saveDelta(changes: List<VectorChange>) {
+    private fun saveDelta(changes: List<VectorChange>, mode: TextIndexMode) {
         if (changes.isEmpty()) return
-        connection.prepare("INSERT OR REPLACE INTO vector_delta(vector_key, payload) VALUES (?, ?)").use { stmt ->
+        val bytes = ByteBuffer.allocate(mode.dimensions.toInt() * Float.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
+        val floats = bytes.asFloatBuffer()
+        withStatement("INSERT OR REPLACE INTO ${mode.journal}(vector_key, payload) VALUES (?, ?)") { stmt ->
             for ((key, vector) in changes) {
                 stmt.reset()
                 stmt.bindLong(1, key)
                 if (vector == null) {
                     stmt.bindNull(2)
                 } else {
-                    require(vector.size.toLong() == VectorIndexStore.DEFAULT_DIMENSIONS)
-                    val bytes = ByteBuffer.allocate(vector.size * Float.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN)
-                    bytes.asFloatBuffer().put(vector)
+                    require(vector.size.toLong() == mode.dimensions)
+                    floats.clear()
+                    floats.put(vector)
                     stmt.bindBlob(2, bytes.array())
                 }
                 stmt.step()
@@ -691,22 +712,22 @@ internal class SearchFtsStore(
         }
     }
 
-    fun pendingVectorChanges(): List<VectorChange> = synchronized(lock) {
+    fun pendingVectorChanges(mode: TextIndexMode = TextIndexMode.QUALITY): List<VectorChange> = synchronized(lock) {
         val changes = ArrayList<VectorChange>()
-        connection.prepare("SELECT vector_key, payload FROM vector_delta").use { stmt ->
+        connection.prepare("SELECT vector_key, payload FROM ${mode.journal}").use { stmt ->
             while (stmt.step()) {
                 val vector = if (stmt.isNull(1)) null else {
                     val bytes = ByteBuffer.wrap(stmt.getBlob(1)).order(ByteOrder.LITTLE_ENDIAN)
-                    FloatArray(VectorIndexStore.DEFAULT_DIMENSIONS.toInt()).also { bytes.asFloatBuffer().get(it) }
+                    FloatArray(mode.dimensions.toInt()).also { bytes.asFloatBuffer().get(it) }
                 }
-                changes.add(VectorChange(stmt.getLong(0), vector))
+                changes.add(VectorChange(stmt.getLong(0), vector, mode))
             }
         }
         changes
     }
 
-    fun clearVectorChanges() = synchronized(lock) {
-        connection.exec("DELETE FROM vector_delta;")
+    fun clearVectorChanges(mode: TextIndexMode = TextIndexMode.QUALITY) = synchronized(lock) {
+        connection.exec("DELETE FROM ${mode.journal};")
     }
 
     fun isTextChunkMigrationDone(): Boolean = synchronized(lock) {
@@ -770,7 +791,7 @@ internal class SearchFtsStore(
     ) {
         synchronized(lock) {
             if (downloadStatus == IndexStatus.FAILED && markDownstreamFailedIfDownloadFailed) {
-                connection.prepare(
+                withStatement(
                     """
                     UPDATE image_index_state
                     SET download_status = 2,
@@ -779,15 +800,15 @@ internal class SearchFtsStore(
                         updated_at = ?
                     WHERE id = ?
                     """.trimIndent()
-                ).use { stmt ->
+                ) { stmt ->
                     stmt.bindLong(1, now)
                     stmt.bindLong(2, imageId)
                     stmt.step()
                 }
             } else {
-                connection.prepare(
+                withStatement(
                     "UPDATE image_index_state SET download_status = ?, updated_at = ? WHERE id = ?"
-                ).use { stmt ->
+                ) { stmt ->
                     stmt.bindLong(1, downloadStatus.toLong())
                     stmt.bindLong(2, now)
                     stmt.bindLong(3, imageId)
@@ -807,13 +828,13 @@ internal class SearchFtsStore(
         synchronized(lock) {
             inTx {
                 if (ocrText != null) {
-                    connection.prepare(
+                    withStatement(
                         """
                         UPDATE image_index_state
                         SET ocr_text = ?, ocr_status = ?, updated_at = ?
                         WHERE id = ?
                         """.trimIndent()
-                    ).use { stmt ->
+                    ) { stmt ->
                         stmt.bindText(1, ocrText)
                         stmt.bindLong(2, ocrStatus.toLong())
                         stmt.bindLong(3, now)
@@ -822,9 +843,9 @@ internal class SearchFtsStore(
                     }
                     refreshFtsOcrColumn(recordId)
                 } else {
-                    connection.prepare(
+                    withStatement(
                         "UPDATE image_index_state SET ocr_status = ?, updated_at = ? WHERE id = ?"
-                    ).use { stmt ->
+                    ) { stmt ->
                         stmt.bindLong(1, ocrStatus.toLong())
                         stmt.bindLong(2, now)
                         stmt.bindLong(3, imageId)
@@ -841,9 +862,9 @@ internal class SearchFtsStore(
         now: Long = System.currentTimeMillis()
     ) {
         synchronized(lock) {
-            connection.prepare(
+            withStatement(
                 "UPDATE image_index_state SET vec_status = ?, updated_at = ? WHERE id = ?"
-            ).use { stmt ->
+            ) { stmt ->
                 stmt.bindLong(1, vecStatus.toLong())
                 stmt.bindLong(2, now)
                 stmt.bindLong(3, imageId)
@@ -852,11 +873,11 @@ internal class SearchFtsStore(
         }
     }
 
-    fun nextPendingTextRecordIds(limit: Int): List<Long> = synchronized(lock) {
+    fun nextPendingTextRecordIds(limit: Int, mode: TextIndexMode = TextIndexMode.QUALITY): List<Long> = synchronized(lock) {
         val result = ArrayList<Long>(limit)
-        connection.prepare(
-            "SELECT record_id FROM record_index_state WHERE text_vec_status = 0 ORDER BY record_id DESC LIMIT ?"
-        ).use { stmt ->
+        withStatement(
+            "SELECT record_id FROM record_index_state WHERE ${mode.statusColumn} = 0 ORDER BY record_id DESC LIMIT ?"
+        ) { stmt ->
             stmt.bindLong(1, limit.toLong())
             while (stmt.step()) {
                 result.add(stmt.getLong(0))
@@ -867,7 +888,7 @@ internal class SearchFtsStore(
 
     fun nextPendingDownloadOrOcrImages(limit: Int): List<PendingImageTask> = synchronized(lock) {
         val result = ArrayList<PendingImageTask>(limit)
-        connection.prepare(
+        withStatement(
             """
             SELECT id, record_id, image_url, download_status, ocr_status, vec_status
             FROM image_index_state INDEXED BY idx_pending_image
@@ -875,7 +896,7 @@ internal class SearchFtsStore(
             ORDER BY record_id DESC, id ASC
             LIMIT ?
             """.trimIndent()
-        ).use { stmt ->
+        ) { stmt ->
             stmt.bindLong(1, limit.toLong())
             while (stmt.step()) {
                 result.add(stmt.readImageTask())
@@ -886,7 +907,7 @@ internal class SearchFtsStore(
 
     fun nextPendingVectorImages(limit: Int): List<PendingImageTask> = synchronized(lock) {
         val result = ArrayList<PendingImageTask>(limit)
-        connection.prepare(
+        withStatement(
             """
             SELECT id, record_id, image_url, download_status, ocr_status, vec_status
             FROM image_index_state INDEXED BY idx_ready_image
@@ -894,7 +915,7 @@ internal class SearchFtsStore(
             ORDER BY record_id DESC, id ASC
             LIMIT ?
             """.trimIndent()
-        ).use { stmt ->
+        ) { stmt ->
             stmt.bindLong(1, limit.toLong())
             while (stmt.step()) {
                 result.add(stmt.readImageTask())
@@ -915,16 +936,22 @@ internal class SearchFtsStore(
     /**
      * Only this connection writes the search database. Temporary counters participate
      * in the same transactions (including rollbacks) and are rebuilt once on open.
-     * Progress reads then touch four rows regardless of archive size or OCR text length.
+     * Progress reads then touch five rows regardless of archive size or OCR text length.
      */
     private fun initProgressCounts() {
         connection.exec(
             "CREATE TEMP TABLE progress (stage TEXT PRIMARY KEY, pending INTEGER, done INTEGER, failed INTEGER)"
         )
-        fun track(table: String, column: String) {
+        fun track(
+            table: String,
+            column: String,
+            watched: String = column,
+            value: (String) -> String = { prefix -> "$prefix$column" }
+        ) {
+            val status = value("")
             connection.exec(
-                "INSERT INTO progress SELECT '$column', COUNT(*) FILTER (WHERE $column = 0), " +
-                    "COUNT(*) FILTER (WHERE $column = 1), COUNT(*) FILTER (WHERE $column = 2) FROM $table"
+                "INSERT INTO progress SELECT '$column', COUNT(*) FILTER (WHERE $status = 0), " +
+                    "COUNT(*) FILTER (WHERE $status = 1), COUNT(*) FILTER (WHERE $status = 2) FROM $table"
             )
             fun trigger(event: String, clause: String, old: String, new: String) {
                 connection.exec(
@@ -940,26 +967,33 @@ internal class SearchFtsStore(
                     """.trimIndent()
                 )
             }
-            trigger("insert", "INSERT ON $table", "-1", "NEW.$column")
-            trigger("delete", "DELETE ON $table", "OLD.$column", "-1")
-            trigger("update", "UPDATE OF $column ON $table WHEN NEW.$column != OLD.$column", "OLD.$column", "NEW.$column")
+            val old = value("OLD.")
+            val new = value("NEW.")
+            trigger("insert", "INSERT ON $table", "-1", new)
+            trigger("delete", "DELETE ON $table", old, "-1")
+            trigger("update", "UPDATE OF $watched ON $table WHEN $new != $old", old, new)
         }
-        track("record_index_state", "text_vec_status")
+        for (mode in TextIndexMode.entries) track("record_index_state", mode.statusColumn)
         track("image_index_state", "download_status")
         track("image_index_state", "ocr_status")
         track("image_index_state", "vec_status")
+        // Normally download and OCR are both pending. A cache miss can requeue
+        // only the download, so use the union and count each image exactly once.
+        track("image_index_state", "image", "download_status, ocr_status") { prefix ->
+            "(CASE WHEN ${prefix}download_status = 1 THEN ${prefix}ocr_status ELSE ${prefix}download_status END)"
+        }
     }
 
-    fun getIndexingCounts(): IndexingCounts = synchronized(lock) {
-        connection.prepare(
+    fun getIndexingCounts(mode: TextIndexMode = TextIndexMode.QUALITY): IndexingCounts = synchronized(lock) {
+        withStatement(
             """
             SELECT t.pending, t.done, t.failed, d.pending, d.done, d.failed,
-                   o.pending, o.done, v.pending, v.done, v.failed
-            FROM progress t, progress d, progress o, progress v
-            WHERE t.stage = 'text_vec_status' AND d.stage = 'download_status'
-              AND o.stage = 'ocr_status' AND v.stage = 'vec_status'
+                   o.pending, o.done, v.pending, v.done, v.failed, i.pending, i.failed
+            FROM progress t, progress d, progress o, progress v, progress i
+            WHERE t.stage = '${mode.statusColumn}' AND d.stage = 'download_status'
+              AND o.stage = 'ocr_status' AND v.stage = 'vec_status' AND i.stage = 'image'
             """.trimIndent()
-        ).use { stmt ->
+        ) { stmt ->
             check(stmt.step())
             IndexingCounts(
                 pendingText = stmt.getLong(0).toInt(), doneText = stmt.getLong(1).toInt(),
@@ -967,7 +1001,8 @@ internal class SearchFtsStore(
                 doneDownload = stmt.getLong(4).toInt(), failedDownload = stmt.getLong(5).toInt(),
                 pendingOcr = stmt.getLong(6).toInt(), doneOcr = stmt.getLong(7).toInt(),
                 pendingImageVec = stmt.getLong(8).toInt(), doneImageVec = stmt.getLong(9).toInt(),
-                failedImageVec = stmt.getLong(10).toInt()
+                failedImageVec = stmt.getLong(10).toInt(),
+                pendingImages = stmt.getLong(11).toInt(), failedImages = stmt.getLong(12).toInt()
             )
         }
     }
@@ -1095,6 +1130,25 @@ internal class SearchFtsStore(
         }
     }
 
+    /** Page by immutable chunk id. A broad filter must not discard older matches. */
+    fun fastTextKeyPage(filter: SearchFilter, afterId: Long, limit: Int): LongArray = synchronized(lock) {
+        val meta = buildMetadataClause(filter, "s")
+        if (filter.hasMetadataFilter && meta == null) return@synchronized LongArray(0)
+        val join = if (meta == null) "" else "JOIN record_index_state s ON c.record_id = s.record_id"
+        val criteria = if (meta == null) "" else "AND ${meta.sql}"
+        val keys = LongArray(limit)
+        var count = 0
+        connection.prepare(
+            "SELECT c.id FROM bge_chunks c $join WHERE c.id > ? AND c.vec_status = 1 $criteria ORDER BY c.id LIMIT ?"
+        ).use { stmt ->
+            stmt.bindLong(1, afterId)
+            val last = meta?.bindArgs?.invoke(stmt, 2) ?: 2
+            stmt.bindLong(last, limit.toLong())
+            while (stmt.step()) keys[count++] = VectorIndexStore.textChunkKey(stmt.getLong(0))
+        }
+        if (count == limit) keys else keys.copyOf(count)
+    }
+
     fun getMatchingTextVectorKeys(
         filter: SearchFilter,
         maxRecords: Int = 5000,
@@ -1141,7 +1195,7 @@ internal class SearchFtsStore(
         }
     }
 
-    fun getTextChunkInfoByIds(chunkIds: List<Long>): Map<Long, TextChunkInfo> {
+    fun getTextChunkInfoByIds(chunkIds: List<Long>, mode: TextIndexMode = TextIndexMode.QUALITY): Map<Long, TextChunkInfo> {
         if (chunkIds.isEmpty()) return emptyMap()
         return synchronized(lock) {
             val distinct = chunkIds.distinct()
@@ -1150,7 +1204,7 @@ internal class SearchFtsStore(
             connection.prepare(
                 """
                 SELECT id, record_id, chunk_index, char_start, char_end
-                FROM text_chunk_index_state
+                FROM ${mode.chunks}
                 WHERE id IN ($placeholders)
                 """.trimIndent()
             ).use { stmt ->
@@ -1288,10 +1342,10 @@ internal class SearchFtsStore(
         }
     }
 
-    fun resetFailedToPending() = synchronized(lock) {
+    fun resetFailedToPending(mode: TextIndexMode = TextIndexMode.QUALITY) = synchronized(lock) {
         inTx {
-            connection.exec("UPDATE record_index_state SET text_vec_status = 0 WHERE text_vec_status = 2;")
-            connection.exec("UPDATE text_chunk_index_state SET vec_status = 0 WHERE vec_status = 2;")
+            connection.exec("UPDATE record_index_state SET ${mode.statusColumn} = 0 WHERE ${mode.statusColumn} = 2;")
+            connection.exec("UPDATE ${mode.chunks} SET vec_status = 0 WHERE vec_status = 2;")
             connection.exec("UPDATE image_index_state SET download_status = 0 WHERE download_status = 2;")
             connection.exec("UPDATE image_index_state SET ocr_status = 0 WHERE ocr_status = 2;")
             connection.exec("UPDATE image_index_state SET vec_status = 0 WHERE vec_status = 2;")
@@ -1300,10 +1354,12 @@ internal class SearchFtsStore(
 
     fun clearAll() = synchronized(lock) {
         inTx {
-            connection.exec("DELETE FROM vector_delta;")
+            for (mode in TextIndexMode.entries) {
+                connection.exec("DELETE FROM ${mode.journal};")
+                connection.exec("DELETE FROM ${mode.chunks};")
+            }
             connection.exec("DELETE FROM records_fts;")
             connection.exec("DELETE FROM record_index_state;")
-            connection.exec("DELETE FROM text_chunk_index_state;")
             connection.exec("DELETE FROM image_index_state;")
             setMeta(META_TEXT_CHUNK_MIGRATION, META_DONE)
         }
@@ -1311,13 +1367,15 @@ internal class SearchFtsStore(
 
     override fun close() {
         synchronized(lock) {
+            statements.values.forEach { it.close() }
+            statements.clear()
             connection.close()
         }
     }
 
     private fun refreshFtsOcrColumn(recordId: Long) {
         val ocrTokens = loadAggregatedOcrTokens(recordId)
-        connection.prepare("UPDATE records_fts SET ocr_tokens = ? WHERE rowid = ? AND ocr_tokens != ?").use { stmt ->
+        withStatement("UPDATE records_fts SET ocr_tokens = ? WHERE rowid = ? AND ocr_tokens != ?") { stmt ->
             stmt.bindText(1, ocrTokens)
             stmt.bindLong(2, recordId)
             stmt.bindText(3, ocrTokens)
@@ -1330,18 +1388,21 @@ internal class SearchFtsStore(
         titleTokens: String,
         authorTokens: String,
         bodyTokens: String,
-        ocrTokens: String
+        ocrTokens: String,
+        replace: Boolean
     ) {
-        connection.prepare("DELETE FROM records_fts WHERE rowid = ?").use { stmt ->
-            stmt.bindLong(1, recordId)
-            stmt.step()
+        if (replace) {
+            withStatement("DELETE FROM records_fts WHERE rowid = ?") { stmt ->
+                stmt.bindLong(1, recordId)
+                stmt.step()
+            }
         }
-        connection.prepare(
+        withStatement(
             """
             INSERT INTO records_fts(rowid, title_tokens, author_tokens, body_tokens, ocr_tokens)
             VALUES (?, ?, ?, ?, ?)
             """.trimIndent()
-        ).use { stmt ->
+        ) { stmt ->
             stmt.bindLong(1, recordId)
             stmt.bindText(2, titleTokens)
             stmt.bindText(3, authorTokens)
@@ -1353,9 +1414,9 @@ internal class SearchFtsStore(
 
     private fun loadAggregatedOcrTokens(recordId: Long): String {
         val parts = ArrayList<String>()
-        connection.prepare(
+        withStatement(
             "SELECT ocr_text FROM image_index_state WHERE record_id = ? AND ocr_text != ''"
-        ).use { stmt ->
+        ) { stmt ->
             stmt.bindLong(1, recordId)
             while (stmt.step()) {
                 val text = stmt.getText(0)
@@ -1392,7 +1453,7 @@ internal class SearchFtsStore(
     }
 
     private fun querySingleText(sql: String, arg: Long): String? =
-        connection.prepare(sql).use { stmt ->
+        withStatement(sql) { stmt ->
             stmt.bindLong(1, arg)
             if (stmt.step()) stmt.getText(0) else null
         }

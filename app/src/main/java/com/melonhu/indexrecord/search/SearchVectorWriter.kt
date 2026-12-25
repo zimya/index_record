@@ -1,27 +1,38 @@
 package com.melonhu.indexrecord.search
 
+import java.io.File
+
 /**
- * Serialize mutations spanning SQLite and USearch, including ingestion and resets.
- * SQL commits the results and their replay data together. Only acknowledge that data
- * after a successful snapshot rename. Readers still use the live in-memory index.
+ * Serialize mutations spanning SQLite and USearch. Each snapshot acknowledges only
+ * its own SQL journal. A single capture can invalidate keys in both indexes.
  */
 internal class SearchVectorWriter(
     private val fts: SearchFtsStore,
-    private val vectors: VectorIndexStore
+    private val quality: VectorIndexStore,
+    private val fastFile: File
 ) {
-    private var pending = 0
-    private var hasDelta = false
+    // BGE normalizes every document and query once. Use a dot product in the graph,
+    // as in the native filtered scan, instead of recomputing both norms at every edge.
+    private val fast = lazy {
+        VectorIndexStore(fastFile, TextIndexMode.FAST.dimensions, expansionAdd = 64L, metric = "ip")
+    }
+    private val pending = IntArray(TextIndexMode.entries.size)
+    private val hasDelta = BooleanArray(TextIndexMode.entries.size)
     private var needsReplay = true
 
     init {
         replayIfNeeded()
     }
 
+    fun store(mode: TextIndexMode) = if (mode.isFast) fast.value else quality
+
     private fun replayIfNeeded() {
         if (!needsReplay) return
-        val changes = fts.pendingVectorChanges()
-        pending = vectors.applyChanges(changes)
-        hasDelta = changes.isNotEmpty()
+        for (mode in TextIndexMode.entries) {
+            val changes = fts.pendingVectorChanges(mode)
+            pending[mode.ordinal] = if (changes.isNotEmpty()) store(mode).applyChanges(changes) else 0
+            hasDelta[mode.ordinal] = changes.isNotEmpty()
+        }
         needsReplay = false
     }
 
@@ -30,37 +41,50 @@ internal class SearchVectorWriter(
         replayIfNeeded()
         val changes = commit()
         if (changes.isEmpty()) return
-        hasDelta = true
         needsReplay = true
-        pending += vectors.applyChanges(changes)
+        for ((mode, batch) in changes.groupBy { it.mode }) {
+            hasDelta[mode.ordinal] = true
+            pending[mode.ordinal] += store(mode).applyChanges(batch)
+        }
         needsReplay = false
-        if (allowCheckpoint && pending >= CHECKPOINT_CHANGES) flush()
+        if (allowCheckpoint) {
+            for (mode in TextIndexMode.entries) {
+                if (pending[mode.ordinal] >= CHECKPOINT_CHANGES) checkpoint(mode)
+            }
+        }
     }
 
     fun upsertRecords(records: List<RecordTextInput>) = update(allowCheckpoint = false) {
-        fts.upsertRecordsLight(records).map { VectorChange(it, null) }
+        fts.upsertRecordsLight(records)
     }
 
-    fun writeText(results: List<TextIndexResult>) = update { fts.commitTextVectors(results) }
+    fun writeText(results: List<TextIndexResult>, mode: TextIndexMode) = update {
+        fts.commitTextVectors(results, mode)
+    }
 
     fun writeImage(id: Long, vector: FloatArray?) = update { fts.commitImageVector(id, vector) }
+
+    private fun checkpoint(mode: TextIndexMode) {
+        if (pending[mode.ordinal] == 0 && !hasDelta[mode.ordinal]) return
+        store(mode).flushIfDirty()
+        fts.clearVectorChanges(mode)
+        pending[mode.ordinal] = 0
+        hasDelta[mode.ordinal] = false
+    }
 
     @Synchronized
     fun flush() {
         replayIfNeeded()
-        if (pending == 0 && !hasDelta) return
-        vectors.flushIfDirty()
-        fts.clearVectorChanges()
-        pending = 0
-        hasDelta = false
+        TextIndexMode.entries.forEach(::checkpoint)
     }
 
     @Synchronized
     fun clear() {
         fts.clearAll()
-        vectors.clear()
-        pending = 0
-        hasDelta = false
+        quality.clear()
+        if (fast.isInitialized() || fastFile.exists()) fast.value.clear()
+        pending.fill(0)
+        hasDelta.fill(false)
         needsReplay = false
     }
 

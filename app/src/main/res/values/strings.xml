@@ -596,4 +596,12 @@
     <string name="diagnostics_journal_size">当前诊断日志 %1$s</string>
     <string name="diagnostics_enabled_title">记录采集日志</string>
     <string name="diagnostics_enabled_desc">关闭后不再写入新事件，已有日志保留</string>
+    <string name="fast_index_title">极速索引模式</string>
+    <string name="fast_index_description">内置 BGE 优先加速中文文本，部分结果的排序可能变化。首次启用需单独建索引，关闭后可继续使用原索引。</string>
+    <string name="fast_index_text">文本语义 · BGE</string>
+    <string name="fast_image_backend">图片语义推理后端</string>
+    <string name="fast_image_model">以文搜图 · Gemma 2</string>
+    <string name="fast_image_download">下载后可用文字搜索图片内容（约 %1$s）。文本语义和 OCR 已可独立使用。</string>
+    <string name="fast_image_required">请先下载 Gemma 图片模型，或选择文本语义等其他搜索来源。</string>
+    <string name="fast_image_queued">优先处理文本和 OCR，随后生成图片向量</string>
 </resources>

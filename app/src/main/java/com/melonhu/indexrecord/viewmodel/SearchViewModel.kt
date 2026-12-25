@@ -21,12 +21,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 internal data class SearchUiState(
@@ -37,6 +35,27 @@ internal data class SearchUiState(
     val usedVectorSearch: Boolean = false,
     val searchError: String? = null
 )
+
+/** Refresh a live search at the first usable result and when the backlog drains.
+ * Progress updates during a large import must not keep cancelling an active query. */
+internal fun SearchIndexingState.shouldRefreshSearch(
+    previous: SearchIndexingState,
+    sources: Set<SearchMatchSource>
+): Boolean {
+    fun changed(done: Int, pending: Int, oldDone: Int, oldPending: Int) =
+        (done > 0) != (oldDone > 0) || (pending == 0 && oldPending > 0)
+
+    if (SearchMatchSource.TEXT_SEMANTIC in sources &&
+        (textMode != previous.textMode || isTextModelReady != previous.isTextModelReady ||
+            changed(doneTextCount, pendingTextCount, previous.doneTextCount, previous.pendingTextCount))
+    ) return true
+    if (SearchMatchSource.IMAGE_VISUAL in sources &&
+        (isModelReady != previous.isModelReady ||
+            changed(doneImageVecCount, pendingImageVecCount, previous.doneImageVecCount, previous.pendingImageVecCount))
+    ) return true
+    return SearchMatchSource.OCR_EXACT in sources &&
+        changed(doneOcrCount, pendingOcrCount, previous.doneOcrCount, previous.pendingOcrCount)
+}
 
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 internal class SearchViewModel(application: Application) : AndroidViewModel(application) {
@@ -65,15 +84,13 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
         SearchRuntime.init(application)
         SearchRuntime.boostForSearchScreen()
         viewModelScope.launch {
-            indexingState
-                .map { it.isModelReady }
-                .distinctUntilChanged()
-                .drop(1)
-                .collect {
-                    if (_query.value.isNotBlank()) {
-                        submitSearch()
-                    }
+            var previous = indexingState.value
+            indexingState.collect { state ->
+                if (_query.value.isNotBlank() && state.shouldRefreshSearch(previous, _filter.value.sources)) {
+                    _searchTrigger.value++
                 }
+                previous = state
+            }
         }
         viewModelScope.launch {
             RecordSettings.rememberSearchFilters
@@ -103,6 +120,8 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
         if (!RecordSettings.rememberSearchFilters.value) return
         RecordSettings.saveSearchFilter(filter.toSavedFilter())
     }
+
+    fun setFastTextIndex(enabled: Boolean) = RecordSettings.setFastTextIndex(enabled)
 
     fun onSearchTabOpened() {
         SearchRuntime.boostForSearchScreen()

@@ -24,6 +24,7 @@ internal fun SearchSettingsScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val textMode by viewModel.textIndexMode.collectAsState()
     val autoIndexMode by viewModel.semanticAutoIndexMode.collectAsState()
     val imageAutoIndexMode by viewModel.imageAutoIndexMode.collectAsState()
     val semanticBackendMode by viewModel.semanticBackendMode.collectAsState()
@@ -43,6 +44,8 @@ internal fun SearchSettingsScreen(
         title = stringResource(R.string.settings_section_search),
         onBack = onBack
     ) {
+        FastIndexSwitch(textMode.isFast, viewModel::setFastTextIndex)
+
         SettingsDropdownRow(
             title = stringResource(R.string.settings_search_auto_index),
             selected = autoIndexMode,
@@ -80,7 +83,7 @@ internal fun SearchSettingsScreen(
         )
 
         SettingsDropdownRow(
-            title = stringResource(R.string.settings_search_backend),
+            title = stringResource(if (textMode.isFast) R.string.fast_image_backend else R.string.settings_search_backend),
             selected = semanticBackendMode,
             options = listOf(
                 SemanticBackendMode.AUTO,
@@ -133,4 +136,14 @@ internal fun SearchSettingsScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
     }
+}
+
+@Composable
+internal fun FastIndexSwitch(enabled: Boolean, onChange: (Boolean) -> Unit) {
+    SettingsSwitchRow(
+        title = stringResource(R.string.fast_index_title),
+        description = stringResource(R.string.fast_index_description),
+        checked = enabled,
+        onCheckedChange = onChange
+    )
 }

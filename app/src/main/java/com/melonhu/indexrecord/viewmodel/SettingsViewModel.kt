@@ -141,6 +141,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         RecordSettings.setImageAutoIndexMode(mode)
     }
 
+    internal val textIndexMode = RecordSettings.textIndexMode
+    fun setFastTextIndex(enabled: Boolean) = RecordSettings.setFastTextIndex(enabled)
+
     val semanticBackendMode: StateFlow<SemanticBackendMode> = RecordSettings.semanticBackendMode
 
     val resolvedAutoBackend: StateFlow<String?> = RecordSettings.resolvedAutoBackend

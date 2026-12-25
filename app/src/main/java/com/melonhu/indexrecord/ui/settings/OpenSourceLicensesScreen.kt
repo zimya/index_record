@@ -41,6 +41,20 @@ private data class OpenSourceLibrary(
 
 private val openSourceLibraries = listOf(
     OpenSourceLibrary(
+        name = "BGE-small-zh-v1.5 INT8",
+        license = "MIT",
+        author = "BAAI / Xenova",
+        url = "https://huggingface.co/Xenova/bge-small-zh-v1.5",
+        description = "Chinese text embeddings for fast indexing"
+    ),
+    OpenSourceLibrary(
+        name = "ONNX Runtime",
+        license = "MIT",
+        author = "Microsoft",
+        url = "https://github.com/microsoft/onnxruntime",
+        description = "On-device inference for quantized models"
+    ),
+    OpenSourceLibrary(
         name = "Kotlin & Coroutines",
         license = "Apache-2.0",
         author = "JetBrains",

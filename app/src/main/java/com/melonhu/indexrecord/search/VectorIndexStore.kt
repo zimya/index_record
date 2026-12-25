@@ -7,7 +7,11 @@ import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
 
-internal data class VectorChange(val key: Long, val vector: FloatArray?)
+internal data class VectorChange(
+    val key: Long,
+    val vector: FloatArray?,
+    val mode: TextIndexMode = TextIndexMode.QUALITY
+)
 
 internal data class VectorHit(
     val id: Long,
@@ -22,7 +26,9 @@ internal data class TextVectorHit(
 
 internal class VectorIndexStore(
     private val indexFile: File,
-    private val dimensions: Long = DEFAULT_DIMENSIONS
+    private val dimensions: Long = DEFAULT_DIMENSIONS,
+    private val expansionAdd: Long = DEFAULT_EXPANSION_ADD,
+    private val metric: String = "cos"
 ) : AutoCloseable {
 
     private val rwLock = ReentrantReadWriteLock()
@@ -40,24 +46,30 @@ internal class VectorIndexStore(
                 UsearchNative.nativeOpen(
                     path = indexFile.absolutePath,
                     viewOnly = false,
-                    expansionAdd = DEFAULT_EXPANSION_ADD,
+                    expansionAdd = expansionAdd,
                     expansionSearch = DEFAULT_EXPANSION_SEARCH
                 )
             }.getOrNull()
             if (loaded != null && loaded != 0L) {
+                if (UsearchNative.nativeDimensions(loaded) != dimensions) {
+                    UsearchNative.nativeDestroy(loaded)
+                    error("Unexpected vector dimensions in ${indexFile.name}")
+                }
                 return loaded
             }
         }
-        return UsearchNative.nativeCreate(
-            dimensions = dimensions,
-            metric = "cos",
-            quantization = "f16",
-            capacity = 1024L,
-            connectivity = DEFAULT_CONNECTIVITY,
-            expansionAdd = DEFAULT_EXPANSION_ADD,
-            expansionSearch = DEFAULT_EXPANSION_SEARCH
-        )
+        return createIndex()
     }
+
+    private fun createIndex() = UsearchNative.nativeCreate(
+        dimensions = dimensions,
+        metric = metric,
+        quantization = "f16",
+        capacity = 1024L,
+        connectivity = DEFAULT_CONNECTIVITY,
+        expansionAdd = expansionAdd,
+        expansionSearch = DEFAULT_EXPANSION_SEARCH
+    )
 
     fun size(): Long = rwLock.read {
         if (nativePtr == 0L) 0L else UsearchNative.nativeSize(nativePtr)
@@ -229,15 +241,7 @@ internal class VectorIndexStore(
             if (indexFile.exists()) indexFile.delete()
             val tmpFile = File(indexFile.parentFile, "${indexFile.name}.tmp")
             if (tmpFile.exists()) tmpFile.delete()
-            nativePtr = UsearchNative.nativeCreate(
-                dimensions = dimensions,
-                metric = "cos",
-                quantization = "f16",
-                capacity = 1024L,
-                connectivity = DEFAULT_CONNECTIVITY,
-                expansionAdd = DEFAULT_EXPANSION_ADD,
-                expansionSearch = DEFAULT_EXPANSION_SEARCH
-            )
+            nativePtr = createIndex()
             dirty = false
         }
     }
@@ -263,6 +267,7 @@ internal class VectorIndexStore(
         const val DEFAULT_CONNECTIVITY = 16L
         const val DEFAULT_EXPANSION_ADD = 128L
         const val DEFAULT_EXPANSION_SEARCH = 64L
+        const val FAST_INDEX_FILENAME = "record_bge_zh_v15_int8.usearch"
         const val VECTOR_INDEX_FILENAME = "record_vectors.usearch"
         private const val IMAGE_KEY_FLAG = 1L shl 62
         private const val TEXT_CHUNK_KEY_FLAG = 1L shl 61

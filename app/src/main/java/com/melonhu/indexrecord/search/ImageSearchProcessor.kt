@@ -33,6 +33,17 @@ import java.util.concurrent.Executor
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
+// Long screenshots need enough pixels across the short side for small Chinese characters.
+// One recognition pass, with a similar pixel budget to an ordinary 1024 × 1024 photo.
+internal fun ocrLongSide(width: Int, height: Int): Int {
+    val ratio = maxOf(width, height).toFloat() / minOf(width, height)
+    return when {
+        ratio >= 4f -> 2048
+        ratio >= 3f -> 1536
+        else -> 1024
+    }
+}
+
 internal class ImageSearchProcessor(
     context: Context,
     private val maxCacheBytesProvider: () -> Long = { RecordSettings.imageCacheLimitBytes.value }
@@ -40,6 +51,8 @@ internal class ImageSearchProcessor(
 
     private val cacheDir = File(context.cacheDir, "search_image_cache").apply { mkdirs() }
     private val cache = ImageDiskCache(cacheDir)
+    private val recentOcr = ImageInferenceCache<String>(128)
+    private val recentVisual = ImageInferenceCache<FloatArray>(512)
     private val downloadSlots = Semaphore(8)
     private val downloadLocks = Array(128) { Mutex() }
 
@@ -54,7 +67,12 @@ internal class ImageSearchProcessor(
     }
 
     /** A file in use by the OCR or vision worker must survive concurrent LRU eviction. */
-    suspend fun withImage(imageUrl: String, allowed: () -> Boolean, consume: suspend (File?) -> Unit) {
+    suspend fun withImage(
+        imageUrl: String,
+        allowed: () -> Boolean,
+        onDownloadDeferred: () -> Unit = {},
+        consume: suspend (File?) -> Unit
+    ) {
         val url = imageUrl.trim()
         val target = File(cacheDir, "${sha256(url)}.img")
         var acquired = false
@@ -68,12 +86,15 @@ internal class ImageSearchProcessor(
                     val cached = cache.acquire(target)
                     acquired = true
                     if (cached) target else downloadSlots.withPermit {
-                        if (!allowed()) return
+                        if (!allowed()) {
+                            onDownloadDeferred()
+                            return
+                        }
                         download(url, target, allowed)
                     }
                 }
             }
-            consume(file)
+            if (file == null && !allowed()) onDownloadDeferred() else consume(file)
         } finally {
             if (acquired) cache.release(target, maxCacheBytesProvider())
         }
@@ -87,6 +108,7 @@ internal class ImageSearchProcessor(
         val tmp = File(cacheDir, "${target.name}.tmp")
         for (attempt in 1..MAX_DOWNLOAD_ATTEMPTS) {
             if (!allowed()) return@withContext null
+            val digest = MessageDigest.getInstance("SHA-256")
             var shouldRetry = false
             try {
                 val request = Request.Builder().url(cleanUrl).get().build()
@@ -114,6 +136,7 @@ internal class ImageSearchProcessor(
                                         tmp.delete()
                                         return@withContext null
                                     }
+                                    digest.update(buffer, 0, read)
                                     output.write(buffer, 0, read)
                                 }
                             }
@@ -126,7 +149,7 @@ internal class ImageSearchProcessor(
                         return@withContext null
                     }
                     if (!tmp.renameTo(target)) throw IOException("Cannot publish image")
-                    cache.published(target, maxCacheBytesProvider())
+                    cache.published(target, maxCacheBytesProvider(), hex(digest.digest()))
                     return@withContext target
                 }
             } catch (e: IOException) {
@@ -147,22 +170,27 @@ internal class ImageSearchProcessor(
         null
     }
 
-    suspend fun extractOcrText(imageFile: File): String? {
-        val ocrBitmap = withContext(Dispatchers.Default) {
-            decodeSampledBitmap(imageFile, maxDimension = 1024)
-        } ?: return null
+    fun cachedOcrText(imageFile: File): String? = recentOcr.getIfCompleted(cache.contentId(imageFile))
 
-        return try {
-            runOcr(ocrBitmap)
-        } finally {
-            if (!ocrBitmap.isRecycled) {
-                ocrBitmap.recycle()
+    suspend fun extractOcrText(imageFile: File): String? =
+        recentOcr.getOrCompute(cache.contentId(imageFile)) {
+            val bitmap = withContext(Dispatchers.Default) {
+                decodeSampledBitmap(imageFile)
+            } ?: return@getOrCompute null
+            try {
+                runOcr(bitmap)
+            } finally {
+                bitmap.recycle()
             }
         }
-    }
 
-    suspend fun encodeVisionBytes(imageFile: File): ByteArray? = withContext(Dispatchers.Default) {
-        val bitmap = decodeSampledBitmap(imageFile, maxDimension = 512) ?: return@withContext null
+    suspend fun embedImage(imageFile: File, infer: suspend (ByteArray) -> FloatArray?): FloatArray? =
+        recentVisual.getOrCompute(cache.contentId(imageFile)) {
+            encodeVisionBytes(imageFile)?.let { infer(it) }
+        }
+
+    private suspend fun encodeVisionBytes(imageFile: File): ByteArray? = withContext(Dispatchers.Default) {
+        val bitmap = decodeSampledBitmap(imageFile, visionSize = 512) ?: return@withContext null
         try {
             val out = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
@@ -176,7 +204,11 @@ internal class ImageSearchProcessor(
 
     fun getCacheSizeBytes(): Long = cache.sizeBytes
 
-    fun clearCache(): Long = cache.clear()
+    fun clearCache(): Long {
+        recentOcr.clear()
+        recentVisual.clear()
+        return cache.clear()
+    }
 
     fun trimCacheIfNeeded(): Long = cache.trim(maxCacheBytesProvider())
 
@@ -196,17 +228,15 @@ internal class ImageSearchProcessor(
             }
     }
 
-    private fun decodeSampledBitmap(file: File, maxDimension: Int): Bitmap? {
+    private fun decodeSampledBitmap(file: File, visionSize: Int? = null): Bitmap? {
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
 
+            val maxDimension = visionSize ?: ocrLongSide(bounds.outWidth, bounds.outHeight)
             var sampleSize = 1
-            while (
-                bounds.outWidth / sampleSize > maxDimension * 2 ||
-                bounds.outHeight / sampleSize > maxDimension * 2
-            ) {
+            while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize >= maxDimension * 2) {
                 sampleSize *= 2
             }
 
@@ -236,13 +266,14 @@ internal class ImageSearchProcessor(
     }
 
     private fun sha256(value: String): String {
-        val bytes = MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
-        return buildString(bytes.size * 2) {
-            for (b in bytes) {
-                val hex = (b.toInt() and 0xFF).toString(16)
-                if (hex.length == 1) append('0')
-                append(hex)
-            }
+        return hex(MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8)))
+    }
+
+    private fun hex(bytes: ByteArray) = buildString(bytes.size * 2) {
+        val digits = "0123456789abcdef"
+        for (b in bytes) {
+            append(digits[(b.toInt() and 255) ushr 4])
+            append(digits[b.toInt() and 15])
         }
     }
 

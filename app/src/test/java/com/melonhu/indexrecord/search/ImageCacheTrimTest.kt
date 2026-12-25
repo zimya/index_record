@@ -56,7 +56,8 @@ class ImageCacheTrimTest {
         val image = File(dir, "new.img")
         assertFalse(cache.acquire(image))
         image.writeBytes(ByteArray(80))
-        cache.published(image, 80)
+        cache.published(image, 80, "identical bytes")
+        assertEquals("identical bytes", cache.contentId(image))
         assertFalse(old.exists())
         assertTrue(cache.acquire(image))
         assertEquals(80L, cache.sizeBytes)
@@ -65,6 +66,7 @@ class ImageCacheTrimTest {
         assertTrue(image.exists())
         cache.release(image, 80)
         assertFalse(image.exists())
+        assertEquals(image.name, cache.contentId(image))
         assertEquals(0L, cache.sizeBytes)
     }
 

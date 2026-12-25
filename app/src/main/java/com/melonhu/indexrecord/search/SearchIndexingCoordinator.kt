@@ -31,7 +31,19 @@ import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
+// Keep the two high-volume queues moving when Gemma also needs the CPU.
+// A GPU backend can process visual embeddings concurrently.
+internal fun deferCpuVision(
+    mode: TextIndexMode,
+    backendMode: SemanticBackendMode,
+    activeBackend: String,
+    textRunning: Boolean,
+    downloadRunning: Boolean
+) = mode.isFast && (textRunning || downloadRunning) &&
+    (backendMode == SemanticBackendMode.CPU_ONLY || activeBackend == EmbeddingModelManager.BACKEND_CPU)
+
 internal data class SearchIndexingState(
+    val textMode: TextIndexMode = TextIndexMode.QUALITY,
     val isPaused: Boolean = false,
     val autoIndexMode: SemanticAutoIndexMode = SemanticAutoIndexMode.OFF,
     val isCharging: Boolean = false,
@@ -43,6 +55,7 @@ internal data class SearchIndexingState(
     val isTextRunning: Boolean = false,
     val isDownloadRunning: Boolean = false,
     val isImageVecRunning: Boolean = false,
+    val isCpuVisionDeferred: Boolean = false,
     val isBackfilling: Boolean = false,
     val activeBackend: String = EmbeddingModelManager.BACKEND_UNINITIALIZED,
 
@@ -59,8 +72,10 @@ internal data class SearchIndexingState(
     val totalDownloadCount: Int = 0,
     val doneOcrCount: Int = 0,
     val pendingOcrCount: Int = 0,
+    val pendingImageCount: Int = maxOf(pendingDownloadCount, pendingOcrCount),
+    val failedImageCount: Int = maxOf(failedDownloadCount, totalDownloadCount - pendingImageCount - doneOcrCount),
 
-    // 3. 图片语义（等文本语义跑完后再跑）
+    // 3. 图片语义（与 BGE 文本并行，与 Gemma 文本共用引擎）
     val pendingImageVecCount: Int = 0,
     val doneImageVecCount: Int = 0,
     val failedImageVecCount: Int = 0,
@@ -73,6 +88,8 @@ internal data class SearchIndexingState(
     val isModelReady: Boolean
         get() = modelDownloadState.status == ModelDownloadStatus.READY
 
+    val isTextModelReady: Boolean get() = textMode.isFast || isModelReady
+
     val isModelDownloading: Boolean
         get() = modelDownloadState.status == ModelDownloadStatus.DOWNLOADING ||
             modelDownloadState.status == ModelDownloadStatus.VERIFYING
@@ -84,10 +101,7 @@ internal data class SearchIndexingState(
     val textProgress: Float
         get() = if (totalTextCount == 0) 1f else ((doneTextCount + failedTextCount).toFloat() / totalTextCount).coerceIn(0f, 1f)
 
-    // A queued download also has pending OCR. Count each image just once, through OCR.
-    val pendingImageCount: Int get() = maxOf(pendingDownloadCount, pendingOcrCount)
     val finishedImageCount: Int get() = totalDownloadCount - pendingImageCount
-    val failedImageCount: Int get() = maxOf(failedDownloadCount, finishedImageCount - doneOcrCount)
 
     val downloadProgress: Float
         get() = if (totalDownloadCount == 0) 1f else (finishedImageCount.toFloat() / totalDownloadCount).coerceIn(0f, 1f)
@@ -96,30 +110,20 @@ internal data class SearchIndexingState(
         get() = if (totalImageVecCount == 0) 1f else ((doneImageVecCount + failedImageVecCount).toFloat() / totalImageVecCount).coerceIn(0f, 1f)
 
     val pendingTotalCount: Int
-        get() = if (isModelReady) {
-            pendingTextCount + pendingImageCount + pendingImageVecCount
-        } else {
-            pendingImageCount
-        }
+        get() = pendingImageCount + (if (isTextModelReady) pendingTextCount else 0) +
+            (if (isModelReady) pendingImageVecCount else 0)
 
     val overallProgressPercent: Float
         get() {
-            if (!isModelReady) {
-                if (isModelDownloading) {
-                    return (modelDownloadState.progress * 100f).coerceIn(0f, 100f)
-                }
-                return if (totalDownloadCount == 0) 100f else (downloadProgress * 100f).coerceIn(0f, 100f)
-            }
-            val total = totalTextCount + totalDownloadCount + totalImageVecCount
+            if (!isTextModelReady && isModelDownloading) return modelDownloadState.progress * 100f
+            val total = totalDownloadCount + (if (isTextModelReady) totalTextCount else 0) +
+                (if (isModelReady) totalImageVecCount else 0)
             if (total == 0) return 100f
-            val completed = (doneTextCount + failedTextCount) +
-                finishedImageCount +
-                (doneImageVecCount + failedImageVecCount)
-            return (completed.toFloat() * 100f / total.toFloat()).coerceIn(0f, 100f)
+            return ((total - pendingTotalCount) * 100f / total).coerceIn(0f, 100f)
         }
 
     val isWaitingForTextBeforeImageVec: Boolean
-        get() = isModelReady && pendingTextCount > 0 && pendingImageVecCount > 0 && !isImageVecRunning
+        get() = !textMode.isFast && isModelReady && pendingTextCount > 0 && pendingImageVecCount > 0 && !isImageVecRunning
 
     val isSemanticAutoAllowed: Boolean
         get() = autoIndexMode.allowsAutoIndexing(isCharging)
@@ -128,7 +132,7 @@ internal data class SearchIndexingState(
         get() = !isPaused && (isSemanticAutoAllowed || isManualSemanticIndexing)
 
     val hasPendingSemanticWork: Boolean
-        get() = isModelReady && (pendingTextCount > 0 || pendingImageVecCount > 0)
+        get() = (isTextModelReady && pendingTextCount > 0) || (isModelReady && pendingImageVecCount > 0)
 
     val isSemanticWaitingForPolicy: Boolean
         get() = hasPendingSemanticWork && !isPaused && !isSemanticAutoAllowed && !isManualSemanticIndexing
@@ -161,12 +165,16 @@ internal class SearchIndexingCoordinator(
     private val imageAutoIndexModeFlow: StateFlow<ImageAutoIndexMode> = RecordSettings.imageAutoIndexMode,
     private val isWifiConnectedFlow: StateFlow<Boolean> = MutableStateFlow(false),
     private val backendModeFlow: StateFlow<SemanticBackendMode> = RecordSettings.semanticBackendMode,
+    internal val textModeFlow: StateFlow<TextIndexMode> = RecordSettings.textIndexMode,
     private val imageCacheLimitBytesFlow: StateFlow<Long> = RecordSettings.imageCacheLimitBytes
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val backfillChannel = Channel<Unit>(Channel.CONFLATED)
     private val gpuWakeChannel = Channel<Unit>(Channel.CONFLATED)
+    private val fastWakeChannel = Channel<Unit>(Channel.CONFLATED)
+    private val gemmaReady get() = modelManager.downloadState.value.status == ModelDownloadStatus.READY
+    private val textMode get() = textModeFlow.value
     private val downloadWakeChannel = Channel<Unit>(Channel.CONFLATED)
 
     private val _isPaused = MutableStateFlow(false)
@@ -177,10 +185,14 @@ internal class SearchIndexingCoordinator(
 
     private val isBackfillingFlag = AtomicBoolean(false)
     private val isTextRunningFlag = AtomicBoolean(false)
+    private val isFastRunningFlag = AtomicBoolean(false)
     private val isImageVecRunningFlag = AtomicBoolean(false)
     private val isDownloadRunningFlag = AtomicBoolean(false)
 
-    private val vectorWriter = SearchVectorWriter(ftsStore, vectorStore)
+    internal val fastEncoder = FastTextEncoder(context.assets) { textMode.isFast }
+    internal val vectorWriter = SearchVectorWriter(
+        ftsStore, vectorStore, File(context.filesDir, VectorIndexStore.FAST_INDEX_FILENAME)
+    )
     private val progressUpdates = Channel<Unit>(Channel.CONFLATED)
     private val ocrSemaphore = Semaphore(OCR_CONCURRENCY)
 
@@ -206,7 +218,7 @@ internal class SearchIndexingCoordinator(
                     )
                 }
                 if (dlState.status == ModelDownloadStatus.READY && canRunSemanticIndexing()) {
-                    gpuWakeChannel.trySend(Unit)
+                    wakeSemanticWorkers()
                 }
             }
         }
@@ -215,7 +227,7 @@ internal class SearchIndexingCoordinator(
                 _manualSemanticIndexing.value = false
                 refreshCounts()
                 if (canRunSemanticIndexing()) {
-                    gpuWakeChannel.trySend(Unit)
+                    wakeSemanticWorkers()
                 }
             }
         }
@@ -226,7 +238,7 @@ internal class SearchIndexingCoordinator(
                 }
                 refreshCounts()
                 if (canRunSemanticIndexing()) {
-                    gpuWakeChannel.trySend(Unit)
+                    wakeSemanticWorkers()
                 }
             }
         }
@@ -254,6 +266,7 @@ internal class SearchIndexingCoordinator(
             backendModeFlow.drop(1).collect {
                 modelManager.resetIfBackendMismatch()
                 refreshCounts()
+                if (canRunSemanticIndexing()) wakeSemanticWorkers()
             }
         }
         scope.launch {
@@ -268,6 +281,18 @@ internal class SearchIndexingCoordinator(
             }
         }
         scope.launch {
+            textModeFlow.collect { mode ->
+                _state.update { it.copy(lastError = null) }
+                if (!mode.isFast && !gemmaReady) _manualSemanticIndexing.value = false
+                refreshCounts()
+                if (!mode.isFast) fastEncoder.release()
+                if (canRunSemanticIndexing()) wakeSemanticWorkers()
+            }
+        }
+        scope.launch {
+            for (signal in fastWakeChannel) runFastLoop()
+        }
+        scope.launch {
             for (signal in gpuWakeChannel) {
                 runGpuLoop()
             }
@@ -279,8 +304,13 @@ internal class SearchIndexingCoordinator(
         }
     }
 
+    private fun wakeSemanticWorkers() {
+        if (textMode.isFast) fastWakeChannel.trySend(Unit)
+        if (gemmaReady) gpuWakeChannel.trySend(Unit)
+    }
+
     private fun canRunSemanticIndexing(): Boolean {
-        if (_isPaused.value || modelManager.downloadState.value.status != ModelDownloadStatus.READY) return false
+        if (_isPaused.value || (!textMode.isFast && !gemmaReady)) return false
         return autoIndexModeFlow.value.allowsAutoIndexing(isChargingFlow.value) ||
             _manualSemanticIndexing.value
     }
@@ -294,7 +324,7 @@ internal class SearchIndexingCoordinator(
     private fun wakeWorkersIfAllowed() {
         if (_isPaused.value) return
         if (canRunSemanticIndexing()) {
-            gpuWakeChannel.trySend(Unit)
+            wakeSemanticWorkers()
         }
         if (canRunImageDownloadAndOcr()) {
             downloadWakeChannel.trySend(Unit)
@@ -323,11 +353,13 @@ internal class SearchIndexingCoordinator(
     }
 
     fun resume() {
+        _state.update { it.copy(lastError = null) }
         _isPaused.value = false
-        val counts = ftsStore.getIndexingCounts()
+        val counts = ftsStore.getIndexingCounts(textMode)
         if (!autoIndexModeFlow.value.allowsAutoIndexing(isChargingFlow.value) &&
-            modelManager.isModelDownloaded() &&
-            (counts.pendingText > 0 || counts.pendingImageVec > 0)
+            ((textMode.isFast && counts.pendingText > 0) ||
+                (gemmaReady && (counts.pendingText > 0 || counts.pendingImageVec > 0)) ||
+                (isBackfillingFlag.get() && (textMode.isFast || gemmaReady)))
         ) {
             _manualSemanticIndexing.value = true
         }
@@ -342,8 +374,10 @@ internal class SearchIndexingCoordinator(
     }
 
     fun retryFailed() {
+        val mode = textMode
         scope.launch {
-            ftsStore.resetFailedToPending()
+            _state.update { it.copy(lastError = null) }
+            ftsStore.resetFailedToPending(mode)
             refreshCounts()
             wakeWorkersIfAllowed()
         }
@@ -359,7 +393,7 @@ internal class SearchIndexingCoordinator(
     fun startModelDownload() {
         modelManager.startDownload {
             if (canRunSemanticIndexing()) {
-                gpuWakeChannel.trySend(Unit)
+                wakeSemanticWorkers()
             }
         }
     }
@@ -374,7 +408,7 @@ internal class SearchIndexingCoordinator(
 
     fun deleteDownloadedModel() {
         scope.launch {
-            _manualSemanticIndexing.value = false
+            if (!textMode.isFast) _manualSemanticIndexing.value = false
             modelManager.deleteDownloadedModel()
             refreshCounts()
         }
@@ -480,6 +514,7 @@ internal class SearchIndexingCoordinator(
             Log.e(TAG, "Backfill failed", t)
         } finally {
             isBackfillingFlag.set(false)
+            finishManualIfDrained()
             flushVectorsIfIdle()
             refreshCounts()
         }
@@ -510,24 +545,85 @@ internal class SearchIndexingCoordinator(
         ftsStore.markTextChunkMigrationDone()
     }
 
-    /**
-     * Dedicated GPU inference worker:
-     * 1. Runs text semantic embeddings first without waiting for any image download or OCR.
-     * 2. Once all pending text records are embedded, runs image visual embeddings from cached files.
-     */
+    private fun finishManualIfDrained() {
+        if (!_manualSemanticIndexing.value || isBackfillingFlag.get()) return
+        val remaining = ftsStore.getIndexingCounts(textMode)
+        if (remaining.pendingText == 0 && (!gemmaReady || remaining.pendingImageVec == 0)) {
+            _manualSemanticIndexing.value = false
+        }
+    }
+
+    private suspend fun indexText(mode: TextIndexMode) {
+        val box = store.boxFor(UniversalRecord::class.java)
+        runTextPipeline(
+            batchSize = if (mode.isFast) 16 else TEXT_INFERENCE_BATCH,
+            allowed = { textMode == mode && canRunSemanticIndexing() },
+            nextPage = { before -> ftsStore.nextTextPage(before, TEXT_PAGE_SIZE, mode) },
+            prepare = { page ->
+                val records = box.get(page.keys.toList()).associateBy { it.id }
+                val docs = page.map { (id, hash) ->
+                    val record = records[id] ?: return@map TextIndexDocument(id, hash, "", "")
+                    val metadata = PlatformMetadataAdapters(record.extraMetadata, record.platform)
+                    val body = buildSearchableBody(record, metadata)
+                    val chunks = if (mode.isFast) TextChunker.chunk(body, overlap = 32) else TextChunker.chunk(body)
+                    TextIndexDocument(id, hash, recordDisplayTitle(record, metadata), body, chunks)
+                }
+                val tasks = ftsStore.prepareTextPage(docs, mode)
+                if (mode.isFast) tasks.sortedBy { it.input.text.length + it.input.title.length } else tasks
+            },
+            infer = if (mode.isFast) fastEncoder::embedDocuments else modelManager::embedDocuments,
+            persist = { results ->
+                vectorWriter.writeText(results, mode)
+                progressUpdates.trySend(Unit)
+            }
+        )
+    }
+
+    private suspend fun runFastLoop() {
+        if (!textMode.isFast || !canRunSemanticIndexing()) return
+        try {
+            while (textMode.isFast && canRunSemanticIndexing() &&
+                ftsStore.nextPendingTextRecordIds(1, TextIndexMode.FAST).isNotEmpty()
+            ) {
+                isFastRunningFlag.set(true)
+                refreshCounts()
+                indexText(TextIndexMode.FAST)
+            }
+            finishManualIfDrained()
+        } catch (t: Throwable) {
+            Log.e(TAG, "BGE indexing failed", t)
+            fastEncoder.release()
+            if (textMode.isFast) {
+                _manualSemanticIndexing.value = false
+                _state.update { it.copy(lastError = "BGE · ${t.message ?: t.javaClass.simpleName}") }
+            }
+        } finally {
+            isFastRunningFlag.set(false)
+            wakeVisionIfAllowed()
+            flushVectorsIfIdle()
+            refreshCounts()
+        }
+    }
+
+    // BGE uses CPU independently. Only Gemma text must serialize with visual embeddings.
+    private fun qualityTextPending() = !textMode.isFast && ftsStore.nextPendingTextRecordIds(1).isNotEmpty()
+
+    private fun cpuVisionDeferred() = deferCpuVision(
+        textMode, backendModeFlow.value, modelManager.activeBackend,
+        isFastRunningFlag.get(), isDownloadRunningFlag.get()
+    )
+
+    private fun wakeVisionIfAllowed() {
+        if (gemmaReady && canRunSemanticIndexing() && !isTextRunningFlag.get() && !cpuVisionDeferred()) {
+            gpuWakeChannel.trySend(Unit)
+        }
+    }
+
     private suspend fun runGpuLoop() {
         try {
-            if (!canRunSemanticIndexing()) {
-                return
-            }
-            if (!modelManager.isModelDownloaded()) {
-                _manualSemanticIndexing.value = false
-                return
-            }
-            if (ftsStore.nextPendingTextRecordIds(1).isEmpty() && ftsStore.nextPendingVectorImages(1).isEmpty()) {
-                if (_manualSemanticIndexing.value && ftsStore.getIndexingCounts().pendingImageVec == 0) {
-                    _manualSemanticIndexing.value = false
-                }
+            if (!canRunSemanticIndexing() || !gemmaReady || cpuVisionDeferred()) return
+            if (!qualityTextPending() && ftsStore.nextPendingVectorImages(1).isEmpty()) {
+                finishManualIfDrained()
                 return
             }
 
@@ -537,38 +633,17 @@ internal class SearchIndexingCoordinator(
                 it.copy(
                     isModelInitializing = false,
                     activeBackend = modelManager.activeBackend,
-                    lastError = if (!modelReady) modelManager.lastInitError else null
+                    lastError = if (!modelReady) modelManager.lastInitError else if (textMode.isFast) it.lastError else null
                 )
             }
             if (!modelReady || !canRunSemanticIndexing()) return
 
-            val recordBox = store.boxFor(UniversalRecord::class.java)
-            while (canRunSemanticIndexing()) {
-                if (ftsStore.nextPendingTextRecordIds(1).isNotEmpty()) {
+            while (canRunSemanticIndexing() && gemmaReady && !cpuVisionDeferred()) {
+                if (qualityTextPending()) {
                     isTextRunningFlag.set(true)
                     isImageVecRunningFlag.set(false)
                     refreshCounts()
-                    runTextPipeline(
-                        batchSize = TEXT_INFERENCE_BATCH,
-                        allowed = ::canRunSemanticIndexing,
-                        nextPage = { before -> ftsStore.nextTextPage(before, TEXT_PAGE_SIZE) },
-                        prepare = { page ->
-                            val records = recordBox.get(page.keys.toList()).associateBy { it.id }
-                            val docs = page.map { (id, hash) ->
-                                val record = records[id] ?: return@map TextIndexDocument(id, hash, "", "")
-                                val metadata = PlatformMetadataAdapters(record.extraMetadata, record.platform)
-                                TextIndexDocument(
-                                    id, hash, recordDisplayTitle(record, metadata), buildSearchableBody(record, metadata)
-                                )
-                            }
-                            ftsStore.prepareTextPage(docs)
-                        },
-                        infer = modelManager::embedDocuments,
-                        persist = { results ->
-                            vectorWriter.writeText(results)
-                            progressUpdates.trySend(Unit)
-                        }
-                    )
+                    indexText(TextIndexMode.QUALITY)
                     // Recheck the head for records captured while paging through the backlog.
                     continue
                 }
@@ -579,23 +654,26 @@ internal class SearchIndexingCoordinator(
                 isImageVecRunningFlag.set(true)
                 progressUpdates.trySend(Unit)
                 for (task in readyImages) {
-                    if (!canRunSemanticIndexing() || ftsStore.nextPendingTextRecordIds(1).isNotEmpty()) break
-                    imageProcessor.withImage(task.imageUrl, ::canRunSemanticIndexing) { file ->
-                        if (!canRunSemanticIndexing()) return@withImage
-                        val bytes = file?.let { imageProcessor.encodeVisionBytes(it) }
-                        val vector = bytes?.let { modelManager.embedImage(it) }
+                    if (!canRunSemanticIndexing() || !gemmaReady || qualityTextPending() || cpuVisionDeferred()) break
+                    // Re-downloading an evicted file is subject to the same Wi-Fi/manual
+                    // policy as its initial download. Cached images work offline.
+                    imageProcessor.withImage(
+                        task.imageUrl,
+                        allowed = { canRunSemanticIndexing() && canRunImageDownloadAndOcr() },
+                        onDownloadDeferred = {
+                            ftsStore.markImageDownloaded(task.imageId, IndexStatus.PENDING)
+                            if (canRunImageDownloadAndOcr()) downloadWakeChannel.trySend(Unit)
+                        }
+                    ) { file ->
+                        if (!canRunSemanticIndexing() || !gemmaReady) return@withImage
+                        val vector = file?.let { imageProcessor.embedImage(it, modelManager::embedImage) }
                         vectorWriter.writeImage(task.imageId, vector)
                         progressUpdates.trySend(Unit)
                     }
                 }
             }
 
-            if (canRunSemanticIndexing()) {
-                val remaining = ftsStore.getIndexingCounts()
-                if (remaining.pendingText == 0 && remaining.pendingImageVec == 0) {
-                    _manualSemanticIndexing.value = false
-                }
-            }
+            finishManualIfDrained()
         } catch (t: Throwable) {
             Log.e(TAG, "GPU indexing worker error", t)
             _state.update {
@@ -615,8 +693,8 @@ internal class SearchIndexingCoordinator(
     // Downloads may wake the GPU one image at a time. Let the last active worker
     // publish the final snapshot instead of saving after every network response.
     private fun flushVectorsIfIdle() {
-        if (isTextRunningFlag.get() || isImageVecRunningFlag.get() ||
-            isDownloadRunningFlag.get() || isBackfillingFlag.get()
+        if (isTextRunningFlag.get() || isFastRunningFlag.get() ||
+            isImageVecRunningFlag.get() || isDownloadRunningFlag.get() || isBackfillingFlag.get()
         ) return
         runCatching { vectorWriter.flush() }.onFailure { error ->
             Log.e(TAG, "Vector snapshot failed", error)
@@ -635,7 +713,6 @@ internal class SearchIndexingCoordinator(
                 pending = ftsStore::nextPendingDownloadOrOcrImages
             ) { tasks ->
                 imageProcessor.withImage(tasks.first().imageUrl, ::canRunImageDownloadAndOcr) { file ->
-                    if (file == null && !canRunImageDownloadAndOcr()) return@withImage
                     for (task in tasks) {
                         if (file == null || task.downloadStatus != IndexStatus.DONE) {
                             ftsStore.markImageDownloaded(
@@ -645,20 +722,21 @@ internal class SearchIndexingCoordinator(
                     }
                     progressUpdates.trySend(Unit)
                     if (file == null) return@withImage
-                    if (canRunSemanticIndexing() && !isTextRunningFlag.get()) gpuWakeChannel.trySend(Unit)
+                    wakeVisionIfAllowed()
                     val ocrTasks = tasks.filter { it.ocrStatus == IndexStatus.PENDING }
                     if (ocrTasks.isEmpty() || !canRunImageDownloadAndOcr()) return@withImage
-                    ocrSemaphore.withPermit {
-                        if (!canRunImageDownloadAndOcr()) return@withPermit
-                        val text = imageProcessor.extractOcrText(file)
-                        for (task in ocrTasks) {
-                            ftsStore.markImageOcrResult(
-                                task.imageId, task.recordId, text,
-                                if (text == null) IndexStatus.FAILED else IndexStatus.DONE
-                            )
-                        }
-                        progressUpdates.trySend(Unit)
+                    val cached = imageProcessor.cachedOcrText(file)
+                    val text = if (cached != null) cached else ocrSemaphore.withPermit {
+                        if (!canRunImageDownloadAndOcr()) return@withImage
+                        imageProcessor.extractOcrText(file)
                     }
+                    for (task in ocrTasks) {
+                        ftsStore.markImageOcrResult(
+                            task.imageId, task.recordId, text,
+                            if (text == null) IndexStatus.FAILED else IndexStatus.DONE
+                        )
+                    }
+                    progressUpdates.trySend(Unit)
                 }
             }
         } catch (t: Throwable) {
@@ -668,25 +746,26 @@ internal class SearchIndexingCoordinator(
             }
         } finally {
             isDownloadRunningFlag.set(false)
+            wakeVisionIfAllowed()
             flushVectorsIfIdle()
-            val counts = ftsStore.getIndexingCounts()
+            val counts = ftsStore.getIndexingCounts(textMode)
             if (_manualImageIndexing.value && counts.pendingDownload == 0 && counts.pendingOcr == 0) {
                 _manualImageIndexing.value = false
             }
-            if (_manualSemanticIndexing.value && counts.pendingText == 0 && counts.pendingImageVec == 0) {
-                _manualSemanticIndexing.value = false
-            }
+            finishManualIfDrained()
             refreshCounts()
         }
     }
 
     @Synchronized
     private fun refreshCounts() {
-        val counts = ftsStore.getIndexingCounts()
+        val mode = textMode
+        val counts = ftsStore.getIndexingCounts(mode)
         val semanticAllowed = canRunSemanticIndexing()
         val imageAllowed = canRunImageDownloadAndOcr()
         _state.update {
             it.copy(
+                textMode = mode,
                 isPaused = _isPaused.value,
                 autoIndexMode = autoIndexModeFlow.value,
                 isCharging = isChargingFlow.value,
@@ -694,9 +773,10 @@ internal class SearchIndexingCoordinator(
                 imageAutoIndexMode = imageAutoIndexModeFlow.value,
                 isWifiConnected = isWifiConnectedFlow.value,
                 isManualImageIndexing = _manualImageIndexing.value,
-                isTextRunning = semanticAllowed && isTextRunningFlag.get(),
+                isTextRunning = semanticAllowed && (if (mode.isFast) isFastRunningFlag.get() else isTextRunningFlag.get()),
                 isDownloadRunning = imageAllowed && isDownloadRunningFlag.get(),
                 isImageVecRunning = semanticAllowed && isImageVecRunningFlag.get(),
+                isCpuVisionDeferred = semanticAllowed && cpuVisionDeferred(),
                 isBackfilling = !_isPaused.value && isBackfillingFlag.get(),
                 activeBackend = modelManager.activeBackend,
                 pendingTextCount = counts.pendingText,
@@ -709,6 +789,8 @@ internal class SearchIndexingCoordinator(
                 totalDownloadCount = counts.totalImages,
                 doneOcrCount = counts.doneOcr,
                 pendingOcrCount = counts.pendingOcr,
+                pendingImageCount = counts.pendingImages,
+                failedImageCount = counts.failedImages,
                 pendingImageVecCount = counts.pendingImageVec,
                 doneImageVecCount = counts.doneImageVec,
                 failedImageVecCount = counts.failedImageVec,
@@ -752,6 +834,7 @@ internal class SearchIndexingCoordinator(
             imageAutoIndexModeFlow: StateFlow<ImageAutoIndexMode> = RecordSettings.imageAutoIndexMode,
             isWifiConnectedFlow: StateFlow<Boolean> = MutableStateFlow(false),
             backendModeFlow: StateFlow<SemanticBackendMode> = RecordSettings.semanticBackendMode,
+            textModeFlow: StateFlow<TextIndexMode> = RecordSettings.textIndexMode,
             imageCacheLimitBytesFlow: StateFlow<Long> = RecordSettings.imageCacheLimitBytes
         ): SearchIndexingCoordinator {
             val appCtx = context.applicationContext
@@ -769,6 +852,7 @@ internal class SearchIndexingCoordinator(
                 imageAutoIndexModeFlow = imageAutoIndexModeFlow,
                 isWifiConnectedFlow = isWifiConnectedFlow,
                 backendModeFlow = backendModeFlow,
+                textModeFlow = textModeFlow,
                 imageCacheLimitBytesFlow = imageCacheLimitBytesFlow
             )
         }

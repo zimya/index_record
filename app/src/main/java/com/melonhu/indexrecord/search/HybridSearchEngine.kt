@@ -4,9 +4,13 @@ import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.bodyPlainText
 import io.objectbox.BoxStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 internal enum class SearchMatchSource {
@@ -170,7 +174,9 @@ internal object RrfFusion {
 
 internal class HybridSearchEngine(
     private val ftsStore: SearchFtsStore,
-    private val vectorStore: VectorIndexStore,
+    private val vectorWriter: SearchVectorWriter,
+    private val fastEncoder: FastTextEncoder,
+    private val textModeFlow: StateFlow<TextIndexMode>,
     private val modelManager: EmbeddingModelManager,
     private val store: BoxStore = ObjectBox.store
 ) {
@@ -206,81 +212,72 @@ internal class HybridSearchEngine(
                 if (runOcrExact) ftsStore.searchOcrExact(trimmed, routeLimit, filter) else emptyList()
             }
 
-            // Route B: Semantic & Visual top-K via EmbeddingGemma 2 + USearch
-            var semanticError: String? = null
-            val vectorDeferred = async {
-                if (!filter.hasSemanticSource) {
-                    null
-                } else if (!modelManager.isModelDownloaded()) {
-                    if (!runTextExact && !runOcrExact) {
-                        semanticError = MODEL_NOT_DOWNLOADED_ERROR
-                    }
-                    null
-                } else if (vectorStore.size() == 0L) {
-                    null
-                } else {
-                    val queryVec = modelManager.embedQuery(trimmed)
-                    if (queryVec == null) {
-                        semanticError = modelManager.lastError ?: "语义向量模型未就绪"
+            // Capture one model/namespace pair for the whole query, including metadata filtering.
+            val mode = textModeFlow.value
+            val gemmaReady = modelManager.downloadState.value.status == ModelDownloadStatus.READY
+            val fastText = mode.isFast && runTextSemantic
+            var semanticError: String? = if (
+                filter.hasSemanticSource && !gemmaReady && !fastText && !runTextExact && !runOcrExact
+            ) MODEL_NOT_DOWNLOADED_ERROR else null
+
+            val imageReady = runImageVisual && gemmaReady && ftsStore.getIndexingCounts(mode).doneImageVec > 0
+            val gemma = async {
+                if ((imageReady || (runTextSemantic && !mode.isFast && gemmaReady)) &&
+                    vectorWriter.store(TextIndexMode.QUALITY).size() > 0L
+                ) modelManager.embedQuery(trimmed) else null
+            }
+            val textDeferred = async {
+                if (!runTextSemantic || (!mode.isFast && !gemmaReady)) return@async null
+                val index = vectorWriter.store(mode)
+                if (index.size() == 0L) return@async null
+                val queryVec = if (mode.isFast) {
+                    try {
+                        fastEncoder.embedQuery(trimmed) ?: return@async null
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        semanticError = e.message ?: e.javaClass.simpleName
                         return@async null
                     }
-                    val textAggregated = if (runTextSemantic) {
-                        val chunkLimit = routeLimit * TEXT_CHUNK_OVERSAMPLE
-                        val rawTextHits = if (filter.hasMetadataFilter) {
-                            val candidateKeys = ftsStore.getMatchingTextVectorKeys(filter)
-                            if (candidateKeys.isNotEmpty()) {
-                                vectorStore.searchTextInKeys(queryVec, candidateKeys, chunkLimit)
-                                    .filter { it.similarity >= MIN_SEMANTIC_SIMILARITY }
-                            } else emptyList()
-                        } else {
-                            vectorStore.searchTextTopK(queryVec, chunkLimit)
-                                .filter { it.similarity >= MIN_SEMANTIC_SIMILARITY }
-                        }
-                        if (rawTextHits.isNotEmpty()) {
-                            val chunkIds = rawTextHits.filter { it.isChunk }.map { it.id }
-                            val chunkInfoMap = ftsStore.getTextChunkInfoByIds(chunkIds)
-                            aggregateTextHits(rawTextHits, chunkInfoMap, routeLimit)
-                        } else {
-                            AggregatedTextHits(emptyList(), emptyMap())
-                        }
-                    } else {
-                        AggregatedTextHits(emptyList(), emptyMap())
-                    }
-
-                    val resolvedImgHits = if (runImageVisual) {
-                        val imgHits = if (filter.hasMetadataFilter) {
-                            val candidateImgIds = ftsStore.getMatchingImageIds(filter)
-                            if (candidateImgIds.isNotEmpty()) {
-                                vectorStore.searchImageInKeys(queryVec, candidateImgIds.toLongArray(), routeLimit)
-                                    .filter { it.similarity >= MIN_VISUAL_SIMILARITY }
-                            } else emptyList()
-                        } else {
-                            vectorStore.searchImageTopK(queryVec, routeLimit)
-                                .filter { it.similarity >= MIN_VISUAL_SIMILARITY }
-                        }
-                        if (imgHits.isNotEmpty()) {
-                            val imgInfoMap = ftsStore.getImageInfoByIds(imgHits.map { it.id })
-                            imgHits.mapNotNull { hit ->
-                                val info = imgInfoMap[hit.id] ?: return@mapNotNull null
-                                info to hit.similarity
-                            }
-                        } else emptyList()
-                    } else emptyList()
-
-                    Triple(textAggregated.hits, textAggregated.bestChunksByRecord, resolvedImgHits)
-                }
+                } else gemma.await() ?: return@async null
+                val chunkLimit = routeLimit * TEXT_CHUNK_OVERSAMPLE
+                val rawHits = when {
+                    mode.isFast -> searchFastText(index, queryVec, filter, chunkLimit)
+                    filter.hasMetadataFilter ->
+                        index.searchTextInKeys(queryVec, ftsStore.getMatchingTextVectorKeys(filter), chunkLimit)
+                    else -> index.searchTextTopK(queryVec, chunkLimit)
+                }.filter { it.similarity >= mode.minSimilarity }
+                val chunkIds = rawHits.filter { it.isChunk }.map { it.id }
+                aggregateTextHits(rawHits, ftsStore.getTextChunkInfoByIds(chunkIds, mode), routeLimit)
+            }
+            val imagesDeferred = async {
+                if (!imageReady) return@async emptyList()
+                val queryVec = gemma.await() ?: return@async emptyList()
+                val index = vectorWriter.store(TextIndexMode.QUALITY)
+                val hits = if (filter.hasMetadataFilter) {
+                    index.searchImageInKeys(queryVec, ftsStore.getMatchingImageIds(filter).toLongArray(), routeLimit)
+                } else {
+                    index.searchImageTopK(queryVec, routeLimit)
+                }.filter { it.similarity >= MIN_VISUAL_SIMILARITY }
+                val info = ftsStore.getImageInfoByIds(hits.map { it.id })
+                hits.mapNotNull { hit -> info[hit.id]?.let { it to hit.similarity } }
             }
 
             val textExact = textExactDeferred.await()
             val ocrExact = ocrExactDeferred.await()
-            val vectorTriple = vectorDeferred.await()
-            val bestChunksByRecord = vectorTriple?.second.orEmpty()
+            val semantic = textDeferred.await()
+            val visual = imagesDeferred.await()
+            val usedVectors = semantic != null || gemma.await() != null
+            if (!usedVectors && gemmaReady && (imageReady || (runTextSemantic && !mode.isFast))) {
+                semanticError = semanticError ?: modelManager.lastError
+            }
+            val bestChunksByRecord = semantic?.bestChunksByRecord.orEmpty()
 
             val fused = RrfFusion.fuse(
                 textExactRecordIds = textExact.map { it.recordId },
                 ocrExactHits = ocrExact,
-                textSemanticHits = vectorTriple?.first.orEmpty(),
-                imageVisualHits = vectorTriple?.third.orEmpty()
+                textSemanticHits = semantic?.hits.orEmpty(),
+                imageVisualHits = visual
             ).take(effectiveLimit)
 
             if (fused.isEmpty()) {
@@ -288,7 +285,7 @@ internal class HybridSearchEngine(
                     query = trimmed,
                     highlightTerms = terms,
                     results = emptyList(),
-                    usedVectorSearch = vectorTriple != null,
+                    usedVectorSearch = usedVectors,
                     errorMessage = semanticError
                 )
             }
@@ -344,9 +341,38 @@ internal class HybridSearchEngine(
                 query = trimmed,
                 highlightTerms = terms,
                 results = items,
-                usedVectorSearch = vectorTriple != null
+                usedVectorSearch = usedVectors
             )
         }
+    }
+
+    private suspend fun searchFastText(
+        index: VectorIndexStore,
+        query: FloatArray,
+        filter: SearchFilter,
+        limit: Int
+    ): List<TextVectorHit> {
+        if (!filter.hasMetadataFilter) {
+            val hits = index.searchTextTopK(query, limit)
+            if (hits.any { it.similarity >= TextIndexMode.FAST.minSimilarity }) return hits
+            // Avoid full linear scans on very large archives when an unmatched query misses the threshold.
+            if (index.size() > FAST_EXACT_FALLBACK_MAX_VECTORS) return hits
+        }
+        // HNSW may miss an isolated document in a very repetitive collection. Use the
+        // same bounded exact search as metadata filters when no approximate hit qualifies.
+        var best = emptyList<TextVectorHit>()
+        var afterId = 0L
+        val pageSize = 4096
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val keys = ftsStore.fastTextKeyPage(filter, afterId, pageSize)
+            if (keys.isEmpty()) break
+            val page = index.searchTextInKeys(query, keys, limit)
+            best = (best + page).sortedByDescending { it.similarity }.take(limit)
+            if (keys.size < pageSize) break
+            afterId = VectorIndexStore.extractId(keys.last())
+        }
+        return best
     }
 
     private fun extractSemanticSnippet(
@@ -399,8 +425,8 @@ internal class HybridSearchEngine(
         private const val TEXT_CHUNK_OVERSAMPLE = 4
         private const val DEFAULT_RESULT_LIMIT = 60
         private const val SEMANTIC_SNIPPET_MAX_CHARS = 140
-        private const val MIN_SEMANTIC_SIMILARITY = 0.20f
         private const val MIN_VISUAL_SIMILARITY = 0.18f
+        private const val FAST_EXACT_FALLBACK_MAX_VECTORS = 50_000L
 
         internal fun aggregateTextHits(
             rawHits: List<TextVectorHit>,

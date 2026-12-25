@@ -5,6 +5,8 @@ import java.io.File
 /** Keep LRU order and byte counts in memory. Only startup enumerates the cache directory. */
 internal class ImageDiskCache(directory: File) {
     private val entries = LinkedHashMap<File, Long>()
+    // Content hashes are recorded while streaming. Older files can still reuse their URL key.
+    private val contentIds = HashMap<File, String>()
     private val readers = HashMap<File, Int>()
     private val deleteOnRelease = HashSet<File>()
 
@@ -28,6 +30,7 @@ internal class ImageDiskCache(directory: File) {
             entries[file] = length
             length
         } else {
+            contentIds.remove(file)
             0L
         }
         sizeBytes += next - prev
@@ -54,7 +57,11 @@ internal class ImageDiskCache(directory: File) {
     }
 
     @Synchronized
-    fun published(file: File, limit: Long) {
+    fun contentId(file: File) = contentIds[file] ?: file.name
+
+    @Synchronized
+    fun published(file: File, limit: Long, contentId: String = file.name) {
+        contentIds[file] = contentId
         track(file, file.length())
         trim(limit)
     }
@@ -91,6 +98,7 @@ internal class ImageDiskCache(directory: File) {
             if (file in readers) continue
             if (file.delete() || !file.exists()) {
                 sizeBytes -= length
+                contentIds.remove(file)
                 iterator.remove()
             }
         }

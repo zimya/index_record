@@ -22,8 +22,11 @@ internal suspend fun runImagePipeline(
         for (group in next.groupBy { it.imageUrl }.values) {
             group.forEach { inFlight.add(it.imageId) }
             launch {
-                if (allowed()) process(group)
-                finished.send(group)
+                try {
+                    if (allowed()) process(group)
+                } finally {
+                    finished.trySend(group)
+                }
             }
         }
         if (inFlight.isEmpty()) break

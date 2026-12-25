@@ -89,7 +89,9 @@ internal object SearchRuntime {
                 )
                 val eng = HybridSearchEngine(
                     ftsStore = coord.ftsStore,
-                    vectorStore = coord.vectorStore,
+                    vectorWriter = coord.vectorWriter,
+                    fastEncoder = coord.fastEncoder,
+                    textModeFlow = coord.textModeFlow,
                     modelManager = coord.modelManager,
                     store = ObjectBox.store
                 )

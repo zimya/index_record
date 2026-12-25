@@ -318,6 +318,11 @@ class SearchFtsStoreTest {
         val migratedStore = SearchFtsStore(dbFile.absolutePath)
         try {
             assertFalse(migratedStore.isTextChunkMigrationDone())
+            assertEquals(2, migratedStore.getIndexingCounts().doneText)
+            assertEquals(2, migratedStore.getIndexingCounts(TextIndexMode.FAST).pendingText)
+            assertTrue(migratedStore.fastTextKeyPage(
+                SearchFilter(platforms = setOf("twitter")), afterId = 0, limit = 10
+            ).isEmpty())
 
             val batch = migratedStore.nextLegacyDoneTextRecordIds(0L, 10)
             assertEquals(listOf(1L, 2L), batch)

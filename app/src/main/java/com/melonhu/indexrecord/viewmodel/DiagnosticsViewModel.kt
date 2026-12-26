@@ -33,6 +33,7 @@ internal class DiagnosticsViewModel(application: Application) : AndroidViewModel
 
     private val _state = MutableStateFlow(DiagnosticsUiState())
     val state: StateFlow<DiagnosticsUiState> = _state.asStateFlow()
+    private var refreshJob: kotlinx.coroutines.Job? = null
 
     init {
         refresh()
@@ -40,8 +41,9 @@ internal class DiagnosticsViewModel(application: Application) : AndroidViewModel
 
     fun refresh() {
         val app = getApplication<Application>()
+        refreshJob?.cancel()
         _state.value = _state.value.copy(loading = true)
-        viewModelScope.launch {
+        refreshJob = viewModelScope.launch {
             val loaded = withContext(Dispatchers.IO) {
                 runCatching {
                     val snapshot = DiagnosticsRecorder.snapshot(app)
@@ -75,6 +77,7 @@ internal class DiagnosticsViewModel(application: Application) : AndroidViewModel
 
     fun clearJournal() {
         val app = getApplication<Application>()
+        refreshJob?.cancel()
         viewModelScope.launch {
             withContext(Dispatchers.IO) { runCatching { DiagnosticsRecorder.clear(app) } }
             refresh()

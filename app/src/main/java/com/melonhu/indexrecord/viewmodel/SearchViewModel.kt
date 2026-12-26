@@ -18,6 +18,7 @@ import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
@@ -80,7 +81,7 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
     val availablePlatformsFlow = optionRepository.availablePlatforms
     val availableTypesFlow = optionRepository.availableTypes
 
-    private val _uiState = MutableStateFlow(SearchUiState())
+    private var lastSearchState = SearchUiState()
 
     init {
         SearchRuntime.init(application)
@@ -139,7 +140,7 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
         SearchRuntime.boostForSearchScreen()
     }
 
-    val searchFlow = combine(
+    val searchFlow: StateFlow<SearchUiState> = combine(
         _query.debounce(180L),
         _filter,
         RecordSettings.searchResultLimit,
@@ -148,16 +149,13 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
         Triple(q.trim(), filterState, resultLimit)
     }.flatMapLatest { (trimmedQuery, filterState, resultLimit) ->
         if (trimmedQuery.isEmpty()) {
-            flowOf(
-                SearchUiState(
-                    query = "",
-                    isSearching = false
-                )
-            )
+            val empty = SearchUiState(query = "", isSearching = false)
+            lastSearchState = empty
+            flowOf(empty)
         } else {
             flow {
                 emit(
-                    _uiState.value.copy(
+                    lastSearchState.copy(
                         query = trimmedQuery,
                         isSearching = true,
                         searchError = null
@@ -165,43 +163,35 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
                 )
                 val engine = SearchRuntime.awaitEngine()
                 if (engine == null) {
-                    emit(
-                        SearchUiState(
-                            query = trimmedQuery,
-                            isSearching = false
-                        )
-                    )
+                    val idle = SearchUiState(query = trimmedQuery, isSearching = false)
+                    lastSearchState = idle
+                    emit(idle)
                     return@flow
                 }
-                val output: Result<HybridSearchOutput> = runCatching {
-                    engine.search(trimmedQuery, filter = filterState, limit = resultLimit)
+                val next = try {
+                    val res = engine.search(trimmedQuery, filter = filterState, limit = resultLimit)
+                    SearchUiState(
+                        query = res.query,
+                        isSearching = false,
+                        highlightTerms = res.highlightTerms,
+                        results = res.results,
+                        usedVectorSearch = res.usedVectorSearch,
+                        searchError = if (res.results.isEmpty()) res.errorMessage else null
+                    )
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (err: Throwable) {
+                    SearchUiState(
+                        query = trimmedQuery,
+                        isSearching = false,
+                        searchError = err.message ?: err.javaClass.simpleName
+                    )
                 }
-                output.fold(
-                    onSuccess = { res ->
-                        emit(
-                            SearchUiState(
-                                query = res.query,
-                                isSearching = false,
-                                highlightTerms = res.highlightTerms,
-                                results = res.results,
-                                usedVectorSearch = res.usedVectorSearch,
-                                searchError = if (res.results.isEmpty()) res.errorMessage else null
-                            )
-                        )
-                    },
-                    onFailure = { err ->
-                        emit(
-                            SearchUiState(
-                                query = trimmedQuery,
-                                isSearching = false,
-                                searchError = err.message ?: err.javaClass.simpleName
-                            )
-                        )
-                    }
-                )
+                lastSearchState = next
+                emit(next)
             }
         }
-    }
+    }.stateIn(viewModelScope, kotlinx.coroutines.flow.SharingStarted.WhileSubscribed(5000L), SearchUiState())
 
     fun updateQuery(newQuery: String) {
         _query.value = newQuery

@@ -92,9 +92,15 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _installedTargetPackages = MutableStateFlow<Set<String>>(emptySet())
     val installedTargetPackages: StateFlow<Set<String>> = _installedTargetPackages.asStateFlow()
 
+    private var installedTargetsJob: kotlinx.coroutines.Job? = null
+    @Volatile
+    private var pendingCatalogReload = false
+
     init {
         PluginDiscoveryManager.init(application)
-        PluginRepoClient.cleanupStaleSideloadApks(application)
+        viewModelScope.launch(Dispatchers.IO) {
+            PluginRepoClient.cleanupStaleSideloadApks(application)
+        }
         refreshInstalled()
         viewModelScope.launch {
             PluginDiscoveryManager.plugins.collect {
@@ -109,7 +115,8 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private fun refreshInstalledTargets() {
-        viewModelScope.launch(Dispatchers.IO) {
+        installedTargetsJob?.cancel()
+        installedTargetsJob = viewModelScope.launch(Dispatchers.IO) {
             _installedTargetPackages.value = resolveInstalledTargetPackages()
         }
     }
@@ -157,7 +164,11 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun refreshCatalog() {
-        if (_isLoadingCatalog.value) return
+        if (_isLoadingCatalog.value) {
+            pendingCatalogReload = true
+            return
+        }
+        pendingCatalogReload = false
         _isLoadingCatalog.value = true
         _catalogErrors.value = emptyList()
         viewModelScope.launch(Dispatchers.IO) {
@@ -169,6 +180,9 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                 _installedTargetPackages.value = resolveInstalledTargetPackages()
             } finally {
                 _isLoadingCatalog.value = false
+                if (pendingCatalogReload) {
+                    refreshCatalog()
+                }
             }
         }
     }
@@ -374,8 +388,11 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun dismissSideloadPreview() {
-        _sideloadPreview.value?.apkFile?.delete()
+        val file = _sideloadPreview.value?.apkFile
         _sideloadPreview.value = null
+        if (file != null) {
+            viewModelScope.launch(Dispatchers.IO) { runCatching { file.delete() } }
+        }
     }
 
     fun uninstallPlugin(packageName: String) {
@@ -401,12 +418,12 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         return false
     }
 
-    fun addRepoSource(name: String, url: String) {
+    fun addRepoSource(name: String, url: String): Boolean {
         val trimmedUrl = url.trim()
         val allowedHttp = BuildConfig.DEBUG && trimmedUrl.startsWith("http://")
         if (!trimmedUrl.startsWith("https://") && !allowedHttp) {
             _message.value = "仓库地址必须以 https:// 开头"
-            return
+            return false
         }
         val next = _repoSources.value + PluginRepoSource(
             id = "custom_${UUID.randomUUID().toString().take(8)}",
@@ -418,6 +435,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         _repoSources.value = next
         PluginPreferencesStore.saveRepoSources(next)
         refreshCatalog()
+        return true
     }
 
     fun toggleRepoSource(id: String, enabled: Boolean) {

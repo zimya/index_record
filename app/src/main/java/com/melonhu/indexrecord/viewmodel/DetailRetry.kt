@@ -35,8 +35,7 @@ internal class DetailRetry<T>(private val observe: () -> Flow<Result<T>>) {
     }
 
     fun retry() {
-        if (running.value) return
-        running.value = true
+        if (!running.compareAndSet(expect = false, update = true)) return
         requests.update { it + 1 }
     }
 }

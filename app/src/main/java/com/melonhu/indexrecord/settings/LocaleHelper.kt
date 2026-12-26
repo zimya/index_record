@@ -17,8 +17,18 @@ object LocaleHelper {
     }
 
     fun getLocalizedContext(context: Context, language: AppLanguage): Context {
-        val targetLocale = language.locale ?: getSystemLocale()
+        val targetLocale = language.locale ?: getEffectiveSystemLocale(context)
         return updateResources(context, targetLocale)
+    }
+
+    private fun getEffectiveSystemLocale(context: Context): Locale {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val appLocales = context.getSystemService(LocaleManager::class.java)?.applicationLocales
+            if (appLocales != null && !appLocales.isEmpty) {
+                return appLocales.get(0)
+            }
+        }
+        return getSystemLocale()
     }
 
     fun updateResources(context: Context, targetLocale: Locale): Context {

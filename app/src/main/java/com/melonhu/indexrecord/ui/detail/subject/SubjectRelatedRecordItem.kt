@@ -71,7 +71,10 @@ internal fun SubjectRelatedRecordItem(record: DetailRecord, onClick: () -> Unit)
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.weight(1f, fill = false),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     if (record.authorAvatar.isNotBlank()) {
                         AvatarImage(url = record.authorAvatar, size = 26.dp)
                         Spacer(modifier = Modifier.width(8.dp))
@@ -80,7 +83,9 @@ internal fun SubjectRelatedRecordItem(record: DetailRecord, onClick: () -> Unit)
                         text = displayAuthor(record.authorName),
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (starCount > 0) {
                         Spacer(modifier = Modifier.width(8.dp))

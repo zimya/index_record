@@ -232,7 +232,8 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
         val current = _operationState.value
         if (current.isBusy) return
         if (current is DataBackupOperationState.ReadyToSave) {
-            runCatching { current.staged.file.delete() }
+            val staleFile = current.staged.file
+            viewModelScope.launch(Dispatchers.IO) { runCatching { staleFile.delete() } }
         }
 
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -352,17 +353,24 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
 
     fun importFromUri(uri: Uri) {
         if (_operationState.value.isBusy) return
-        val totalBytes = queryFileSize(uri)
         _operationState.value = DataBackupOperationState.Importing(
             stage = ImportStage.COPYING,
             copiedBytes = 0L,
-            totalBytes = totalBytes
+            totalBytes = 0L
         )
         val reporter = throttledProgress {
             DataBackupOperationState.Importing(stage = ImportStage.IMPORTING, progress = it)
         }
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
+                val totalBytes = queryFileSize(uri)
+                if (totalBytes > 0L) {
+                    _operationState.value = DataBackupOperationState.Importing(
+                        stage = ImportStage.COPYING,
+                        copiedBytes = 0L,
+                        totalBytes = totalBytes
+                    )
+                }
                 val dir = stagingDir()
                 cleanupDirectory(dir)
                 val tempFile = File(dir, "import_${System.nanoTime()}.zip")
@@ -450,7 +458,8 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
         super.onCleared()
         val ready = _operationState.value as? DataBackupOperationState.ReadyToSave
         if (ready != null) {
-            runCatching { ready.staged.file.delete() }
+            val staleFile = ready.staged.file
+            kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { runCatching { staleFile.delete() } }
         }
     }
 

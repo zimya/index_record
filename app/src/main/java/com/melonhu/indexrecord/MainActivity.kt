@@ -43,11 +43,11 @@ class MainActivity : ComponentActivity() {
             val themeColor by settingsViewModel.themeColor.collectAsState()
             val currentLanguage by settingsViewModel.appLanguage.collectAsState()
             val baseContext = LocalContext.current
-            val localizedContext = remember(currentLanguage, baseContext) {
+            val baseConfig = LocalConfiguration.current
+            val localizedContext = remember(currentLanguage, baseContext, baseConfig) {
                 LocaleHelper.getLocalizedContext(baseContext, currentLanguage)
             }
             CompositionLocalProvider(
-                LocalContext provides localizedContext,
                 LocalConfiguration provides localizedContext.resources.configuration,
                 LocalResources provides localizedContext.resources,
                 LocalActivityResultRegistryOwner provides this@MainActivity,

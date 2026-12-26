@@ -49,6 +49,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -481,6 +482,7 @@ fun PluginDetailScreen(
 
             // 3. Declarative Plugin Settings (when present)
             if (plugin.manifest.settings.isNotEmpty()) {
+                val settingsVersion by com.melonhu.indexrecord.plugin.PluginDiscoveryManager.settingsVersion.collectAsState()
                 DetailSectionGroup(title = "采集设置") {
                     plugin.manifest.settings.forEachIndexed { index, setting ->
                         if (index > 0) {
@@ -489,9 +491,9 @@ fun PluginDetailScreen(
                                 color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                             )
                         }
-                        val currentVal = PluginPreferencesStore.getPluginSetting(
-                            plugin.pluginId, setting.key, setting.defaultValue
-                        )
+                        val currentVal = remember(plugin.pluginId, setting.key, settingsVersion) {
+                            PluginPreferencesStore.getPluginSetting(plugin.pluginId, setting.key, setting.defaultValue)
+                        }
                         if (setting.options.isNotEmpty()) {
                             val selectedOpt = setting.options.firstOrNull { it.value == currentVal }
                                 ?: setting.options.first()

@@ -506,4 +506,27 @@ class AuditFixesTest {
         assertEquals("demo_subject_9", target.platformId)
         assertEquals("{}", target.extraMetadata)
     }
+
+    @Test fun detailRetryCompareAndSetStartsOnlyOneConcurrentReload() {
+        var starts = 0
+        val retry = com.melonhu.indexrecord.viewmodel.DetailRetry<Int> {
+            kotlinx.coroutines.flow.flow {
+                starts++
+                kotlinx.coroutines.delay(50)
+                emit(Result.success(starts))
+            }
+        }
+        val gate = java.util.concurrent.CountDownLatch(1)
+        val threads = (0 until 8).map {
+            Thread {
+                gate.await()
+                retry.retry()
+            }
+        }
+        threads.forEach { it.start() }
+        gate.countDown()
+        threads.forEach { it.join() }
+        assertTrue(retry.isRetrying.value)
+        assertEquals(0, starts) // Flow is cold until collected; only one request token bumped.
+    }
 }

@@ -53,7 +53,7 @@
             android:name=".MainActivity"
             android:exported="true"
             android:theme="@style/Theme.Webrecorder"
-            android:configChanges="locale|layoutDirection|orientation|screenSize|screenLayout|keyboardHidden" />
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
 
         <!-- 只切换桌面入口，MainActivity 始终可用。 -->
         <activity-alias

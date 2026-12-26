@@ -54,6 +54,9 @@ object PluginDiscoveryManager {
     private val _plugins = MutableStateFlow<List<InstalledPlugin>>(emptyList())
     val plugins: StateFlow<List<InstalledPlugin>> = _plugins.asStateFlow()
 
+    private val _settingsVersion = MutableStateFlow(0)
+    val settingsVersion: StateFlow<Int> = _settingsVersion.asStateFlow()
+
     private val circuitFailures = ConcurrentHashMap<String, Int>()
     private val lastErrors = ConcurrentHashMap<String, String>()
     private val runtimeStatuses = ConcurrentHashMap<String, PluginRuntimeStatus>()
@@ -396,6 +399,7 @@ object PluginDiscoveryManager {
 
     fun setPluginSetting(pluginId: String, key: String, value: String) {
         PluginPreferencesStore.setPluginSetting(pluginId, key, value)
+        _settingsVersion.value++
         refreshSync()
     }
 

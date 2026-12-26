@@ -47,8 +47,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-private val ROW_TIME_FORMAT = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
-
 @Composable
 internal fun DiagnosticsSettingsScreen(
     onBack: () -> Unit,
@@ -273,7 +271,9 @@ private fun PlatformRow(platform: PlatformFunnel, health: PlatformHealth) {
             Text(
                 text = stringResource(
                     R.string.diagnostics_last_success,
-                    platform.lastSuccessAt?.let { ROW_TIME_FORMAT.format(Date(it)) } ?: "—"
+                    platform.lastSuccessAt?.let {
+                        SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()).format(Date(it))
+                    } ?: "—"
                 ) + " · " + stringResource(
                     R.string.diagnostics_host_version,
                     platform.latestHostVersion?.takeIf { it.isNotBlank() } ?: "—"

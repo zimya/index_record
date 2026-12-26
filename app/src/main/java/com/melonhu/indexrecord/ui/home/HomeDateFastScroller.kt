@@ -43,10 +43,11 @@ internal fun DateFastScroller(
     val density = LocalDensity.current
 
     var heightPx by remember { mutableStateOf(1) }
+    val latestItems by androidx.compose.runtime.rememberUpdatedState(items)
     val seek = androidx.compose.runtime.rememberUpdatedState(onSeek)
-    var isDragging by remember(items.size) { mutableStateOf(false) }
+    var isDragging by remember { mutableStateOf(false) }
     var dragYPx by remember { mutableStateOf(0f) }
-    var hoverIndex by remember(items.size) { mutableStateOf(0) }
+    var hoverIndex by remember { mutableStateOf(0) }
 
     val currentIndex = listState.firstVisibleItemIndex.coerceIn(0, items.lastIndex)
     val thumbFraction = if (items.size <= 1) 0f else currentIndex.toFloat() / (items.size - 1).toFloat()
@@ -57,9 +58,11 @@ internal fun DateFastScroller(
     val bubbleGap = 8.dp            // 气泡离滚动条的距离
 
     fun scrollToY(y: Float) {
+        val currentItems = latestItems
+        if (currentItems.isEmpty()) return
         val safeY = y.coerceIn(0f, heightPx.toFloat())
         val fraction = if (heightPx <= 1) 0f else safeY / heightPx.toFloat()
-        val idx = ((items.size - 1) * fraction).roundToInt().coerceIn(0, items.lastIndex)
+        val idx = ((currentItems.size - 1) * fraction).roundToInt().coerceIn(0, currentItems.lastIndex)
         hoverIndex = idx
         dragYPx = safeY
         scope.launch {
@@ -77,7 +80,7 @@ internal fun DateFastScroller(
                 .fillMaxHeight()
                 .width(trackWidth)
                 .onSizeChanged { heightPx = it.height.coerceAtLeast(1) }
-                .pointerInput(items.size, heightPx) {
+                .pointerInput(heightPx) {
                     detectVerticalDragGestures(
                         onDragStart = {
                             isDragging = true

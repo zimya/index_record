@@ -513,7 +513,7 @@ private fun InstalledPluginsTab(
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        items(plugins, key = { it.pluginId }) { plugin ->
+        items(plugins, key = { it.packageName }) { plugin ->
             InstalledPluginCard(
                 plugin = plugin,
                 installedTargets = installedTargets,
@@ -1041,7 +1041,7 @@ private fun CatalogErrorBanner(
 private fun RepoSourcesDialog(
     sources: List<PluginRepoSource>,
     onDismiss: () -> Unit,
-    onAdd: (String, String) -> Unit,
+    onAdd: (String, String) -> Boolean,
     onToggle: (String, Boolean) -> Unit,
     onRemove: (String) -> Unit
 ) {
@@ -1052,7 +1052,10 @@ private fun RepoSourcesDialog(
         onDismissRequest = onDismiss,
         title = { Text("插件仓库源") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 sources.forEach { source ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1094,8 +1097,7 @@ private fun RepoSourcesDialog(
                 )
                 FilledTonalButton(
                     onClick = {
-                        if (url.isNotBlank()) {
-                            onAdd(name, url)
+                        if (url.isNotBlank() && onAdd(name, url)) {
                             name = ""
                             url = ""
                         }

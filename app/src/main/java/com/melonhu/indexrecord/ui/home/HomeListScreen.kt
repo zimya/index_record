@@ -1,10 +1,5 @@
 package com.melonhu.indexrecord.ui.home
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -134,39 +129,33 @@ internal fun PullToRefreshListScreen(
                     state = listState
                 ) {
                     items(listItems, key = { it.key }) { item ->
-                        AnimatedVisibility(
-                            visible = true,
-                            enter = fadeIn() + expandVertically(),
-                            exit = fadeOut() + shrinkVertically()
-                        ) {
-                            when (item) {
-                                is RecordListItem -> {
-                                    RecordItem(item.record, "") {
-                                        onItemClick(item.record)
-                                    }
+                        when (item) {
+                            is RecordListItem -> {
+                                RecordItem(item.record, "") {
+                                    onItemClick(item.record)
                                 }
-                                is AnswerGroupListItem -> {
-                                    RecordGroupCard(
-                                        platform = item.platform,
-                                        badgeText = item.badgeText,
-                                        groupTitle = item.questionTitle,
-                                        members = item.answers,
-                                        searchQuery = "",
-                                        showStatistics = true,
-                                        onOpenRecord = onItemClick
-                                    )
-                                }
-                                is InterestGroupListItem -> {
-                                    RecordGroupCard(
-                                        platform = item.platform,
-                                        badgeText = item.badgeText,
-                                        groupTitle = item.subjectTitle,
-                                        members = item.interests,
-                                        searchQuery = "",
-                                        showStatistics = false,
-                                        onOpenRecord = onItemClick
-                                    )
-                                }
+                            }
+                            is AnswerGroupListItem -> {
+                                RecordGroupCard(
+                                    platform = item.platform,
+                                    badgeText = item.badgeText,
+                                    groupTitle = item.questionTitle,
+                                    members = item.answers,
+                                    searchQuery = "",
+                                    showStatistics = true,
+                                    onOpenRecord = onItemClick
+                                )
+                            }
+                            is InterestGroupListItem -> {
+                                RecordGroupCard(
+                                    platform = item.platform,
+                                    badgeText = item.badgeText,
+                                    groupTitle = item.subjectTitle,
+                                    members = item.interests,
+                                    searchQuery = "",
+                                    showStatistics = false,
+                                    onOpenRecord = onItemClick
+                                )
                             }
                         }
                     }

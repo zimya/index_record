@@ -20,6 +20,7 @@ internal fun RecordSettingsScreen(
     onBack: () -> Unit
 ) {
     val plugins by PluginDiscoveryManager.plugins.collectAsState()
+    val settingsVersion by PluginDiscoveryManager.settingsVersion.collectAsState()
     val configurable = plugins.filter { it.enabled && it.trustConfirmed && it.manifest.settings.isNotEmpty() }
 
     SettingsSubPageScaffold(
@@ -39,9 +40,9 @@ internal fun RecordSettingsScreen(
         for (plugin in configurable) {
             for (setting in plugin.manifest.settings) {
                 if (setting.options.isEmpty()) continue
-                val current = PluginPreferencesStore.getPluginSetting(
-                    plugin.pluginId, setting.key, setting.defaultValue
-                )
+                val current = androidx.compose.runtime.remember(plugin.pluginId, setting.key, settingsVersion) {
+                    PluginPreferencesStore.getPluginSetting(plugin.pluginId, setting.key, setting.defaultValue)
+                }
                 val selected = setting.options.firstOrNull { it.value == current } ?: setting.options.first()
                 SettingsDropdownRow(
                     title = "${plugin.manifest.name} · ${setting.title.ifBlank { setting.key }}",

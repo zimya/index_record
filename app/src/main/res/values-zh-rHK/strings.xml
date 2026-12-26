@@ -566,6 +566,7 @@
     <string name="plugin_msg_invalid_apk">無效的外掛安裝包: %1$s</string>
     <string name="plugin_msg_root_uninstall_done">%1$s 已透過 Root 靜默解除安裝</string>
     <string name="plugin_msg_lsposed_not_found">找不到 LSPosed 管理員桌面入口，請透過系統通知或撥號盤 *#*#5776733#*#* 開啟</string>
+    <string name="plugin_msg_lsposed_not_found_no_root">非 Root 模式找不到寄生狀態下的 LSPosed 入口，請透過系統通知或撥號盤 *#*#5776733#*#* 開啟</string>
     <string name="plugin_msg_repo_https_required">倉庫位址必須以 https:// 開頭</string>
     <string name="plugin_err_confirm_launch_failed">無法叫起系統安裝確認頁面</string>
     <string name="plugin_err_confirm_intent_null">系統安裝確認意圖為空</string>

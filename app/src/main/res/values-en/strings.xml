@@ -751,6 +751,7 @@
     <string name="plugin_msg_invalid_apk">Invalid plugin APK: %1$s</string>
     <string name="plugin_msg_root_uninstall_done">%1$s silently uninstalled via Root</string>
     <string name="plugin_msg_lsposed_not_found">LSPosed Manager launcher not found. Open it from the notification or dial *#*#5776733#*#*</string>
+    <string name="plugin_msg_lsposed_not_found_no_root">Parasitic LSPosed entry not found in non-Root mode. Open it from the notification or dial *#*#5776733#*#*</string>
     <string name="plugin_msg_repo_https_required">Repository URL must start with https://</string>
     <string name="plugin_err_confirm_launch_failed">Unable to open system install confirmation</string>
     <string name="plugin_err_confirm_intent_null">System install confirmation intent is null</string>

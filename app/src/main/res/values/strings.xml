@@ -681,6 +681,7 @@
     <string name="plugin_msg_invalid_apk">无效的插件安装包: %1$s</string>
     <string name="plugin_msg_root_uninstall_done">%1$s 已通过 Root 静默卸载</string>
     <string name="plugin_msg_lsposed_not_found">未找到 LSPosed 管理器桌面入口，请通过系统通知或拨号盘 *#*#5776733#*#* 打开</string>
+    <string name="plugin_msg_lsposed_not_found_no_root">非 Root 模式未找到寄生状态下的 LSPosed 入口，请通过系统通知或拨号盘 *#*#5776733#*#* 打开</string>
     <string name="plugin_msg_repo_https_required">仓库地址必须以 https:// 开头</string>
     <string name="plugin_err_confirm_launch_failed">无法拉起系统安装确认页</string>
     <string name="plugin_err_confirm_intent_null">系统安装确认意图为空</string>

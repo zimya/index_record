@@ -42,3 +42,4 @@ release-assets/
 local.properties
 gradle/gradle-daemon-jvm.properties
 release.jks
+index_record_plugins_repo

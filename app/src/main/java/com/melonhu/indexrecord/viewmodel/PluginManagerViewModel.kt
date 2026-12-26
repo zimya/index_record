@@ -411,49 +411,82 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
-    fun openLsposedManager() {
+    fun openLsposedManager(modulePackageName: String? = null) {
         val app = getApplication<Application>()
+        val userId = app.applicationInfo.uid / 100_000
+        val validModulePkg = modulePackageName?.takeIf { PACKAGE_NAME_REGEX.matches(it) }
+        val moduleUri = validModulePkg?.let { Uri.parse("module://$it:$userId") }
         val candidates = listOf(
             "org.lsposed.manager",
             "io.github.lsposed.manager",
             "org.jingmatrix.lsposed.manager"
         )
         for (pkg in candidates) {
-            val intent = app.packageManager.getLaunchIntentForPackage(pkg)
-            if (intent != null) {
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                app.startActivity(intent)
-                return
+            val launchIntent = app.packageManager.getLaunchIntentForPackage(pkg) ?: continue
+            if (moduleUri != null) {
+                val targeted = Intent(launchIntent).apply {
+                    action = Intent.ACTION_MAIN
+                    addCategory(LSPOSED_LAUNCH_CATEGORY)
+                    data = moduleUri
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+                }
+                if (runCatching { app.startActivity(targeted) }.isSuccess) {
+                    return
+                }
             }
-        }
-        val fallbackMsg = str(R.string.plugin_msg_lsposed_not_found)
-        if (!RecordSettings.rootModeEnabled.value) {
-            _message.value = fallbackMsg
+            launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            app.startActivity(launchIntent)
             return
         }
+        if (!RecordSettings.rootModeEnabled.value) {
+            _message.value = str(R.string.plugin_msg_lsposed_not_found_no_root)
+            return
+        }
+        val fallbackMsg = str(R.string.plugin_msg_lsposed_not_found)
         viewModelScope.launch(Dispatchers.IO) {
-            val opened = runCatching {
-                val action = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    "android.telephony.action.SECRET_CODE"
-                } else {
-                    "android.provider.Telephony.SECRET_CODE"
-                }
-                val cmd = "[ -d /data/adb/lspd ] && am broadcast -a $action -d android_secret_code://5776733 android"
-                val process = ProcessBuilder("su", "-M", "-c", cmd)
-                    .redirectErrorStream(true)
-                    .start()
-                try {
-                    val output = process.inputStream.bufferedReader().use { it.readText() }
-                    val finished = process.waitFor(5, TimeUnit.SECONDS)
-                    finished && process.exitValue() == 0 && output.contains("Broadcast completed")
-                } finally {
-                    process.destroyForcibly()
-                }
-            }.getOrDefault(false)
-            if (!opened) {
+            if (moduleUri != null) {
+                val moduleOutput = runRootCommand(
+                    "[ -d /data/adb/lspd ] && am start -a android.intent.action.MAIN " +
+                        "-c $LSPOSED_LAUNCH_CATEGORY -d '$moduleUri' -f 0x10008000 " +
+                        "-n com.android.shell/.BugreportWarningActivity"
+                )
+                val openedModule = moduleOutput != null &&
+                    moduleOutput.contains("Starting:") &&
+                    !moduleOutput.contains("Error:") &&
+                    !moduleOutput.contains("Error type") &&
+                    !moduleOutput.contains("Exception")
+                if (openedModule) return@launch
+            }
+            val action = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                "android.telephony.action.SECRET_CODE"
+            } else {
+                "android.provider.Telephony.SECRET_CODE"
+            }
+            val openedHome = runRootCommand(
+                "[ -d /data/adb/lspd ] && am broadcast -a $action -d android_secret_code://5776733 android"
+            )?.contains("Broadcast completed") == true
+            if (!openedHome) {
                 _message.value = fallbackMsg
             }
         }
+    }
+
+    private fun runRootCommand(cmd: String): String? = runCatching {
+        val process = ProcessBuilder("su", "-M", "-c", cmd)
+            .redirectErrorStream(true)
+            .start()
+        try {
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            val finished = process.waitFor(5, TimeUnit.SECONDS)
+            if (finished && process.exitValue() == 0) output else null
+        } finally {
+            process.destroyForcibly()
+        }
+    }.getOrNull()
+
+    private companion object {
+        const val LSPOSED_LAUNCH_CATEGORY = "org.lsposed.manager.LAUNCH_MANAGER"
+        val PACKAGE_NAME_REGEX = Regex("^[A-Za-z0-9_.]+$")
     }
 
     fun addRepoSource(name: String, url: String) {

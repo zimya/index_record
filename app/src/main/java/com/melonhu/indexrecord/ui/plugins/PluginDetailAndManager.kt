@@ -342,7 +342,7 @@ fun PluginManagerScreen(
                         onSettingChanged = { key, value -> viewModel.setPluginSetting(detailPlugin.pluginId, key, value) },
                         onResetCircuit = { viewModel.resetCircuitBreaker(detailPlugin.pluginId) },
                         onSyncNow = { viewModel.syncSinglePlugin(detailPlugin) },
-                        onOpenLsposed = { viewModel.openLsposedManager() },
+                        onOpenLsposed = { viewModel.openLsposedManager(detailPlugin.packageName) },
                         onUninstall = {
                             viewModel.uninstallPlugin(detailPlugin.packageName)
                             selectedPluginId = null

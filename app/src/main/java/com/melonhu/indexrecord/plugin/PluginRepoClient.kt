@@ -514,4 +514,27 @@ object PluginRepoClient {
     }.onFailure { err ->
         Log.w(TAG, "Root silent install threw exception", err)
     }.getOrDefault(false)
+
+    fun uninstallSilentlyWithRoot(packageName: String): Boolean = runCatching {
+        if (!PluginProtocol.SAFE_PACKAGE_REGEX.matches(packageName)) {
+            Log.w(TAG, "Refusing Root uninstall for invalid package name: $packageName")
+            return false
+        }
+        val process = ProcessBuilder("su", "-c", "pm uninstall $packageName")
+            .redirectErrorStream(true)
+            .start()
+        try {
+            val output = process.inputStream.bufferedReader().use { it.readText() }
+            val finished = process.waitFor(30, TimeUnit.SECONDS)
+            val success = finished && process.exitValue() == 0 && output.contains("Success", ignoreCase = true)
+            if (!success) {
+                Log.w(TAG, "Root silent uninstall failed (finished=$finished, output=${output.trim()})")
+            }
+            success
+        } finally {
+            process.destroyForcibly()
+        }
+    }.onFailure { err ->
+        Log.w(TAG, "Root silent uninstall threw exception", err)
+    }.getOrDefault(false)
 }

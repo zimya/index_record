@@ -376,7 +376,25 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun uninstallPlugin(packageName: String) {
-        PluginRepoClient.launchSystemUninstaller(getApplication(), packageName)
+        val displayName = installedPlugins.value
+            .firstOrNull { it.packageName == packageName }
+            ?.manifest?.name
+            ?: packageName
+        if (RecordSettings.rootModeEnabled.value) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val ok = PluginRepoClient.uninstallSilentlyWithRoot(packageName)
+                withContext(Dispatchers.Main) {
+                    if (ok) {
+                        _message.value = "$displayName 已通过 Root 静默卸载"
+                        refreshInstalled()
+                    } else {
+                        PluginRepoClient.launchSystemUninstaller(getApplication(), packageName)
+                    }
+                }
+            }
+        } else {
+            PluginRepoClient.launchSystemUninstaller(getApplication(), packageName)
+        }
     }
 
     fun openLsposedManager() {

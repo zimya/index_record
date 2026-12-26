@@ -17,12 +17,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
-import androidx.core.content.FileProvider
 import androidx.lifecycle.viewmodel.compose.viewModel
-import com.melonhu.indexrecord.BuildConfig
 import com.melonhu.indexrecord.R
 import com.melonhu.indexrecord.markdown.MarkdownContentFormat
 import com.melonhu.indexrecord.markdown.RenderMarkdownText
+import com.melonhu.indexrecord.plugin.PluginRepoClient
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun AppUpdateDialogHost(viewModel: AppUpdateViewModel = viewModel()) {
@@ -80,17 +81,24 @@ fun AppUpdateDialogHost(viewModel: AppUpdateViewModel = viewModel()) {
             requestInstallPermission()
             return@LaunchedEffect
         }
-        val apkUri = FileProvider.getUriForFile(
-            context,
-            "${BuildConfig.APPLICATION_ID}.fileprovider",
-            apkFile
-        )
-        val installIntent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(apkUri, "application/vnd.android.package-archive")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
+        val appContext = context.applicationContext
         viewModel.dismissUpdateDialog()
-        context.startActivity(installIntent)
+        val result = withContext(Dispatchers.IO) {
+            PluginRepoClient.launchSystemInstaller(
+                context = appContext,
+                apkFile = apkFile,
+                onSessionError = { errMsg ->
+                    Toast.makeText(appContext, errMsg, Toast.LENGTH_SHORT).show()
+                }
+            )
+        }
+        result.onFailure { err ->
+            Toast.makeText(
+                appContext,
+                err.message ?: err.javaClass.simpleName,
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     val availableState = updateCheckState as? UpdateCheckState.Available ?: return

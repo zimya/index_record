@@ -3,6 +3,7 @@ package com.melonhu.indexrecord.plugin
 import android.Manifest
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -307,33 +308,23 @@ object PluginRepoClient {
         val pm = context.packageManager
         val installPackageIntent = Intent(Intent.ACTION_INSTALL_PACKAGE).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("", uri)
             putExtra(Intent.EXTRA_NOT_UNKNOWN_SOURCE, true)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         val viewApkIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
+            clipData = ClipData.newRawUri("", uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
 
-        // 1. Prefer user-configured third-party app installer (e.g. InstallerX) when set as default
-        //    or available via installer intent, before falling back to the built-in system installer.
-        for (intent in listOf(installPackageIntent, viewApkIntent)) {
-            val defaultResolve = resolveActivityCompat(pm, intent)
-            val defaultPkg = defaultResolve?.activityInfo?.packageName
-            if (!defaultPkg.isNullOrBlank() && defaultPkg != "android" && !isSystemResolve(defaultResolve)) {
-                if (runCatching { context.startActivity(Intent(intent).setPackage(defaultPkg)) }.isSuccess) {
-                    return@runCatching
-                }
-            }
-        }
-
-        val hasCustomInstaller = queryIntentActivitiesCompat(pm, installPackageIntent)
-            .any { !isSystemResolve(it) }
-        if (hasCustomInstaller && runCatching { context.startActivity(installPackageIntent) }.isSuccess) {
+        // 1. Only inspect dedicated ACTION_INSTALL_PACKAGE candidates (never ACTION_VIEW)
+        //    so file managers such as Material Files are not misclassified as installers.
+        if (launchPreferredHandler(context, pm, installPackageIntent)) {
             return@runCatching
         }
 
-        // 2. Fall back to built-in system package installer.
+        // 2. Fall back to the built-in system package installer.
         for (baseIntent in listOf(installPackageIntent, viewApkIntent)) {
             val systemPkg = queryIntentActivitiesCompat(pm, baseIntent)
                 .firstOrNull { isSystemResolve(it) }
@@ -346,16 +337,136 @@ object PluginRepoClient {
             }
         }
 
-        for (baseIntent in listOf(installPackageIntent, viewApkIntent)) {
-            if (baseIntent.resolveActivity(pm) != null &&
-                runCatching { context.startActivity(baseIntent) }.isSuccess
-            ) {
-                return@runCatching
-            }
+        if (installPackageIntent.resolveActivity(pm) != null &&
+            runCatching { context.startActivity(installPackageIntent) }.isSuccess
+        ) {
+            return@runCatching
         }
 
         // 3. Last-resort fallback: Android PackageInstaller session directly invoking the OS installer.
         installViaPackageInstallerSession(context, apkFile, onSessionError)
+    }
+
+    internal data class InstallerCandidate(
+        val packageName: String,
+        val isSystem: Boolean
+    )
+
+    internal sealed interface HandlerSelection {
+        data class TargetPackage(val packageName: String) : HandlerSelection
+        data class Chooser(
+            val customPackages: List<String>,
+            val systemPackages: List<String>
+        ) : HandlerSelection
+        data object None : HandlerSelection
+    }
+
+    internal fun selectPreferredHandler(
+        defaultCandidate: InstallerCandidate?,
+        candidates: List<InstallerCandidate>
+    ): HandlerSelection {
+        val validCandidates = candidates
+            .filter { it.packageName.isNotBlank() && it.packageName != "android" }
+            .distinctBy { it.packageName }
+
+        val customPackages = validCandidates.filterNot { it.isSystem }.map { it.packageName }
+        val systemPackages = validCandidates.filter { it.isSystem }.map { it.packageName }
+
+        // 1. Honor a user-chosen third-party default when it is a valid dedicated handler.
+        if (defaultCandidate != null &&
+            defaultCandidate.packageName.isNotBlank() &&
+            defaultCandidate.packageName != "android" &&
+            !defaultCandidate.isSystem &&
+            defaultCandidate.packageName in customPackages
+        ) {
+            return HandlerSelection.TargetPackage(defaultCandidate.packageName)
+        }
+
+        // 2. Prefer a third-party dedicated handler directly when unambiguous (works around
+        //    OEM overrides and higher system intent-filter priorities such as ColorOS), or
+        //    present an explicit chooser when multiple third-party handlers are installed.
+        if (customPackages.size == 1) {
+            return HandlerSelection.TargetPackage(customPackages.single())
+        }
+        if (customPackages.size > 1) {
+            return HandlerSelection.Chooser(customPackages, systemPackages)
+        }
+
+        // 3. Fall back to a built-in system handler.
+        val systemPkg = if (defaultCandidate != null &&
+            defaultCandidate.isSystem &&
+            defaultCandidate.packageName in systemPackages
+        ) {
+            defaultCandidate.packageName
+        } else {
+            systemPackages.firstOrNull()
+        }
+        return if (!systemPkg.isNullOrBlank()) {
+            HandlerSelection.TargetPackage(systemPkg)
+        } else {
+            HandlerSelection.None
+        }
+    }
+
+    private fun launchPreferredHandler(
+        context: Context,
+        pm: PackageManager,
+        baseIntent: Intent
+    ): Boolean {
+        val defaultCandidate = toCandidate(resolveActivityCompat(pm, baseIntent))
+        val candidates = queryIntentActivitiesCompat(pm, baseIntent).mapNotNull(::toCandidate)
+        val selection = selectPreferredHandler(defaultCandidate, candidates)
+        val launched = when (selection) {
+            is HandlerSelection.TargetPackage ->
+                runCatching { context.startActivity(Intent(baseIntent).setPackage(selection.packageName)) }.isSuccess
+            is HandlerSelection.Chooser ->
+                runCatching {
+                    context.startActivity(
+                        buildChooserIntent(baseIntent, selection.customPackages, selection.systemPackages)
+                    )
+                }.isSuccess
+            HandlerSelection.None -> false
+        }
+        if (launched) return true
+
+        // If the selected third-party handler or chooser failed to launch, fall back to a system handler.
+        val fallbackSystemPkg = candidates
+            .firstOrNull { it.isSystem && it.packageName.isNotBlank() && it.packageName != "android" }
+            ?.packageName
+        if (!fallbackSystemPkg.isNullOrBlank()) {
+            return runCatching {
+                context.startActivity(Intent(baseIntent).setPackage(fallbackSystemPkg))
+            }.isSuccess
+        }
+        return false
+    }
+
+    private fun buildChooserIntent(
+        baseIntent: Intent,
+        customPackages: List<String>,
+        systemPackages: List<String>
+    ): Intent {
+        val primary = Intent(baseIntent).setPackage(customPackages.first())
+        val extras = (customPackages.drop(1) + systemPackages)
+            .map { pkg -> Intent(baseIntent).setPackage(pkg) }
+            .toTypedArray()
+        return Intent.createChooser(primary, null).apply {
+            if (extras.isNotEmpty()) {
+                putExtra(Intent.EXTRA_INITIAL_INTENTS, extras)
+            }
+            if (baseIntent.clipData != null) {
+                clipData = baseIntent.clipData
+            }
+            if ((baseIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0) {
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    private fun toCandidate(resolve: ResolveInfo?): InstallerCandidate? {
+        val pkg = resolve?.activityInfo?.packageName?.takeIf { it.isNotBlank() } ?: return null
+        return InstallerCandidate(packageName = pkg, isSystem = isSystemResolve(resolve))
     }
 
     private fun isSystemResolve(resolve: ResolveInfo): Boolean {
@@ -484,6 +595,9 @@ object PluginRepoClient {
         val intent = Intent(Intent.ACTION_DELETE).apply {
             data = Uri.parse("package:$packageName")
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (launchPreferredHandler(context, context.packageManager, intent)) {
+            return
         }
         context.startActivity(intent)
     }

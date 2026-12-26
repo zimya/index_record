@@ -257,4 +257,26 @@ class StorageIntegrationTest {
             assertEquals("zhihu_question_55", answer.parentId)
         }
     }
+
+    @Test fun homeKeysetPaginationMatchesFullOrderWithSharedTimestamps() {
+        database().use { store ->
+            val box = store.boxFor(UniversalRecord::class.java)
+            val batch = (1..1000).map { i ->
+                UniversalRecord(
+                    platform = "demo", recordType = "post", platformId = "demo_post_k_$i",
+                    captureTime = 1_000_000L + (i / 3) * 10L,
+                    content = "item $i", contentFormat = "plain_text",
+                    extraMetadata = """{"_std":{"record_role":"PRIMARY"}}"""
+                )
+            }
+            box.put(batch)
+            val repo = com.melonhu.indexrecord.data.repository.HomeRecordRepository(store)
+            val page = repo.readPage(com.melonhu.indexrecord.presentation.HomeQueryFilter(), 600)
+            assertTrue(page.more)
+            assertEquals(600, page.records.size)
+            val expected = box.all.sortedWith(compareByDescending<UniversalRecord> { it.captureTime }.thenByDescending { it.id })
+                .take(600).map { it.id }
+            assertEquals(expected, page.records.map { it.id })
+        }
+    }
 }

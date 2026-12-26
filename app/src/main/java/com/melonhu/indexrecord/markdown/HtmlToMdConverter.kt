@@ -69,6 +69,8 @@ private fun convertHtmlChildrenToBlocks(nodes: List<HtmlNode>, mdDoc: MdDocument
                 val text = node.text()
                 if (text.isNotBlank()) {
                     paragraph().appendChild(MdText(text))
+                } else if (text.isNotEmpty() && currentParagraph != null) {
+                    paragraph().appendChild(MdText(" "))
                 }
             }
             is Element -> {
@@ -167,7 +169,14 @@ private fun convertElementToBlock(element: Element, mdDoc: MdDocument): List<MdN
         }
         tag == "table" -> {
             val table = MdTable()
-            element.select("tr").forEachIndexed { idx, tr ->
+            val directRows = element.children().flatMap { child ->
+                when (child.tagName().lowercase()) {
+                    "tr" -> listOf(child)
+                    "thead", "tbody", "tfoot" -> child.children().filter { it.tagName().equals("tr", ignoreCase = true) }
+                    else -> emptyList()
+                }
+            }
+            directRows.forEachIndexed { idx, tr ->
                 val isHeader = idx == 0 || tr.parents().any { it.tagName().equals("thead", ignoreCase = true) }
                 val row = MdTableRow(isHeader)
                 tr.children().filter { it.tagName().lowercase() in listOf("th", "td") }.forEach { cell ->
@@ -240,7 +249,12 @@ private fun extractInlineNodes(element: Element): List<MdNode> {
             if (href.contains("link.zhihu.com")) {
                 href = extractQueryParam(href, "target") ?: href
             }
-            listOf(MdLink(href).apply { appendChildren(extractInlineChildren(element)) })
+            val children = extractInlineChildren(element)
+            if (!isSafeHttpUrl(href)) {
+                children
+            } else {
+                listOf(MdLink(href).apply { appendChildren(children) })
+            }
         }
         "sup" -> {
             if (element.attr("data-draft-type") == "reference") {

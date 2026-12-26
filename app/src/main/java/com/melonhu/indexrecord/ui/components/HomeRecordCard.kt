@@ -35,7 +35,7 @@ internal fun HomeRecordCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val density = LocalDensity.current
-    val shadow = remember(density) { createCardShadow(density) }
+    val shadow = remember(density.density) { sharedCardShadow(density) }
 
     Card(
         modifier = modifier
@@ -56,6 +56,11 @@ private data class CardShadow(
     val offsetY: Float,
     val slice: Int
 )
+
+private val cardShadowCache = java.util.concurrent.ConcurrentHashMap<Float, CardShadow>()
+
+private fun sharedCardShadow(density: Density): CardShadow =
+    cardShadowCache.getOrPut(density.density) { createCardShadow(density) }
 
 private fun createCardShadow(density: Density): CardShadow = with(density) {
     val cornerRadius = CardCornerRadius.toPx()

@@ -19,15 +19,17 @@ internal fun collectRecordComments(
 ): List<UniversalRecord> {
     val seen = mutableSetOf(record.identity)
     var frontier = setOf(record.identity)
+    var frontierKeys = setOf(record.identity, RecordIdentity.of(record.platform, record.platformId))
     val selected = mutableListOf<UniversalRecord>()
     while (frontier.isNotEmpty()) {
         val candidates = children(frontier).filter {
             it.platform == record.platform && it.recordType == "comment" &&
-                it.platformId.isNotBlank() && it.replyTarget() in frontier
+                it.platformId.isNotBlank() && it.replyTarget() in frontierKeys
         }
         val added = distinctRecordIdentities(candidates).filter { seen.add(it.identity) }
         selected.addAll(added)
         frontier = added.map { it.identity }.toSet()
+        frontierKeys = added.flatMapTo(HashSet()) { listOf(it.identity, RecordIdentity.of(it.platform, it.platformId)) }
     }
     return selected
 }
@@ -59,10 +61,12 @@ internal fun selectNeteaseComments(
 
 /** Keep real descendants and, on post pages only, captured branches identified by post_id. */
 internal fun selectRedditComments(record: UniversalRecord, candidates: List<UniversalRecord>): List<UniversalRecord> {
-    val comments = candidates.filter {
-        it.platform == "reddit" && it.recordType == "comment" &&
-            it.platformId.isNotBlank() && it.identity != record.identity
-    }.distinctBy { it.identity }
+    val comments = distinctRecordIdentities(
+        candidates.filter {
+            it.platform == "reddit" && it.recordType == "comment" &&
+                it.platformId.isNotBlank() && it.identity != record.identity
+        }
+    )
     val byId = comments.associateBy { it.identity }
     val children = comments.groupBy { it.replyTarget() }
     val selected = linkedSetOf(record.identity)

@@ -477,4 +477,33 @@ class AuditFixesTest {
         )
         assertTrue(isDeferredVisitRecord(deferredPost))
     }
+
+    @Test fun redditStatsSurviveStdMetadataWithoutUseScoreMetric() {
+        val reddit = UniversalRecord(
+            platform = "reddit", recordType = "post", platformId = "reddit_post_neg",
+            captureTime = 100L, contentFormat = "markdown",
+            extraMetadata = """{"score":-7,"comment_count":12,"_std":{"record_role":"PRIMARY","score":-7}}"""
+        )
+        val stats = com.melonhu.indexrecord.presentation.recordStatistics(
+            reddit, com.melonhu.indexrecord.presentation.StatisticsSurface.DETAIL
+        )
+        assertEquals(-7L, stats.firstOrNull { it.kind == com.melonhu.indexrecord.presentation.StatisticKind.LIKE }?.value)
+        assertEquals(12L, stats.firstOrNull { it.kind == com.melonhu.indexrecord.presentation.StatisticKind.REPLY }?.value)
+
+        val cStats = com.melonhu.indexrecord.presentation.commentStatistics(reddit.copy(recordType = "comment"))
+        assertEquals(-7L, cStats.likeCount)
+    }
+
+    @Test fun resolveReferenceTargetDoesNotLeakChildExtraMetadata() {
+        val child = UniversalRecord(
+            platform = "demo", recordType = "comment", platformId = "demo_comment_1",
+            parentId = "demo_subject_9", contentFormat = "plain_text",
+            extraMetadata = """{"ip_location":"Secret","images":["https://a/b.png"],"_std":{"ref_target":{"platformId":"demo_subject_9","recordType":"subject","title":"Target"}}}"""
+        )
+        val target = com.melonhu.indexrecord.presentation.resolveReferenceTarget(
+            child, RecordRelation.BelongsToSubject(RecordIdentity.of("demo", "demo_subject_9"))
+        )!!
+        assertEquals("demo_subject_9", target.platformId)
+        assertEquals("{}", target.extraMetadata)
+    }
 }

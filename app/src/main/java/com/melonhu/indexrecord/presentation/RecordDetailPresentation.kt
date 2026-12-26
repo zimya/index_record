@@ -81,7 +81,7 @@ internal fun resolveReferenceTarget(record: RecordContent, relation: RecordRelat
             platformId = ref.platformId,
             title = ref.title,
             content = ref.subtitle.ifBlank { ref.title },
-            extraMetadata = record.extraMetadata
+            extraMetadata = "{}"
         )
     }
     if (relation is RecordRelation.BelongsToSubject) {

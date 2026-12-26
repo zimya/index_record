@@ -64,7 +64,7 @@ internal fun SearchResultCard(
 ) {
     val record = item.record
     val primaryTerm = highlightTerms.firstOrNull().orEmpty()
-    val presentation = remember(
+    val (presentation, bodyPlain) = remember(
         record.id,
         record.platform,
         record.recordType,
@@ -78,10 +78,14 @@ internal fun SearchResultCard(
         TimeZone.getDefault()
     ) {
         val base = recordListPresentation(record, primaryTerm)
-        val bodyPlain = record.bodyPlainText().ifBlank { base.preview }
-        val bestTerm = highlightTerms.firstOrNull { term -> bodyPlain.contains(term, ignoreCase = true) }
-        val snippet = if (bestTerm != null) contentSnippet(bodyPlain, bestTerm) else base.snippet
-        base.copy(snippet = snippet)
+        val plain = if (record.content.isNotBlank() && base.preview.isBlank()) {
+            record.bodyPlainText()
+        } else {
+            base.preview.ifBlank { record.bodyPlainText() }
+        }
+        val bestTerm = highlightTerms.firstOrNull { term -> plain.contains(term, ignoreCase = true) }
+        val snippet = if (bestTerm != null) contentSnippet(plain, bestTerm) else base.snippet
+        base.copy(snippet = snippet) to plain
     }
 
     HomeRecordCard(
@@ -169,7 +173,7 @@ internal fun SearchResultCard(
             if (SearchMatchSource.TEXT_EXACT in item.sources) {
                 val textExactSnippet = item.textExactSnippet
                     ?: presentation.snippet
-                    ?: record.bodyPlainText().take(120).ifBlank { presentation.preview }
+                    ?: bodyPlain.take(120)
                 if (textExactSnippet.isNotBlank()) {
                     val theme = getSourceColorTheme(SearchMatchSource.TEXT_EXACT, isDark)
                     Spacer(modifier = Modifier.height(8.dp))
@@ -213,7 +217,7 @@ internal fun SearchResultCard(
             if (SearchMatchSource.TEXT_SEMANTIC in item.sources) {
                 val textSemanticSnippet = item.textSemanticSnippet
                     ?: presentation.snippet
-                    ?: record.bodyPlainText().take(120).ifBlank { presentation.preview }
+                    ?: bodyPlain.take(120)
                 val theme = getSourceColorTheme(SearchMatchSource.TEXT_SEMANTIC, isDark)
                 Spacer(modifier = Modifier.height(8.dp))
                 Surface(
@@ -571,10 +575,10 @@ private fun getSourceColorTheme(source: SearchMatchSource, isDark: Boolean): Sou
 }
 
 @Composable
-internal fun highlightKeywords(text: String, terms: List<String>): AnnotatedString {
-    if (text.isEmpty() || terms.isEmpty()) return AnnotatedString(text)
+internal fun highlightKeywords(text: String, terms: List<String>): AnnotatedString = remember(text, terms) {
+    if (text.isEmpty() || terms.isEmpty()) return@remember AnnotatedString(text)
     val validTerms = terms.filter { it.isNotBlank() }
-    if (validTerms.isEmpty()) return AnnotatedString(text)
+    if (validTerms.isEmpty()) return@remember AnnotatedString(text)
 
     val ranges = ArrayList<IntRange>()
     for (term in validTerms) {
@@ -586,7 +590,7 @@ internal fun highlightKeywords(text: String, terms: List<String>): AnnotatedStri
             start = idx + term.length
         }
     }
-    if (ranges.isEmpty()) return AnnotatedString(text)
+    if (ranges.isEmpty()) return@remember AnnotatedString(text)
 
     ranges.sortWith(compareBy<IntRange> { it.first }.thenByDescending { it.last })
     val merged = ArrayList<IntRange>(ranges.size)
@@ -605,7 +609,7 @@ internal fun highlightKeywords(text: String, terms: List<String>): AnnotatedStri
         fontWeight = FontWeight.Bold
     )
 
-    return buildAnnotatedString {
+    buildAnnotatedString {
         var cursor = 0
         for (r in merged) {
             if (r.first > cursor) {

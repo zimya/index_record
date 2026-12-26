@@ -18,7 +18,16 @@ internal data class RecordListPresentation(
 internal fun recordListPresentation(record: RecordContent, searchQuery: String): RecordListPresentation {
     val metadata = PlatformMetadataAdapters(record.extraMetadata, record.platform)
     val preview = recordPreviewText(record, metadata)
-    val snippetContent = record.bodyPlainText()
+    val snippet = if (searchQuery.isNotEmpty()) {
+        val snippetContent = if (preview.contains(searchQuery, ignoreCase = true)) {
+            preview
+        } else {
+            record.bodyPlainText()
+        }
+        if (snippetContent.contains(searchQuery, ignoreCase = true)) {
+            contentSnippet(snippetContent, searchQuery)
+        } else null
+    } else null
     return RecordListPresentation(
         badgeText = PlatformCatalog.recordLabel(record.platform, record.recordType),
         title = recordDisplayTitle(record, metadata),
@@ -27,7 +36,6 @@ internal fun recordListPresentation(record: RecordContent, searchQuery: String):
         preview = preview,
         capturedAt = displayCaptureTime(record.captureTime),
         statistics = recordStatistics(record, StatisticsSurface.LIST, metadata),
-        snippet = if (searchQuery.isNotEmpty() && snippetContent.contains(searchQuery, ignoreCase = true))
-            contentSnippet(snippetContent, searchQuery) else null
+        snippet = snippet
     )
 }

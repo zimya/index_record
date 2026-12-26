@@ -174,4 +174,24 @@ class RecordDetailCommentTreeTest {
         assertEquals(listOf(b, a, late, early), rows.map { it.record })
         assertFalse(rows.any { it.hasInvalidParentChain || it.missingParentId != null })
     }
+
+    @Test
+    fun customCanonicalIdLinksChildrenStoredByPlatformId() {
+        val root = UniversalRecord(
+            platform = "custom", recordType = "post", platformId = "custom_post_storage_1",
+            canonicalId = "custom_canon_1", contentFormat = "plain_text"
+        )
+        val parentReply = UniversalRecord(
+            platform = "custom", recordType = "comment", platformId = "custom_comment_storage_2",
+            canonicalId = "custom_canon_2", parentId = "custom_post_storage_1", contentFormat = "plain_text"
+        )
+        val childReply = UniversalRecord(
+            platform = "custom", recordType = "comment", platformId = "custom_comment_storage_3",
+            parentId = "custom_comment_storage_2", contentFormat = "plain_text"
+        )
+        val rows = buildRecordDetailCommentRows(listOf(childReply, parentReply), RecordDetailCommentSort.DEFAULT, root)
+        assertEquals(listOf(parentReply, childReply), rows.map { it.record })
+        assertEquals(listOf(0, 1), rows.map { it.depth })
+        assertTrue(rows.all { it.missingParentId == null && !it.hasInvalidParentChain })
+    }
 }

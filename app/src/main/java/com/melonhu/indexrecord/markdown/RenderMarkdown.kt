@@ -133,7 +133,9 @@ fun RenderMarkdownDocument(
     val footnoteRefRequesters = remember { mutableMapOf<String, BringIntoViewRequester>() }
 
     val resolvedOnLinkClick: (String) -> Unit = onLinkClick ?: { url ->
-        runCatching { uriHandler.openUri(url) }
+        if (isSafeHttpUrl(url)) {
+            runCatching { uriHandler.openUri(url) }
+        }
         Unit
     }
 
@@ -196,36 +198,55 @@ private fun RenderBlockNode(
     when (node) {
         is MdHeading -> RenderHeading(node, onLinkClick)
         is MdParagraph -> {
-            if (node.children.any { it is MdImage }) {
-                val chunks = mutableListOf<List<MdNode>>()
-                var cur = mutableListOf<MdNode>()
-                for (c in node.children) {
-                    if (c is MdImage) {
+            val hasImage = remember(node) {
+                fun containsImage(n: MdNode): Boolean =
+                    n is MdImage || n.children.any(::containsImage)
+                node.children.any(::containsImage)
+            }
+            if (hasImage) {
+                val chunks = remember(node) {
+                    val result = mutableListOf<Any>()
+                    var cur = mutableListOf<MdNode>()
+                    fun flushText() {
                         if (cur.isNotEmpty()) {
-                            chunks.add(cur)
+                            result.add(MdParagraph().apply { appendChildren(cur) })
                             cur = mutableListOf()
                         }
-                        chunks.add(listOf(c))
-                    } else {
-                        cur.add(c)
                     }
+                    fun collect(n: MdNode) {
+                        if (n is MdImage) {
+                            flushText()
+                            result.add(n)
+                        } else if (n is MdLink && n.children.any { it is MdImage }) {
+                            for (child in n.children) {
+                                if (child is MdImage) {
+                                    flushText()
+                                    result.add(child)
+                                } else {
+                                    cur.add(MdLink(n.destination, n.title).apply { appendChild(child) })
+                                }
+                            }
+                        } else {
+                            cur.add(n)
+                        }
+                    }
+                    for (c in node.children) collect(c)
+                    flushText()
+                    result
                 }
-                if (cur.isNotEmpty()) chunks.add(cur)
 
                 for (chunk in chunks) {
-                    if (chunk.size == 1 && chunk[0] is MdImage) {
-                        val img = chunk[0] as MdImage
+                    if (chunk is MdImage) {
                         RenderImage(
-                            url = img.url,
-                            altText = img.altText,
-                            width = img.width,
-                            height = img.height,
+                            url = chunk.url,
+                            altText = chunk.altText,
+                            width = chunk.width,
+                            height = chunk.height,
                             imageUrls = imageUrls,
                             onImageClick = onImageClick
                         )
-                    } else {
-                        val p = MdParagraph().apply { appendChildren(chunk) }
-                        RenderParagraph(p, onLinkClick, onFootnoteClick, footnoteRefRequesters)
+                    } else if (chunk is MdParagraph) {
+                        RenderParagraph(chunk, onLinkClick, onFootnoteClick, footnoteRefRequesters)
                     }
                 }
             } else {
@@ -270,11 +291,24 @@ private fun RenderHeading(heading: MdHeading, onLinkClick: (String) -> Unit) {
             buildInlineSpans(heading.children, this, linkColor)
         }
     }
+    val layoutResult = remember(heading) { mutableStateOf<TextLayoutResult?>(null) }
     Text(
         text = annotated,
         style = style,
         color = MaterialTheme.colorScheme.onBackground,
-        modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 2.dp)
+        onTextLayout = { layoutResult.value = it },
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, bottom = 2.dp)
+            .pointerInput(annotated, onLinkClick) {
+                detectTapGestures { pos ->
+                    layoutResult.value?.let { result ->
+                        val offset = result.getOffsetForPosition(pos)
+                        annotated.getStringAnnotations(tag = "URL", start = offset, end = offset)
+                            .firstOrNull()?.let { onLinkClick(it.item) }
+                    }
+                }
+            }
     )
 }
 
@@ -290,21 +324,19 @@ private fun RenderParagraph(
     val linkColor = MaterialTheme.colorScheme.primary
     val colorArgb = contentColor.toArgb()
 
-    val inlineMap = remember(paragraph, contentColor) {
-        mutableMapOf<String, InlineTextContent>()
-    }
-    val annotated = remember(paragraph, contentColor, linkColor) {
-        inlineMap.clear()
-        buildAnnotatedString {
+    val (annotated, inlineMap) = remember(paragraph, contentColor, linkColor, density) {
+        val map = mutableMapOf<String, InlineTextContent>()
+        val text = buildAnnotatedString {
             buildInlineSpansWithMath(
                 nodes = paragraph.children,
                 builder = this,
                 linkColor = linkColor,
                 density = density,
                 colorArgb = colorArgb,
-                inlineMap = inlineMap
+                inlineMap = map
             )
         }
+        text to map
     }
 
     val footnoteLabels = remember(paragraph) {
@@ -506,6 +538,12 @@ private fun buildInlineSpans(
                     buildInlineSpans(node.children, builder, linkColor)
                 }
             }
+            is MdStrikethrough -> {
+                builder.withStyle(SpanStyle(textDecoration = TextDecoration.LineThrough)) {
+                    buildInlineSpans(node.children, builder, linkColor)
+                }
+            }
+            is MdHardLineBreak -> builder.append("\n")
             is MdInlineCode -> {
                 builder.withStyle(SpanStyle(fontFamily = FontFamily.Monospace)) {
                     builder.append(node.literal)
@@ -758,14 +796,27 @@ private fun RenderTable(table: MdTable, onLinkClick: (String) -> Unit) {
                                     MdTableAlignment.RIGHT -> TextAlign.End
                                     MdTableAlignment.NONE -> TextAlign.Start
                                 }
-                                val annotated = remember(cell) {
+                                val cellLinkColor = MaterialTheme.colorScheme.primary
+                                val annotated = remember(cell, cellLinkColor) {
                                     buildAnnotatedString {
-                                        buildInlineSpans(cell.children, this, Color.Blue)
+                                        buildInlineSpans(cell.children, this, cellLinkColor)
                                     }
                                 }
+                                val cellLayout = remember(cell) { mutableStateOf<TextLayoutResult?>(null) }
                                 Text(
                                     text = annotated,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .pointerInput(annotated, onLinkClick) {
+                                            detectTapGestures { pos ->
+                                                cellLayout.value?.let { result ->
+                                                    val offset = result.getOffsetForPosition(pos)
+                                                    annotated.getStringAnnotations(tag = "URL", start = offset, end = offset)
+                                                        .firstOrNull()?.let { onLinkClick(it.item) }
+                                                }
+                                            }
+                                        },
+                                    onTextLayout = { cellLayout.value = it },
                                     style = MaterialTheme.typography.bodyMedium.copy(
                                         fontWeight = if (isHeader) FontWeight.Bold else FontWeight.Normal,
                                         textAlign = align
@@ -811,7 +862,7 @@ fun RenderImage(
         contentAlignment = Alignment.Center,
     ) {
         AsyncImage(
-            model = url,
+            model = url.takeIf(::isSafeHttpUrl),
             contentDescription = altText,
             modifier = modifier
                 .fillMaxWidth(0.95f)
@@ -882,7 +933,7 @@ private fun RenderFootnotesSection(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                     }
-                    if (footnote.url.isNotBlank()) {
+                    if (footnote.url.isNotBlank() && isSafeHttpUrl(footnote.url)) {
                         Text(
                             text = footnote.url,
                             style = MaterialTheme.typography.bodySmall.copy(

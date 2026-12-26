@@ -160,7 +160,9 @@ internal fun RecordGroupCard(
                                 )
                             }
 
-                            val previewText = recordPreviewText(member)
+                            val previewText = androidx.compose.runtime.remember(
+                                member.id, member.content, member.extraMetadata
+                            ) { recordPreviewText(member) }
                             if (previewText.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(

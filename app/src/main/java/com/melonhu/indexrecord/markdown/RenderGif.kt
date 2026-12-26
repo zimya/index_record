@@ -98,8 +98,12 @@ internal fun RenderGif(url: String, onLinkClick: (String) -> Unit) {
             player.addListener(listener)
             lifecycle.addObserver(observer)
             player.playWhenReady = lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
-            player.setMediaItem(MediaItem.fromUri(url))
-            player.prepare()
+            if (!isSafeHttpUrl(url)) {
+                failed = true
+            } else {
+                player.setMediaItem(MediaItem.fromUri(url))
+                player.prepare()
+            }
             onDispose {
                 lifecycle.removeObserver(observer)
                 player.removeListener(listener)

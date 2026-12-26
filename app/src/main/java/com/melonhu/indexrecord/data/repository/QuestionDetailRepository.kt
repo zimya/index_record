@@ -48,7 +48,10 @@ internal fun assembleQuestionDetailSnapshot(
         val answer = find(RecordIdentity.of(current.platform, targetId)) ?: return@mapNotNull null
         val relation = answer.directRelation()
         // A reference without parentId remains navigable; an explicit different question is excluded.
-        if (relation is RecordRelation.AnswerToQuestion && relation.target != identity) return@mapNotNull null
+        if (relation is RecordRelation.AnswerToQuestion &&
+            relation.target != identity &&
+            relation.target.contentId != current.platformId
+        ) return@mapNotNull null
         ref.id to answer
     }.toMap()
     return QuestionDetailSnapshot(current, qa.excerpt, qa.topics, qa.answerRefs, answers)

@@ -39,11 +39,22 @@ internal fun buildRecordDetailCommentRows(
     record: RecordContent
 ): List<RecordDetailCommentRow> {
     val comments = allComments.distinctBy { it.identity }
-    val byId = comments.associateBy { it.identity }
-    val childrenByParent = comments.groupBy { it.replyTarget() }
+    val byId = HashMap<com.melonhu.indexrecord.data.model.RecordIdentity, RecordContent>(comments.size * 2).apply {
+        for (c in comments) {
+            put(c.identity, c)
+            putIfAbsent(com.melonhu.indexrecord.data.model.RecordIdentity.of(c.platform, c.platformId), c)
+        }
+    }
+    val childrenByParent = comments.groupBy { node ->
+        val rawTarget = node.replyTarget() ?: return@groupBy null
+        byId[rawTarget]?.identity ?: rawTarget
+    }
     val scores = comments.associate { it.identity to commentStatistics(it).likeCount }
 
-    val roots = childrenByParent[record.identity].orEmpty()
+    val rootStorageKey = com.melonhu.indexrecord.data.model.RecordIdentity.of(record.platform, record.platformId)
+    val roots = (childrenByParent[record.identity].orEmpty() +
+        if (rootStorageKey != record.identity) childrenByParent[rootStorageKey].orEmpty() else emptyList())
+        .distinctBy { it.identity }
 
     fun likeCount(r: RecordContent): Long? = scores[r.identity]
 

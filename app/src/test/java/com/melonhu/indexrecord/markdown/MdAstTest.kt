@@ -1,6 +1,7 @@
 package com.melonhu.indexrecord.markdown
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -108,5 +109,36 @@ class MdAstTest {
                     doc.footnoteDefinitions.mapValues { (_, note) -> Triple(note.index, note.content, note.url) },
                     reparsed.footnoteDefinitions.mapValues { (_, note) -> Triple(note.index, note.content, note.url) }
                 )
+    }
+
+    @Test
+    fun testCurrencyMathBlocksImageAltHtmlWhitespaceNestedTableAndSchemes() {
+        val currency = markdownToMdAst("costs \$5 and \$10", enableMath = true)
+        assertEquals("costs \$5 and \$10", currency.toPlainText().trim())
+
+        val twoBlocks = markdownToMdAst("\$\$a\$\$ and \$\$b\$\$", enableMath = true)
+        assertTrue(twoBlocks.children.none { it is MdMathBlock })
+
+        val imgDoc = markdownToMdAst("![diagram alt](https://example.com/d.png)")
+        val img = imgDoc.children.filterIsInstance<MdImage>().single()
+        assertEquals("diagram alt", img.altText)
+
+        val htmlSpaces = htmlToMdAst("<div><b>hello</b> <i>world</i></div>")
+        assertEquals("hello world", htmlSpaces.toPlainText().trim())
+
+        val nestedTable = htmlToMdAst("<table><tr><td>outer<table><tr><td>inner</td></tr></table></td></tr></table>")
+        val table = nestedTable.children.filterIsInstance<MdTable>().single()
+        assertEquals(1, table.children.filterIsInstance<MdTableRow>().size)
+
+        val badLink = htmlToMdAst("""<p><a href="javascript:alert(1)">click</a></p>""")
+        val para = badLink.children.filterIsInstance<MdParagraph>().single()
+        assertTrue(para.children.none { it is MdLink })
+        assertEquals("click", badLink.toPlainText().trim())
+
+        assertTrue(isSafeHttpUrl("https://example.com/a"))
+        assertTrue(isSafeHttpUrl("http://example.com/a"))
+        assertFalse(isSafeHttpUrl("file:///etc/passwd"))
+        assertFalse(isSafeHttpUrl("intent://foo"))
+        assertFalse(isSafeHttpUrl("javascript:alert(1)"))
     }
 }

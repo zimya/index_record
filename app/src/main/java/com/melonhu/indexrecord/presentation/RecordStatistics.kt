@@ -47,7 +47,7 @@ internal fun recordStatistics(
             counts.shareCount?.let { add(RecordStatistic(StatisticKind.SHARE, formatCount(it), value = it)) }
         }
     }
-    if (std == null) {
+    if ((std == null || (counts.likeCount == null && counts.commentLikeCount == null))) {
         metadata.reddit?.let { return redditStatistics(it) }
     }
 
@@ -117,7 +117,9 @@ internal fun commentStatistics(
             viewCount = counts.viewCount
         )
     }
-    val reddit = if (std == null) metadata.reddit else null
+    val reddit = if (std == null || (counts.likeCount == null && counts.commentLikeCount == null)) {
+        metadata.reddit
+    } else null
     return CommentStatistics(
         likeCount = if (reddit != null) reddit.score else counts.commentLikeCount,
         replyCount = if (reddit != null) reddit.commentCount else counts.commentReplyCount,

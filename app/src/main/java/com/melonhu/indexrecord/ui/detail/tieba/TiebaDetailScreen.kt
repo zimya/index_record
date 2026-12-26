@@ -77,13 +77,22 @@ fun TiebaDetailScreen(
         viewerIndex = index
     }
     var highlightedReplyId by remember(record.platformId) { mutableStateOf<String?>(null) }
-    val current = data.current.toEntity()
-    val thread = data.thread?.toEntity()
-    val floors = data.floors.map { it.toEntity() }
-    val repliesByParent = data.repliesByParent.mapValues { (_, values) -> values.map { it.toEntity() } }
+    val entities = remember(data) {
+        val c = data.current.toEntity()
+        val t = data.thread?.toEntity()
+        val fs = data.floors.map { it.toEntity() }
+        val rbp = data.repliesByParent.mapValues { (_, values) -> values.map { it.toEntity() } }
+        val fl = data.floor?.toEntity()
+        val rs = data.replies.map { it.toEntity() }
+        TiebaEntityView(c, t, fs, rbp, fl, rs)
+    }
+    val current = entities.current
+    val thread = entities.thread
+    val floors = entities.floors
+    val repliesByParent = entities.repliesByParent
     val isThread = current.recordType in setOf("lou", "post", "thread") && !showFirstFloorReplies
-    val floor = data.floor?.toEntity()
-    val replies = data.replies.map { it.toEntity() }
+    val floor = entities.floor
+    val replies = entities.replies
     val activeListState = if (showFirstFloorReplies) firstFloorListState else listState
     val meta = remember(current.extraMetadata, current.platform, current.recordType) { ForumRecordMetadata.from(current) }
     val threadTitle = thread?.title?.ifBlank { null }
@@ -160,7 +169,7 @@ fun TiebaDetailScreen(
                                 ) {
                                     Text(
                                         text = forumBadge,
-                                        color = Color.Black,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Medium
                                     )
@@ -276,3 +285,12 @@ fun TiebaDetailScreen(
         ImageViewerDialog(viewerUrls, viewerIndex, onDismiss = { viewerUrls = emptyList() })
     }
 }
+
+private data class TiebaEntityView(
+    val current: UniversalRecord,
+    val thread: UniversalRecord?,
+    val floors: List<UniversalRecord>,
+    val repliesByParent: Map<String, List<UniversalRecord>>,
+    val floor: UniversalRecord?,
+    val replies: List<UniversalRecord>
+)

@@ -91,6 +91,10 @@ private fun convertCommonMarkBlock(node: org.commonmark.node.Node, doc: MdDocume
                             textParts.add(linkText)
                         }
                     }
+                    is MdInlineCode -> textParts.add(inline.literal)
+                    is MdEmphasis, is MdStrongEmphasis, is MdStrikethrough -> {
+                        inline.children.filterIsInstance<MdText>().forEach { textParts.add(it.text) }
+                    }
                     else -> {}
                 }
             }
@@ -107,7 +111,10 @@ private fun convertCommonMarkBlock(node: org.commonmark.node.Node, doc: MdDocume
         is Heading -> listOf(MdHeading(node.level).apply { appendChildren(convertCommonMarkInlines(node.firstChild, options)) })
         is Paragraph -> {
             val textOnly = node.extractRawText().trim()
-            if (options.enableMath && textOnly.startsWith("$$") && textOnly.endsWith("$$") && textOnly.length >= 4) {
+            if (options.enableMath &&
+                textOnly.startsWith("$$") && textOnly.endsWith("$$") && textOnly.length >= 4 &&
+                !textOnly.substring(2, textOnly.length - 2).contains("$$")
+            ) {
                 listOf(MdMathBlock(textOnly.removePrefix("$$").removeSuffix("$$").trim()))
             } else {
                 val inlines = convertCommonMarkInlines(node.firstChild, options)
@@ -223,7 +230,7 @@ private fun convertCommonMarkInlines(first: org.commonmark.node.Node?, options: 
             is Strikethrough -> list.add(MdStrikethrough().apply { appendChildren(convertCommonMarkInlines(cur.firstChild, options)) })
             is Code -> list.add(MdInlineCode(cur.literal))
             is Link -> list.add(MdLink(cur.destination, cur.title.orEmpty()).apply { appendChildren(convertCommonMarkInlines(cur.firstChild, options)) })
-            is Image -> list.add(MdImage(cur.destination, cur.title.orEmpty()))
+            is Image -> list.add(MdImage(cur.destination, cur.extractRawText().ifBlank { cur.title.orEmpty() }))
             is FootnoteReference -> {
                 val index = cur.label.toIntOrNull() ?: 0
                 list.add(MdFootnoteReference(label = cur.label, index = index))
@@ -236,7 +243,13 @@ private fun convertCommonMarkInlines(first: org.commonmark.node.Node?, options: 
     return list
 }
 
-private val INLINE_MATH_REGEX = Regex("""\$([^$\n]+)\$""")
+internal fun isSafeHttpUrl(url: String): Boolean {
+    val trimmed = url.trim()
+    return trimmed.startsWith("https://", ignoreCase = true) ||
+        trimmed.startsWith("http://", ignoreCase = true)
+}
+
+private val INLINE_MATH_REGEX = Regex("""(?<!\$)\$(?!\s)([^$\n]+?)(?<!\s)\$(?!\$)""")
 
 private fun parseInlineTokensInText(text: String): List<MdNode> {
     if (!text.contains("$")) return listOf(MdText(text))

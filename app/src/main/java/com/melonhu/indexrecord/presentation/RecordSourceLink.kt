@@ -63,7 +63,11 @@ private fun resolveDeclaredDeepLink(record: RecordContent): ResolvedSourceLink? 
     val allowedCustomSchemes = DynamicPlatformRegistry.current.descriptor(record.platform)
         ?.deepLinkSchemes
         ?.map { it.trim().lowercase() }
-        ?.filter { it.isNotBlank() && it !in setOf("http", "https") }
+        ?.filter {
+            it.isNotBlank() &&
+                it !in setOf("http", "https") &&
+                it !in com.melonhu.indexrecord.plugin.PluginManifestCodec.BLOCKED_DEEP_LINK_SCHEMES
+        }
         ?.toSet()
         .orEmpty()
     if (allowedCustomSchemes.isEmpty()) return null

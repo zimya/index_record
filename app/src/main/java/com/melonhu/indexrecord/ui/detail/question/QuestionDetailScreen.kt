@@ -101,14 +101,6 @@ fun QuestionDetailScreen(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
-                    if (current.content.isBlank() && excerpt.isNotBlank()) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = excerpt,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.outline
-                        )
-                    }
                     // Spacer(modifier = Modifier.height(8.dp))
                     HorizontalDivider(modifier = Modifier.padding(vertical = 12.dp))
                 }
@@ -126,7 +118,13 @@ fun QuestionDetailScreen(
                             onImageClick = { _, _ -> }
                         )
                     } else {
-                        val hint = excerpt.ifBlank { "（问题详情未缓存）" }
+                        val plainExcerpt = remember(excerpt) {
+                            com.melonhu.indexrecord.data.model.bodyPlainText(
+                                excerpt,
+                                com.melonhu.indexrecord.data.model.RecordBodyFormat.HTML
+                            )
+                        }
+                        val hint = plainExcerpt.ifBlank { "（问题详情未缓存）" }
                         Text(
                             text = hint,
                             style = MaterialTheme.typography.bodyMedium,

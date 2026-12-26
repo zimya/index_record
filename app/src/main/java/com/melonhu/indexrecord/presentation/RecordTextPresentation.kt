@@ -93,12 +93,16 @@ internal fun recordPreviewText(
         return bodyPlainText(stdPreview, fmt)
     }
     if (record.content.isBlank() || record.content == record.title) {
-        val qaMeta = com.melonhu.indexrecord.data.model.QaCollectionMetadata.from(record)
-        if (qaMeta.excerpt.isNotBlank()) return bodyPlainText(qaMeta.excerpt, RecordBodyFormat.HTML)
-        val subMeta = com.melonhu.indexrecord.data.model.CollectionDetailMetadata.from(record)
-        val subPreview = subMeta.intro.takeIf { it.isNotBlank() && it != record.title }
-            ?: subMeta.subtitle
-        if (subPreview.isNotBlank()) return bodyPlainText(subPreview, RecordBodyFormat.PLAIN_TEXT)
+        if (record.recordType == "question" || record.extraMetadata.contains("\"qa\"")) {
+            val qaMeta = com.melonhu.indexrecord.data.model.QaCollectionMetadata.from(record)
+            if (qaMeta.excerpt.isNotBlank()) return bodyPlainText(qaMeta.excerpt, RecordBodyFormat.HTML)
+        }
+        if (record.recordType == "subject" || record.extraMetadata.contains("\"subject\"")) {
+            val subMeta = com.melonhu.indexrecord.data.model.CollectionDetailMetadata.from(record)
+            val subPreview = subMeta.intro.takeIf { it.isNotBlank() && it != record.title }
+                ?: subMeta.subtitle
+            if (subPreview.isNotBlank()) return bodyPlainText(subPreview, RecordBodyFormat.PLAIN_TEXT)
+        }
     }
     val raw = when (record.recordType) {
         "question" -> record.content.ifBlank { metadata.zhihu?.excerpt.orEmpty() }

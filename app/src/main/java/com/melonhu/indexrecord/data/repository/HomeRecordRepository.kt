@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.mapNotNull
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RawData_
@@ -24,39 +25,62 @@ class HomeRecordRepository(private val store: BoxStore = ObjectBox.store) {
     internal data class Page(val records: List<UniversalRecord>, val more: Boolean)
 
     internal fun page(filter: HomeQueryFilter, limit: Int): Flow<Page> =
-        observeRecordSnapshots(store) { readPage(filter, limit) }.map { it.getOrThrow() }
+        observeRecordSnapshots(store) { readPage(filter, limit) }.mapNotNull { it.getOrNull() }
 
     internal fun readPage(filter: HomeQueryFilter, limit: Int): Page {
         require(limit > 0)
-        val builder = recordBox.query()
-        filter.startMillis?.let { builder.greaterOrEqual(UniversalRecord_.captureTime, it) }
-        filter.endMillis?.let { builder.lessOrEqual(UniversalRecord_.captureTime, it) }
         val exact = io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE
-        if (filter.platforms.isNotEmpty()) builder.`in`(UniversalRecord_.platform, filter.platforms.toTypedArray(), exact)
-        if (filter.types.isNotEmpty() && filter.types.all { ':' in it }) {
-            val types = filter.types.map { it.substringAfter(':') }.distinct()
-            builder.`in`(UniversalRecord_.recordType, types.toTypedArray(), exact)
-        }
         val rows = ArrayList<UniversalRecord>()
-        builder.orderDesc(UniversalRecord_.captureTime).orderDesc(UniversalRecord_.id).build().use { query ->
-            // Preserve cross-platform type pairs and self-described roles after SQL filtering.
-            var offset = 0L
-            while (true) {
-                val batch = query.find(offset, 256L)
-                for (row in HomeQueryPolicy.apply(batch, filter)) {
-                    if (rows.size == limit) return Page(rows, true)
-                    rows.add(row)
+        var cursorTime: Long? = null
+        var cursorId: Long? = null
+        val typeFilter = if (filter.types.isNotEmpty() && filter.types.all { ':' in it }) {
+            filter.types.map { it.substringAfter(':') }.distinct().toTypedArray()
+        } else null
+        while (true) {
+            val builder = recordBox.query()
+            filter.startMillis?.let { builder.greaterOrEqual(UniversalRecord_.captureTime, it) }
+            filter.endMillis?.let { builder.lessOrEqual(UniversalRecord_.captureTime, it) }
+            if (filter.platforms.isNotEmpty()) builder.`in`(UniversalRecord_.platform, filter.platforms.toTypedArray(), exact)
+            if (typeFilter != null) builder.`in`(UniversalRecord_.recordType, typeFilter, exact)
+            val ct = cursorTime
+            val cid = cursorId
+            val batch = if (ct != null && cid != null) {
+                val cursorCond = UniversalRecord_.captureTime.less(ct)
+                    .or(UniversalRecord_.captureTime.equal(ct).and(UniversalRecord_.id.less(cid)))
+                builder.build().close()
+                var baseCond: io.objectbox.query.QueryCondition<UniversalRecord> = cursorCond
+                filter.startMillis?.let { baseCond = baseCond.and(UniversalRecord_.captureTime.greaterOrEqual(it)) }
+                filter.endMillis?.let { baseCond = baseCond.and(UniversalRecord_.captureTime.lessOrEqual(it)) }
+                if (filter.platforms.isNotEmpty()) {
+                    baseCond = baseCond.and(UniversalRecord_.platform.oneOf(filter.platforms.toTypedArray(), exact))
                 }
-                if (batch.size < 256) break
-                offset += batch.size
+                if (typeFilter != null) {
+                    baseCond = baseCond.and(UniversalRecord_.recordType.oneOf(typeFilter, exact))
+                }
+                recordBox.query(baseCond)
+                    .orderDesc(UniversalRecord_.captureTime)
+                    .orderDesc(UniversalRecord_.id)
+                    .build().use { it.find(0L, 256L) }
+            } else {
+                builder.orderDesc(UniversalRecord_.captureTime).orderDesc(UniversalRecord_.id).build().use {
+                    it.find(0L, 256L)
+                }
             }
+            for (row in HomeQueryPolicy.apply(batch, filter)) {
+                if (rows.size == limit) return Page(rows, true)
+                rows.add(row)
+            }
+            if (batch.size < 256) break
+            val last = batch.last()
+            cursorTime = last.captureTime
+            cursorId = last.id
         }
         return Page(rows, false)
     }
 
     // Filter options project only indexed identity fields, not large content/metadata strings.
     private fun <T> observeOptions(snapshot: () -> T): Flow<T> = observeRecordSnapshots(store, snapshot)
-        .map { it.getOrThrow() }
+        .mapNotNull { it.getOrNull() }
 
     val availablePlatforms: Flow<List<String>> = observeOptions {
         val query = recordBox.query().build()
@@ -71,14 +95,16 @@ class HomeRecordRepository(private val store: BoxStore = ObjectBox.store) {
     }
 
     val availableTypes: Flow<List<String>> = observeOptions {
+        val exact = io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE
         val query = recordBox.query().build()
         val platforms = try {
             query.property(UniversalRecord_.platform).distinct().findStrings().orEmpty()
+                .filter { !it.isNullOrBlank() }
         } finally {
             query.close()
         }
         platforms.flatMap { platform ->
-            val typesQuery = recordBox.query(UniversalRecord_.platform.equal(platform)).build()
+            val typesQuery = recordBox.query(UniversalRecord_.platform.equal(platform, exact)).build()
             try {
                 typesQuery.property(UniversalRecord_.recordType).distinct().findStrings().orEmpty()
                     .filter { !it.isNullOrBlank() }

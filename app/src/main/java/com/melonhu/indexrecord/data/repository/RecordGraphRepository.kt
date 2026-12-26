@@ -12,6 +12,7 @@ import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.UniversalRecord_
 import com.melonhu.indexrecord.data.model.bilibiliTopic
 import com.melonhu.indexrecord.data.model.directRelation
+import com.melonhu.indexrecord.data.model.distinctRecordIdentities
 import com.melonhu.indexrecord.data.model.identity
 import com.melonhu.indexrecord.data.model.inCaptureRole
 import com.melonhu.indexrecord.data.model.neteaseThread
@@ -176,7 +177,7 @@ internal class RecordGraphRepository(private val store: BoxStore = ObjectBox.sto
 
             if (indexedByRoot.isEmpty()) return fallback
             if (fallback.isEmpty()) return indexedByRoot
-            return (indexedByRoot + fallback).distinctBy { it.identity }
+            return distinctRecordIdentities(indexedByRoot + fallback)
         }
 
         private fun bfsComments(record: UniversalRecord): List<UniversalRecord> =
@@ -215,7 +216,7 @@ internal class RecordGraphRepository(private val store: BoxStore = ObjectBox.sto
             if (found.isEmpty()) return null
             return if (record.recordType != "comment") {
                 // Keep all comments belonging to this root post (including disconnected branches)
-                found.filter { it.identity != record.identity }.distinctBy { it.identity }
+                distinctRecordIdentities(found.filter { it.identity != record.identity })
             } else {
                 val byParent = found.groupBy { it.replyTarget() }
                 collectRecordComments(record) { parents -> parents.flatMap { byParent[it].orEmpty() } }
@@ -250,7 +251,8 @@ internal fun assembleCollectionSnapshot(
     val targetIdentity = RecordIdentity.of(platform, record.platformId, subject.canonicalId)
     val related = findRelated(record.platformId).filter {
         val relation = it.directRelation()
-        relation is RecordRelation.BelongsToSubject && relation.target == targetIdentity
+        relation is RecordRelation.BelongsToSubject &&
+            (relation.target == targetIdentity || relation.target.contentId == record.platformId)
     }.map { it.toDetailRecord() }
     return DoubanSubjectSnapshot(subject.toDetailRecord(), related)
 }

@@ -139,20 +139,17 @@ object PluginDiscoveryManager {
 
                     val targetPackages = manifest.allTargetPackages()
                     val isNativeHostApp = manifest.capabilities.resolvedIntegrationMode == IntegrationMode.NATIVE_HOST_APP
-                    val trustConfirmed = if (isNativeHostApp) {
-                        true
-                    } else {
-                        PluginPreferencesStore.isTrustConfirmed(
-                            manifest.pluginId, certSha256, targetPackages, official
-                        )
-                    }
+                    val initialPolicy = resolveInitialPluginPolicy(official = official)
+                    val trustConfirmed = PluginPreferencesStore.isTrustConfirmed(
+                        manifest.pluginId, certSha256, targetPackages, official
+                    )
                     val enabled = PluginPreferencesStore.isPluginEnabled(
                         manifest.pluginId,
-                        defaultEnabled = official || isNativeHostApp
+                        defaultEnabled = initialPolicy.defaultEnabled
                     )
                     val rootAuth = PluginPreferencesStore.isRootPullAuthorized(
                         manifest.pluginId,
-                        defaultAuthorized = official || RecordSettings.rootModeEnabled.value
+                        defaultAuthorized = initialPolicy.defaultRootAuthorized
                     )
                     val failures = circuitFailures[manifest.pluginId] ?: 0
                     val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -488,6 +485,21 @@ object PluginDiscoveryManager {
     @Suppress("DEPRECATION")
     internal fun readSigningCertSha256(pm: PackageManager, pkg: String): String? =
         getPackageInfoCompat(pm, pkg)?.let(::extractSigningCertSha256)
+
+    internal data class InitialPluginPolicy(
+        val defaultEnabled: Boolean,
+        val defaultRootAuthorized: Boolean
+    )
+
+    /**
+     * Only same-certificate official plugins are auto-enabled and auto-authorized for Root pull.
+     * Third-party plugins (including NATIVE_HOST_APP) always require explicit user trust confirmation.
+     */
+    internal fun resolveInitialPluginPolicy(official: Boolean): InitialPluginPolicy =
+        InitialPluginPolicy(
+            defaultEnabled = official,
+            defaultRootAuthorized = official
+        )
 
     internal fun sha256ColonHex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes)

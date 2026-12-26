@@ -26,6 +26,7 @@ import com.melonhu.indexrecord.plugin.RelatedFilterTabDescriptor
 import com.melonhu.indexrecord.presentation.EngagementMetadata
 import com.melonhu.indexrecord.presentation.PlatformMetadataAdapters
 import com.melonhu.indexrecord.presentation.optionalEngagementCount
+import okhttp3.HttpUrl
 
 /**
  * Isolated read-only compatibility layer for pre-decoupling ObjectBox rows
@@ -327,8 +328,144 @@ internal object LegacyRecordCompat {
         else -> ""
     }
 
+    data class LegacyPlatformColors(
+        val brand: Long,
+        val lightContainer: Long,
+        val lightText: Long,
+        val darkContainer: Long,
+        val darkText: Long
+    )
+
+    private const val LEGACY_DOUBAN_USER_AGENT =
+        "api-client/1 com.douban.frodo/7.132.0(360) Android/34 platform/mobile"
+    private const val LEGACY_COOLAPK_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/130.0.6723.107 Mobile Safari/537.36 #CoolMarket#14.5.3"
+
     fun resolveLegacyBadgeColors(platform: String): Pair<Long, Long>? = when (platform.lowercase()) {
         "twitter", "x", "com.twitter.android" -> 0xFF000000L to 0xFFFFFFFFL
         else -> null
+    }
+
+    fun resolveLegacyThemeColors(platform: String): LegacyPlatformColors? = when (platform.lowercase()) {
+        "zhihu", "com.zhihu.android", "com.github.zly2006.zhplus", "com.github.zly2006.zhplus.lite",
+        "bluesky", "xyz.blueskyweb.app" -> LegacyPlatformColors(
+            brand = 0xFF0084FFL,
+            lightContainer = 0xFFE8F3FFL,
+            lightText = 0xFF0066CCL,
+            darkContainer = 0xFF102842L,
+            darkText = 0xFF70B8FFL
+        )
+        "douban", "com.douban.frodo" -> LegacyPlatformColors(
+            brand = 0xFF2E963DL,
+            lightContainer = 0xFFE8F5E9L,
+            lightText = 0xFF1B5E20L,
+            darkContainer = 0xFF14301BL,
+            darkText = 0xFF74C682L
+        )
+        "tieba", "com.baidu.tieba", "com.huanchengfly.tieba.post" -> LegacyPlatformColors(
+            brand = 0xFF4E6EF2L,
+            lightContainer = 0xFFEDF1FFL,
+            lightText = 0xFF3050D6L,
+            darkContainer = 0xFF15224DL,
+            darkText = 0xFF8AA3FFL
+        )
+        "weibo", "com.sina.weibo", "com.weico.international" -> LegacyPlatformColors(
+            brand = 0xFFE96B10L,
+            lightContainer = 0xFFFFF0E3L,
+            lightText = 0xFF963E00L,
+            darkContainer = 0xFF3B2314L,
+            darkText = 0xFFFFB77AL
+        )
+        "twitter", "x", "com.twitter.android", "threads", "com.instagram.barcelona" -> LegacyPlatformColors(
+            brand = 0xFF000000L,
+            lightContainer = 0xFFF0F0F0L,
+            lightText = 0xFF0F1419L,
+            darkContainer = 0xFF242628L,
+            darkText = 0xFFE7E9EAL
+        )
+        "reddit", "com.reddit.frontpage" -> LegacyPlatformColors(
+            brand = 0xFFFF4500L,
+            lightContainer = 0xFFFFEDE5L,
+            lightText = 0xFFA92E00L,
+            darkContainer = 0xFF3C1D12L,
+            darkText = 0xFFFFAB87L
+        )
+        "coolapk", "com.coolapk.market" -> LegacyPlatformColors(
+            brand = 0xFF0FB066L,
+            lightContainer = 0xFFE8F8F0L,
+            lightText = 0xFF0A6E3FL,
+            darkContainer = 0xFF143826L,
+            darkText = 0xFF7AE0AAL
+        )
+        "hupu", "com.hupu.games" -> LegacyPlatformColors(
+            brand = 0xFFC60100L,
+            lightContainer = 0xFFFFEBEEL,
+            lightText = 0xFFB71C1CL,
+            darkContainer = 0xFF3A1012L,
+            darkText = 0xFFFF8A85L
+        )
+        "xiaoheihe", "com.max.xiaoheihe" -> LegacyPlatformColors(
+            brand = 0xFF383C3FL,
+            lightContainer = 0xFFEBECEEL,
+            lightText = 0xFF202326L,
+            darkContainer = 0xFF232628L,
+            darkText = 0xFFDCDFE2L
+        )
+        "nga", "gov.pianzong.androidnga" -> LegacyPlatformColors(
+            brand = 0xFFB4691EL,
+            lightContainer = 0xFFFFF3E0L,
+            lightText = 0xFF7A440FL,
+            darkContainer = 0xFF3B2611L,
+            darkText = 0xFFFFCA8AL
+        )
+        "bilibili", "tv.danmaku.bili", "com.bilibili.app.in", "com.example.piliplus" -> LegacyPlatformColors(
+            brand = 0xFFFB7299L,
+            lightContainer = 0xFFFFEDF3L,
+            lightText = 0xFF97284DL,
+            darkContainer = 0xFF3B1D29L,
+            darkText = 0xFFFF9FBBL
+        )
+        "netease", "com.netease.cloudmusic" -> LegacyPlatformColors(
+            brand = 0xFFEC4141L,
+            lightContainer = 0xFFFFECECL,
+            lightText = 0xFFA81D1DL,
+            darkContainer = 0xFF3E1818L,
+            darkText = 0xFFFF9B9BL
+        )
+        else -> null
+    }
+
+    /** Upgrades legacy HTTP CDN image URLs (for archived rows without active plugin rules) to HTTPS. */
+    fun upgradeLegacyImageUrl(url: HttpUrl): HttpUrl {
+        val host = url.host
+        return if (!url.isHttps && url.port == 80 &&
+            (host.endsWith(".hdslb.com") || host.endsWith(".music.126.net"))
+        ) {
+            url.newBuilder().scheme("https").port(443).build()
+        } else {
+            url
+        }
+    }
+
+    /** Provides fallback anti-hotlink headers for archived rows whose plugin is not installed. */
+    fun resolveLegacyImageHeaders(url: HttpUrl): Map<String, String> {
+        val urlText = url.toString()
+        val host = url.host
+        return when {
+            urlText.contains("doubanio.com") || urlText.contains("douban.com") -> mapOf(
+                "User-Agent" to LEGACY_DOUBAN_USER_AGENT,
+                "Referer" to "https://frodo.douban.com/"
+            )
+            urlText.contains("coolapk.com") -> mapOf(
+                "User-Agent" to LEGACY_COOLAPK_USER_AGENT
+            )
+            urlText.contains("zhimg.com") || urlText.contains("zhihu.com") -> mapOf(
+                "Referer" to "https://www.zhihu.com/"
+            )
+            host == "sinaimg.cn" || host.endsWith(".sinaimg.cn") -> mapOf(
+                "Referer" to "https://weibo.com/"
+            )
+            else -> emptyMap()
+        }
     }
 }

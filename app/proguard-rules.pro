@@ -58,10 +58,6 @@
 -keep class com.melonhu.indexrecord.plugin.ipc.** { *; }
 -keepclassmembers class com.melonhu.indexrecord.plugin.ipc.** { *; }
 
-# 解析器内部用于 JSON 反序列化的结构模型
--keep class com.melonhu.indexrecord.parser.** { *; }
--keepclassmembers class com.melonhu.indexrecord.parser.** { *; }
-
 # 自动更新数据模型 (Gson 反序列化)
 -keep class com.melonhu.indexrecord.update.RemoteVersionInfo { *; }
 -keepclassmembers class com.melonhu.indexrecord.update.RemoteVersionInfo { *; }

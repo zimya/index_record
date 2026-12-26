@@ -362,5 +362,22 @@ class PluginSystemTest {
         )
         assertFalse(disabledNative.runtimeStatus.isActive)
         assertEquals(PluginHealthState.INACTIVE_NATIVE, disabledNative.healthState)
+
+        // Third-party native plugins must not be auto-enabled or auto-authorized for Root pull.
+        val thirdPartyPolicy = PluginDiscoveryManager.resolveInitialPluginPolicy(official = false)
+        assertFalse(thirdPartyPolicy.defaultEnabled)
+        assertFalse(thirdPartyPolicy.defaultRootAuthorized)
+        val officialPolicy = PluginDiscoveryManager.resolveInitialPluginPolicy(official = true)
+        assertTrue(officialPolicy.defaultEnabled)
+        assertTrue(officialPolicy.defaultRootAuthorized)
+
+        val untrustedNative = activeNative.copy(
+            enabled = thirdPartyPolicy.defaultEnabled,
+            rootPullAuthorized = thirdPartyPolicy.defaultRootAuthorized,
+            trustConfirmed = false
+        )
+        assertEquals(PluginHealthState.PENDING_TRUST, untrustedNative.healthState)
+        DynamicPlatformRegistry.update(listOf(untrustedNative), emptyMap())
+        assertTrue(DynamicPlatformRegistry.current.activePlugins.isEmpty())
     }
 }

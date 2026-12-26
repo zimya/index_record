@@ -2,6 +2,7 @@ package com.melonhu.indexrecord.ui.theme
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
+import com.melonhu.indexrecord.legacy.LegacyRecordCompat
 import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
 
 val IndexWhite = Color(0xFFFDFDFD)
@@ -116,22 +117,7 @@ private fun parseDynamicBrandColor(platform: String): Color? {
 
 fun getPlatformBrandColor(platform: String): Color? {
     parseDynamicBrandColor(platform)?.let { return it }
-    return when (platform.lowercase()) {
-        "zhihu", "com.zhihu.android", "com.github.zly2006.zhplus", "com.github.zly2006.zhplus.lite" -> ZhihuBlue
-        "douban", "com.douban.frodo" -> DoubanGreen
-        "tieba", "com.baidu.tieba", "com.huanchengfly.tieba.post" -> TiebaBlue
-        "weibo", "com.sina.weibo", "com.weico.international" -> WeiboOrange
-        "twitter", "x", "com.twitter.android", "threads", "com.instagram.barcelona" -> XBlack
-        "reddit", "com.reddit.frontpage" -> RedditOrange
-        "coolapk", "com.coolapk.market" -> CoolapkGreen
-        "hupu", "com.hupu.games" -> HupuRed
-        "xiaoheihe", "com.max.xiaoheihe" -> XiaoheiheDark
-        "bluesky", "xyz.blueskyweb.app" -> ZhihuBlue
-        "nga", "gov.pianzong.androidnga" -> NgaAmber
-        "bilibili", "tv.danmaku.bili", "com.bilibili.app.in", "com.example.piliplus" -> BilibiliPink
-        "netease", "com.netease.cloudmusic" -> NeteaseRed
-        else -> null
-    }
+    return LegacyRecordCompat.resolveLegacyThemeColors(platform)?.let { Color(it.brand.toInt()) }
 }
 
 /**
@@ -163,89 +149,25 @@ fun getPlatformThemeColor(platform: String, isDark: Boolean): PlatformThemeColor
             )
         }
     }
-    return when (platform.lowercase()) {
-        "zhihu", "com.zhihu.android", "com.github.zly2006.zhplus", "com.github.zly2006.zhplus.lite",
-        "bluesky", "xyz.blueskyweb.app" -> if (isDark) {
-            PlatformThemeColor(ZhihuBlue, ZhihuBlueDarkContainer, ZhihuBlueDarkText)
+    val legacy = LegacyRecordCompat.resolveLegacyThemeColors(platform)
+    if (legacy != null) {
+        return if (isDark) {
+            PlatformThemeColor(
+                brand = Color(legacy.brand.toInt()),
+                container = Color(legacy.darkContainer.toInt()),
+                text = Color(legacy.darkText.toInt())
+            )
         } else {
-            PlatformThemeColor(ZhihuBlue, ZhihuBlueLightContainer, ZhihuBlueLightText)
+            PlatformThemeColor(
+                brand = Color(legacy.brand.toInt()),
+                container = Color(legacy.lightContainer.toInt()),
+                text = Color(legacy.lightText.toInt())
+            )
         }
-        "douban", "com.douban.frodo" -> if (isDark) {
-            PlatformThemeColor(DoubanGreen, DoubanGreenDarkContainer, DoubanGreenDarkText)
-        } else {
-            PlatformThemeColor(DoubanGreen, DoubanGreenLightContainer, DoubanGreenLightText)
-        }
-        "tieba", "com.baidu.tieba", "com.huanchengfly.tieba.post" -> if (isDark) {
-            PlatformThemeColor(TiebaBlue, TiebaDarkContainer, TiebaDarkText)
-        } else {
-            PlatformThemeColor(TiebaBlue, TiebaLightContainer, TiebaLightText)
-        }
-        "weibo", "com.sina.weibo", "com.weico.international" -> if (isDark) {
-            PlatformThemeColor(WeiboOrange, Color(0xFF3B2314), Color(0xFFFFB77A))
-        } else {
-            PlatformThemeColor(WeiboOrange, Color(0xFFFFF0E3), Color(0xFF963E00))
-        }
-        "twitter", "x", "com.twitter.android", "threads", "com.instagram.barcelona" -> if (isDark) {
-            PlatformThemeColor(XBlack, XDarkContainer, XDarkText)
-        } else {
-            PlatformThemeColor(XBlack, XLightContainer, XLightText)
-        }
-        "reddit", "com.reddit.frontpage" -> if (isDark) {
-            PlatformThemeColor(RedditOrange, RedditDarkContainer, RedditDarkText)
-        } else {
-            PlatformThemeColor(RedditOrange, RedditLightContainer, RedditLightText)
-        }
-        "coolapk", "com.coolapk.market" -> if (isDark) {
-            PlatformThemeColor(CoolapkGreen, CoolapkDarkContainer, CoolapkDarkText)
-        } else {
-            PlatformThemeColor(CoolapkGreen, CoolapkLightContainer, CoolapkLightText)
-        }
-        "hupu", "com.hupu.games" -> if (isDark) {
-            PlatformThemeColor(HupuRed, HupuRedDarkContainer, HupuRedDarkText)
-        } else {
-            PlatformThemeColor(HupuRed, HupuRedLightContainer, HupuRedLightText)
-        }
-        "xiaoheihe", "com.max.xiaoheihe" -> if (isDark) {
-            PlatformThemeColor(XiaoheiheDark, XiaoheiheDarkContainer, XiaoheiheDarkText)
-        } else {
-            PlatformThemeColor(XiaoheiheDark, XiaoheiheLightContainer, XiaoheiheLightText)
-        }
-        "nga", "gov.pianzong.androidnga" -> if (isDark) {
-            PlatformThemeColor(NgaAmber, NgaDarkContainer, NgaDarkText)
-        } else {
-            PlatformThemeColor(NgaAmber, NgaLightContainer, NgaLightText)
-        }
-        "bilibili", "tv.danmaku.bili", "com.bilibili.app.in", "com.example.piliplus" -> if (isDark) {
-            PlatformThemeColor(BilibiliPink, BilibiliDarkContainer, BilibiliDarkText)
-        } else {
-            PlatformThemeColor(BilibiliPink, BilibiliLightContainer, BilibiliLightText)
-        }
-        "netease", "com.netease.cloudmusic" -> if (isDark) {
-            PlatformThemeColor(NeteaseRed, NeteaseDarkContainer, NeteaseDarkText)
-        } else {
-            PlatformThemeColor(NeteaseRed, NeteaseLightContainer, NeteaseLightText)
-        }
-        else -> {
-            val dynamicBrand = parseDynamicBrandColor(platform)
-            if (dynamicBrand != null) {
-                if (isDark) {
-                    PlatformThemeColor(
-                        brand = dynamicBrand,
-                        container = lerp(dynamicBrand, Color(0xFF1A1C1E), 0.78f),
-                        text = lerp(dynamicBrand, Color.White, 0.55f)
-                    )
-                } else {
-                    PlatformThemeColor(
-                        brand = dynamicBrand,
-                        container = lerp(dynamicBrand, Color.White, 0.86f),
-                        text = lerp(dynamicBrand, Color.Black, 0.35f)
-                    )
-                }
-            } else if (isDark) {
-                PlatformThemeColor(IndexBlue, Color(0xFF2A2B30), Color(0xFFD0D0D5))
-            } else {
-                PlatformThemeColor(IndexDarkBlue, Color(0xFFF0F0F3), Color(0xFF4A4B50))
-            }
-        }
+    }
+    return if (isDark) {
+        PlatformThemeColor(IndexBlue, Color(0xFF2A2B30), Color(0xFFD0D0D5))
+    } else {
+        PlatformThemeColor(IndexDarkBlue, Color(0xFFF0F0F3), Color(0xFF4A4B50))
     }
 }

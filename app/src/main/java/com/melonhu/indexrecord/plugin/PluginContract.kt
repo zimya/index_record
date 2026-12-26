@@ -280,8 +280,8 @@ data class InstalledPlugin(
     val healthState: PluginHealthState
         get() = when {
             !protocolCompatible -> PluginHealthState.INCOMPATIBLE
-            !enabled -> PluginHealthState.DISABLED
             !trustConfirmed -> PluginHealthState.PENDING_TRUST
+            !enabled -> PluginHealthState.DISABLED
             circuitOpen -> PluginHealthState.CIRCUIT_OPEN
             isNativeHostApp -> if (runtimeStatus.nativeIntegrated) PluginHealthState.ACTIVE else PluginHealthState.INACTIVE_NATIVE
             !runtimeStatus.reachable -> PluginHealthState.UNKNOWN_UNREACHABLE

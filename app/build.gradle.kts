@@ -187,10 +187,8 @@ project.afterEvaluate {
     // 只有在 debug 模式下才排除 objectbox-android (因为 objectbrowser 自带了)
     // 防止类重复冲突
     configurations.findByName("debugRuntimeClasspath")?.exclude(group = "io.objectbox", module = "objectbox-android")
-    // libxposed 102.0.0 的 aar metadata 中 minCompileSdk 声明为 37，忽略此项检查
-    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-        exclude("**/me/melon/record/**")
-    }
+    // material3 1.5.0-alpha22 / compose 1.12.0-alpha03 要求 compileSdk 37 与 AGP 9.1.0+，
+    // lifecycle-compose 2.9.4 要求 compileSdk 35+；当前项目停留在 compileSdk 34 / AGP 8.8.0，需跳过 AAR metadata 检查。
     tasks.matching { it.name.contains("AarMetadata") }.configureEach {
         enabled = false
     }

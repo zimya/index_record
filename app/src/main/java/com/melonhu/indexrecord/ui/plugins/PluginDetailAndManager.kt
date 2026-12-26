@@ -322,10 +322,16 @@ fun PluginManagerScreen(
         var allowRoot by remember(plugin.pluginId) { mutableStateOf(RecordSettings.rootModeEnabled.value) }
         AlertDialog(
             onDismissRequest = { trustDialogPlugin = null },
-            title = { Text("启用第三方插件？") },
+            title = { Text(if (plugin.isNativeHostApp) "启用原生接入应用？" else "启用第三方插件？") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("「${plugin.manifest.name}」为非官方签名插件。")
+                    Text(
+                        if (plugin.isNativeHostApp) {
+                            "「${plugin.manifest.name}」为非官方签名的原生接入应用，仅可写入其自身包名数据。"
+                        } else {
+                            "「${plugin.manifest.name}」为非官方签名插件。"
+                        }
+                    )
                     Text(
                         "目标应用：${plugin.manifest.allTargetPackages().joinToString(", ")}",
                         style = MaterialTheme.typography.bodySmall,
@@ -336,7 +342,7 @@ fun PluginManagerScreen(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    if (plugin.hasInternetPermission) {
+                    if (!plugin.isNativeHostApp && plugin.hasInternetPermission) {
                         Text(
                             "⚠ 声明了联网权限，请确认来源可信。",
                             color = MaterialTheme.colorScheme.error,

@@ -29,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 
 enum class BrowseFilter {
     ALL,
@@ -378,7 +379,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         PluginRepoClient.launchSystemUninstaller(getApplication(), packageName)
     }
 
-    fun openLsposedManager(): Boolean {
+    fun openLsposedManager() {
         val app = getApplication<Application>()
         val candidates = listOf(
             "org.lsposed.manager",
@@ -390,11 +391,37 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
             if (intent != null) {
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 app.startActivity(intent)
-                return true
+                return
             }
         }
-        _message.value = "未找到 LSPosed 管理器桌面入口，请通过系统通知或拨号盘打开 LSPosed"
-        return false
+        val fallbackMsg = "未找到 LSPosed 管理器桌面入口，请通过系统通知或拨号盘 *#*#5776733#*#* 打开"
+        if (!RecordSettings.rootModeEnabled.value) {
+            _message.value = fallbackMsg
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val opened = runCatching {
+                val action = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    "android.telephony.action.SECRET_CODE"
+                } else {
+                    "android.provider.Telephony.SECRET_CODE"
+                }
+                val cmd = "[ -d /data/adb/lspd ] && am broadcast -a $action -d android_secret_code://5776733 android"
+                val process = ProcessBuilder("su", "-M", "-c", cmd)
+                    .redirectErrorStream(true)
+                    .start()
+                try {
+                    val output = process.inputStream.bufferedReader().use { it.readText() }
+                    val finished = process.waitFor(5, TimeUnit.SECONDS)
+                    finished && process.exitValue() == 0 && output.contains("Broadcast completed")
+                } finally {
+                    process.destroyForcibly()
+                }
+            }.getOrDefault(false)
+            if (!opened) {
+                _message.value = fallbackMsg
+            }
+        }
     }
 
     fun addRepoSource(name: String, url: String) {

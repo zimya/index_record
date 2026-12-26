@@ -76,7 +76,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -88,7 +88,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -111,12 +110,12 @@ import com.melonhu.indexrecord.plugin.PluginRepoSource
 import com.melonhu.indexrecord.plugin.PluginTrustLevel
 import com.melonhu.indexrecord.settings.RecordSettings
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
+import com.melonhu.indexrecord.ui.home.HomePullRefreshBar
 import com.melonhu.indexrecord.ui.util.rememberAppHapticFeedback
 import com.melonhu.indexrecord.viewmodel.BrowseFilter
 import com.melonhu.indexrecord.viewmodel.PluginDownloadState
 import com.melonhu.indexrecord.viewmodel.PluginInstallPhase
 import com.melonhu.indexrecord.viewmodel.PluginManagerViewModel
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -190,7 +189,6 @@ fun PluginManagerScreen(
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 DetailTopAppBar(
                     title = "插件管理",
@@ -316,6 +314,11 @@ fun PluginManagerScreen(
                 }
             }
         }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
     }
 
     trustDialogPlugin?.let { plugin ->
@@ -688,17 +691,7 @@ private fun BrowsePluginsTab(
     val installedById = remember(installed) { installed.associateBy { it.pluginId } }
     val isAnyDownloading = downloadState != null
     val pullState = rememberPullToRefreshState()
-    val appHaptics = rememberAppHapticFeedback()
-
-    LaunchedEffect(pullState) {
-        snapshotFlow { pullState.distanceFraction >= 1f }
-            .distinctUntilChanged()
-            .collect { reachedThreshold ->
-                if (reachedThreshold && !isLoading) {
-                    appHaptics.refreshThreshold()
-                }
-            }
-    }
+    val isPullRefreshing = isLoading && catalog.isNotEmpty()
 
     val filtered = remember(catalog, searchQuery, filter, installedTargets) {
         val q = searchQuery.trim().lowercase()
@@ -806,13 +799,15 @@ private fun BrowsePluginsTab(
             }
         }
 
-        PullToRefreshBox(
-            isRefreshing = isLoading && catalog.isNotEmpty(),
-            onRefresh = onRefresh,
-            state = pullState,
+        Box(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
+                .pullToRefresh(
+                    isRefreshing = isPullRefreshing,
+                    state = pullState,
+                    onRefresh = onRefresh
+                )
         ) {
             if (isLoading && catalog.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -1002,6 +997,14 @@ private fun BrowsePluginsTab(
                     }
                 }
             }
+
+            HomePullRefreshBar(
+                state = pullState,
+                isRefreshing = isPullRefreshing,
+                loading = isPullRefreshing,
+                syncFraction = null,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
     }
 }

@@ -58,7 +58,8 @@ internal fun isDeferredVisitRecord(record: UniversalRecord): Boolean {
 internal class DeferredVisitCorrelator(
     private val history: RecordSnapshotStorage,
     private val beforeAppend: (UniversalRecord) -> Unit,
-    private val onAdmitted: (UniversalRecord) -> Unit = {}
+    private val onAdmitted: (UniversalRecord) -> Unit = {},
+    private val legacyRedditFallback: Boolean = false
 ) {
     private fun visitPrefixFor(platform: String): String =
         if (platform == "reddit") REDDIT_VISIT_KEY_PREFIX else "visit:$platform:"
@@ -68,7 +69,9 @@ internal class DeferredVisitCorrelator(
 
     fun accept(rawId: Long, records: List<UniversalRecord>, visits: List<DeferredReadVisit>, now: Long, eventId: String? = null) {
         prunePendingHistory(history, now)
-        val candidates = records.filter { isDeferredCandidate(it) }
+        val candidates = records.filter {
+            isDeferredVisitRecord(it) || (legacyRedditFallback && it.platform == "reddit" && it.recordType == "post")
+        }
         for ((index, record) in candidates.withIndex()) {
             if (!hasCompleteDeferredBody(record) || record.captureTime < now - PENDING_HISTORY_TTL_MILLIS) continue
             val key = "${contentPrefixFor(record.platform)}${eventId ?: rawId}:${record.platformId}:$index"
@@ -104,19 +107,6 @@ internal class DeferredVisitCorrelator(
             release(platform, postId)
         }
         prunePendingHistory(history, now)
-    }
-
-    private fun isDeferredCandidate(record: UniversalRecord): Boolean {
-        val declared = runCatching {
-            if (!record.extraMetadata.contains("\"_std\"")) null
-            else JsonParser.parseString(record.extraMetadata).asJsonObject
-                .getAsJsonObject("_std")
-                ?.get("visit_mode")
-                ?.takeIf { it.isJsonPrimitive }
-                ?.asString
-        }.getOrNull()
-        if (declared != null) return declared.equals("DEFERRED_CORRELATE", ignoreCase = true)
-        return record.platform == "reddit" && record.recordType == "post"
     }
 
     private fun visitKey(visit: DeferredReadVisit): String {

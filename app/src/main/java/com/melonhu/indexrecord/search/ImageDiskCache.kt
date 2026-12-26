@@ -61,6 +61,7 @@ internal class ImageDiskCache(directory: File) {
 
     @Synchronized
     fun published(file: File, limit: Long, contentId: String = file.name) {
+        deleteOnRelease.remove(file)
         contentIds[file] = contentId
         track(file, file.length())
         trim(limit)

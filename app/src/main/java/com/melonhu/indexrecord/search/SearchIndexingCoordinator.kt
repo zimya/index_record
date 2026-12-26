@@ -698,12 +698,17 @@ internal class SearchIndexingCoordinator(
                         task.imageUrl,
                         allowed = { canRunSemanticIndexing() && canRunImageDownloadAndOcr() },
                         onDownloadDeferred = {
-                            ftsStore.markImageDownloaded(task.imageId, IndexStatus.PENDING)
-                            if (canRunImageDownloadAndOcr()) downloadWakeChannel.trySend(Unit)
+                            if (canRunSemanticIndexing()) {
+                                ftsStore.markImageDownloaded(task.imageId, IndexStatus.PENDING)
+                                if (canRunImageDownloadAndOcr()) downloadWakeChannel.trySend(Unit)
+                            }
                         }
                     ) { file ->
                         if (!canRunSemanticIndexing() || !gemmaReady) return@withImage
                         val vector = file?.let { imageProcessor.embedImage(it, modelManager::embedImage) }
+                        if (file != null && vector == null && (!canRunSemanticIndexing() || !gemmaReady || modelManager.downloadState.value.status != ModelDownloadStatus.READY)) {
+                            return@withImage
+                        }
                         vectorWriter.writeImage(task.imageId, vector)
                         progressUpdates.trySend(Unit)
                     }

@@ -29,11 +29,12 @@ object PluginRecordConverter {
         data class Invalid(val reason: String) : ConversionResult
     }
 
+    @Suppress("USELESS_ELVIS")
     fun convert(dto: PluginRecordDto, manifest: PluginManifest?): ConversionResult {
-        val platform = dto.platform.trim()
-        val recordType = dto.recordType.trim()
-        val platformId = dto.platformId.trim()
-        val contentFormat = dto.contentFormat.trim()
+        val platform = (dto.platform ?: "").trim()
+        val recordType = (dto.recordType ?: "").trim()
+        val platformId = (dto.platformId ?: "").trim()
+        val contentFormat = (dto.contentFormat ?: "").trim()
 
         if (platform.isEmpty()) return ConversionResult.Invalid("Empty platform")
         if (recordType.isEmpty()) return ConversionResult.Invalid("Empty recordType")
@@ -60,8 +61,8 @@ object PluginRecordConverter {
             ?.resolvedRole
         val extraJson = buildExtraMetadataJson(dto, declaredRole)
         val normalizedCanonicalId = dto.canonicalId?.trim()?.takeIf { it.isNotBlank() }
-        val normalizedRootId = dto.rootId.trim().takeIf { it.isNotBlank() }
-        val normalizedRelationKind = dto.relationKind.trim()
+        val normalizedRootId = (dto.rootId ?: "").trim().takeIf { it.isNotBlank() }
+        val normalizedRelationKind = (dto.relationKind ?: "").trim()
             .takeIf { it.isNotBlank() && !it.equals("NONE", ignoreCase = true) }
             ?.lowercase()
         val record = UniversalRecord(
@@ -69,13 +70,13 @@ object PluginRecordConverter {
             recordType = recordType,
             sourceApp = dto.sourceApp?.takeIf { it.isNotBlank() },
             platformId = platformId,
-            title = dto.title,
-            content = dto.content,
-            authorId = dto.authorId,
-            authorName = dto.authorName,
-            authorAvatar = dto.authorAvatar,
-            sourceUrl = dto.sourceUrl,
-            parentId = dto.parentId,
+            title = dto.title ?: "",
+            content = dto.content ?: "",
+            authorId = dto.authorId ?: "",
+            authorName = dto.authorName ?: "",
+            authorAvatar = dto.authorAvatar ?: "",
+            sourceUrl = dto.sourceUrl ?: "",
+            parentId = dto.parentId ?: "",
             publishTime = dto.publishTime,
             captureTime = if (dto.captureTime > 0L) dto.captureTime else System.currentTimeMillis(),
             extraMetadata = extraJson,
@@ -93,6 +94,7 @@ object PluginRecordConverter {
         )
     }
 
+    @Suppress("USELESS_ELVIS")
     internal fun buildExtraMetadataJson(
         dto: PluginRecordDto,
         declaredRole: com.melonhu.indexrecord.plugin.RecordRole? = null
@@ -113,15 +115,15 @@ object PluginRecordConverter {
             std.addProperty("canonical_id", it)
             hasStd = true
         }
-        dto.rootId.takeIf { it.isNotBlank() }?.let {
+        (dto.rootId ?: "").takeIf { it.isNotBlank() }?.let {
             std.addProperty("root_id", it)
             hasStd = true
         }
-        dto.relationKind.takeIf { it.isNotBlank() && !it.equals("NONE", ignoreCase = true) }?.let {
+        (dto.relationKind ?: "").takeIf { it.isNotBlank() && !it.equals("NONE", ignoreCase = true) }?.let {
             std.addProperty("relation_kind", it.lowercase())
             hasStd = true
         }
-        dto.mergePolicy.takeIf { it.isNotBlank() && !it.equals("DEFAULT", ignoreCase = true) }?.let {
+        (dto.mergePolicy ?: "").takeIf { it.isNotBlank() && !it.equals("DEFAULT", ignoreCase = true) }?.let {
             std.addProperty("merge_policy", it.uppercase())
             hasStd = true
         }
@@ -129,7 +131,7 @@ object PluginRecordConverter {
             std.addProperty("body_complete", it)
             hasStd = true
         }
-        dto.visitMode.takeIf { it.isNotBlank() && !it.equals("IMMEDIATE", ignoreCase = true) }?.let {
+        (dto.visitMode ?: "").takeIf { it.isNotBlank() && !it.equals("IMMEDIATE", ignoreCase = true) }?.let {
             std.addProperty("visit_mode", it.uppercase())
             hasStd = true
         }

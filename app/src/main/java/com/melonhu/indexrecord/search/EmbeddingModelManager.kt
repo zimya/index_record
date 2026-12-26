@@ -219,22 +219,26 @@ internal class EmbeddingModelManager(
 
     fun pauseDownload() {
         activeSession?.stop(StopMode.PAUSE)
-        val partial = partFile().let { if (it.exists()) it.length().coerceIn(0L, EXPECTED_MODEL_BYTES) else 0L }
-        _downloadState.value = ModelDownloadState(
-            status = if (partial > 0L) ModelDownloadStatus.PAUSED else ModelDownloadStatus.NOT_DOWNLOADED,
-            downloadedBytes = partial,
-            totalBytes = EXPECTED_MODEL_BYTES
-        )
+        downloadScope.launch(Dispatchers.IO) {
+            val partial = partFile().let { if (it.exists()) it.length().coerceIn(0L, EXPECTED_MODEL_BYTES) else 0L }
+            _downloadState.value = ModelDownloadState(
+                status = if (partial > 0L) ModelDownloadStatus.PAUSED else ModelDownloadStatus.NOT_DOWNLOADED,
+                downloadedBytes = partial,
+                totalBytes = EXPECTED_MODEL_BYTES
+            )
+        }
     }
 
     fun cancelDownload() {
         activeSession?.stop(StopMode.CANCEL)
-        partFile().delete()
         _downloadState.value = ModelDownloadState(
             status = ModelDownloadStatus.NOT_DOWNLOADED,
             downloadedBytes = 0L,
             totalBytes = EXPECTED_MODEL_BYTES
         )
+        downloadScope.launch(Dispatchers.IO) {
+            partFile().delete()
+        }
     }
 
     suspend fun deleteDownloadedModel() {
@@ -508,8 +512,9 @@ internal class EmbeddingModelManager(
     private fun prompt(input: DocumentInput, limit: Int = MAX_DOC_CHARS) =
         listOf(InputData.Text("title: ${input.title} | text: ${input.text.take(limit)}"))
 
-    suspend fun embedDocuments(inputs: List<DocumentInput>): List<FloatArray?> {
-        if (!ensureInitialized()) return List(inputs.size) { null }
+    suspend fun embedDocuments(inputs: List<DocumentInput>): List<FloatArray?>? {
+        if (!ensureInitialized()) return null
+        if (inferenceMutex.withLock { engine == null }) return null
         return resolveDocumentBatch(inputs, batch = { documents ->
             inferenceMutex.withLock {
                 val active = engine ?: return@withLock null
@@ -540,7 +545,7 @@ internal class EmbeddingModelManager(
                 if (input.text.length > limit) result = computeSingle(prompt(input, limit))
             }
             result
-        })
+        }).takeUnless { results -> results.all { it == null } && inferenceMutex.withLock { engine == null } }
     }
 
     suspend fun embedQuery(query: String): FloatArray? {
@@ -569,6 +574,8 @@ internal class EmbeddingModelManager(
                     lastInferenceError = null
                 }
                 vec
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 lastInferenceError = t.message ?: t.javaClass.simpleName
                 Log.w(TAG, "Embedding inference failed", t)

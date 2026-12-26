@@ -105,9 +105,9 @@ data class ComputedStatsBundle(
 )
 
 object WordCountUtils {
-    private val MARKDOWN_IMAGE_REGEX = Regex("""!\[.*?\]\(.*?\)""")
-    private val MARKDOWN_LINK_REGEX = Regex("""\[(.*?)\]\(.*?\)""")
-    private val HTML_TAG_REGEX = Regex("""<[^>]+>""")
+    private val MARKDOWN_IMAGE_REGEX = Regex("""!\[[^\]\n]*\]\([^)\n]*\)""")
+    private val MARKDOWN_LINK_REGEX = Regex("""\[([^\]\n]*)\]\([^)\n]*\)""")
+    private val HTML_TAG_REGEX = Regex("""<[^>]{1,256}>""")
 
     fun countWords(title: String?, content: String?): Long {
         var count = 0L

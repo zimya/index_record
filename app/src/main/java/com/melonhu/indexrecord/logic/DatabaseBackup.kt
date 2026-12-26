@@ -46,6 +46,9 @@ internal const val BACKUP_FORMAT = BackupArchiveFormat.ARCHIVE_FORMAT
 internal const val BACKUP_VERSION = BackupArchiveFormat.ARCHIVE_VERSION
 
 private const val IMPORT_CHUNK_SIZE = 500
+private const val RAW_IMPORT_MAX_BATCH_SIZE = 50
+private const val RAW_IMPORT_MAX_BATCH_BYTES = 4 * 1024 * 1024
+private const val MAX_MANIFEST_BYTES = 64 * 1024
 private const val STREAM_BUFFER_BYTES = 64 * 1024
 
 internal enum class BackupErrorReason {
@@ -139,6 +142,28 @@ internal interface DatabaseBackupStorage {
     fun findDoubanInterests(): List<UniversalRecord>? = null
 
     fun findTwitterComments(): List<UniversalRecord>? = null
+
+    fun buildDoubanInterestsByParent(): HashMap<String, MutableSet<String>>? =
+        findDoubanInterests()?.let { loaded ->
+            HashMap<String, MutableSet<String>>().also { index ->
+                for (item in loaded) {
+                    if (item.parentId.isNotBlank()) {
+                        index.getOrPut(item.parentId) { LinkedHashSet(2) }.add(item.platformId)
+                    }
+                }
+            }
+        }
+
+    fun buildTwitterCommentsByParent(): HashMap<String, MutableSet<String>>? =
+        findTwitterComments()?.let { loaded ->
+            HashMap<String, MutableSet<String>>().also { index ->
+                for (item in loaded) {
+                    if (item.parentId.isNotBlank()) {
+                        index.getOrPut(item.parentId) { LinkedHashSet(2) }.add(item.platformId)
+                    }
+                }
+            }
+        }
 }
 
 internal class ObjectBoxBackupStorage(
@@ -228,7 +253,28 @@ internal class ObjectBoxBackupStorage(
 
     override fun insertRawDataBatch(items: List<RawData>) {
         if (items.isEmpty()) return
-        rawBox.put(items.map { it.copy(id = 0L) })
+        for (item in items) item.id = 0L
+        rawBox.put(items)
+    }
+
+    override fun buildDoubanInterestsByParent(): HashMap<String, MutableSet<String>> {
+        val index = HashMap<String, MutableSet<String>>()
+        recordBox.streamById(UniversalRecord_.id, { it.id }) { item ->
+            if (item.platform == "douban" && item.recordType == "interest" && item.parentId.isNotBlank()) {
+                index.getOrPut(item.parentId) { LinkedHashSet(2) }.add(item.platformId)
+            }
+        }
+        return index
+    }
+
+    override fun buildTwitterCommentsByParent(): HashMap<String, MutableSet<String>> {
+        val index = HashMap<String, MutableSet<String>>()
+        recordBox.streamById(UniversalRecord_.id, { it.id }) { item ->
+            if (item.platform == "twitter" && item.recordType == "comment" && item.parentId.isNotBlank()) {
+                index.getOrPut(item.parentId) { LinkedHashSet(2) }.add(item.platformId)
+            }
+        }
+        return index
     }
 
     override fun findDoubanInterests(): List<UniversalRecord> {
@@ -390,7 +436,7 @@ internal class DatabaseBackupManager(
                 )
             }
             val manifestText = archive.getInputStream(manifestEntry).use { stream ->
-                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).readText()
+                readBoundedUtf8(stream, MAX_MANIFEST_BYTES)
             }
             val manifest = validateManifest(manifestText)
 
@@ -548,7 +594,7 @@ private class ImportSession(
     private var doubanInterestsByParent: HashMap<String, MutableSet<String>>? = null
     private var twitterCommentsByParent: HashMap<String, MutableSet<String>>? = null
 
-    private var existingRawBuckets: HashSet<RawDataBucketKey>? = null
+    private var existingRawDigests: HashMap<String, MutableList<String?>>? = null
 
     fun importEntry(entryName: String, reader: BufferedReader) {
         when (entryName) {
@@ -696,7 +742,7 @@ private class ImportSession(
         val checkedIdentities = HashSet<RecordIdentity>()
         for (dirty in dirtyRecords) {
             val identity = dirty.identity
-            if (identity in knownSnapshotIdentities || !checkedIdentities.add(identity)) continue
+            if (identity in knownSnapshotIdentities || identity in newlyInsertedIdentities || !checkedIdentities.add(identity)) continue
             for (storageId in identity.storageIds()) {
                 val old = preChunkOriginals[storageId] ?: chunkRepo.findPreChunk(storageId) ?: continue
                 if (old.identity != identity || com.melonhu.indexrecord.data.model.isAuxiliaryNoSnapshot(old)) continue
@@ -821,12 +867,16 @@ private class ImportSession(
     }
 
     private fun importRawData(reader: BufferedReader) {
-        val chunk = ArrayList<RawData>(IMPORT_CHUNK_SIZE)
+        val chunk = ArrayList<RawData>(RAW_IMPORT_MAX_BATCH_SIZE)
+        var chunkBytes = 0
         forEachJsonLine(BackupArchiveFormat.ENTRY_RAW_DATA, reader) { line ->
-            chunk.add(decodeBackupRawData(line))
-            if (chunk.size >= IMPORT_CHUNK_SIZE) {
+            val raw = decodeBackupRawData(line)
+            chunk.add(raw)
+            chunkBytes += raw.json.length + raw.url.length
+            if (chunk.size >= RAW_IMPORT_MAX_BATCH_SIZE || chunkBytes >= RAW_IMPORT_MAX_BATCH_BYTES) {
                 processRawDataChunk(chunk)
                 chunk.clear()
+                chunkBytes = 0
             }
         }
         if (chunk.isNotEmpty()) {
@@ -836,30 +886,25 @@ private class ImportSession(
     }
 
     private fun processRawDataChunk(chunk: List<RawData>) {
-        val buckets = existingRawBuckets ?: HashSet<RawDataBucketKey>().also { set ->
+        val digests = existingRawDigests ?: HashMap<String, MutableList<String?>>().also { map ->
             if (storage.countRawData() > 0L) {
                 storage.streamRawData { existing ->
-                    set.add(rawBucketKey(existing))
+                    map.getOrPut(rawContentDigest(existing)) { ArrayList(1) }.add(existing.eventId)
                 }
             }
-            existingRawBuckets = set
+            existingRawDigests = map
         }
 
         val batchToInsert = ArrayList<RawData>(chunk.size)
-        val pendingByBucket = HashMap<RawDataBucketKey, MutableList<RawData>>()
         for (raw in chunk) {
-            val key = rawBucketKey(raw)
-            val isDuplicate = if (buckets.add(key)) {
-                false
-            } else {
-                pendingByBucket[key]?.any { sameRawData(it, raw) } == true ||
-                    storage.hasMatchingRawData(raw)
-            }
+            val digest = rawContentDigest(raw)
+            val seenEvents = digests[digest]
+            val isDuplicate = seenEvents != null && seenEvents.any { it == null || raw.eventId == null || it == raw.eventId }
             if (isDuplicate) {
                 rawDataSkipped++
             } else {
+                digests.getOrPut(digest) { ArrayList(1) }.add(raw.eventId)
                 batchToInsert.add(raw)
-                pendingByBucket.getOrPut(key) { ArrayList(1) }.add(raw)
                 rawDataInserted++
             }
             processed++
@@ -940,6 +985,12 @@ private class ImportSession(
                         preChunkOriginals[answer.platformId] = answer.copy()
                     }
                 }
+                for (dirty in dirtyPuts.values) {
+                    if (dirty.platform == "zhihu" && dirty.recordType == "answer") {
+                        if (dirty.parentId.isBlank()) map[dirty.platformId] = dirty
+                        else map.remove(dirty.platformId)
+                    }
+                }
                 unboundZhihuAnswersCache = map
             }
             return cache.values.map { it.copy() }
@@ -971,13 +1022,7 @@ private class ImportSession(
 
         private fun ensureDoubanInterestsByParent(): HashMap<String, MutableSet<String>>? {
             doubanInterestsByParent?.let { return it }
-            val loaded = storage.findDoubanInterests() ?: return null
-            val index = HashMap<String, MutableSet<String>>()
-            for (item in loaded) {
-                if (item.parentId.isNotBlank()) {
-                    index.getOrPut(item.parentId) { LinkedHashSet(2) }.add(item.platformId)
-                }
-            }
+            val index = storage.buildDoubanInterestsByParent() ?: return null
             for (dirty in dirtyPuts.values) {
                 if (dirty.platform == "douban" && dirty.recordType == "interest" && dirty.parentId.isNotBlank()) {
                     index.getOrPut(dirty.parentId) { LinkedHashSet(2) }.add(dirty.platformId)
@@ -989,13 +1034,7 @@ private class ImportSession(
 
         private fun ensureTwitterCommentsByParent(): HashMap<String, MutableSet<String>>? {
             twitterCommentsByParent?.let { return it }
-            val loaded = storage.findTwitterComments() ?: return null
-            val index = HashMap<String, MutableSet<String>>()
-            for (item in loaded) {
-                if (item.parentId.isNotBlank()) {
-                    index.getOrPut(item.parentId) { LinkedHashSet(2) }.add(item.platformId)
-                }
-            }
+            val index = storage.buildTwitterCommentsByParent() ?: return null
             for (dirty in dirtyPuts.values) {
                 if (dirty.platform == "twitter" && dirty.recordType == "comment" && dirty.parentId.isNotBlank()) {
                     index.getOrPut(dirty.parentId) { LinkedHashSet(2) }.add(dirty.platformId)
@@ -1107,13 +1146,34 @@ private class ImportSession(
         return "import:$hex:${snapshot.key}"
     }
 
-    private fun rawBucketKey(raw: RawData): RawDataBucketKey = RawDataBucketKey(
-        timestamp = raw.timestamp,
-        hostAppHash = raw.hostApp.hashCode(),
-        urlHash = raw.url.hashCode(),
-        jsonHash = raw.json.hashCode()
-    )
+    private fun rawContentDigest(raw: RawData): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        fun feed(value: String) {
+            val bytes = value.toByteArray(Charsets.UTF_8)
+            md.update(bytes)
+            md.update(0)
+        }
+        md.update(raw.timestamp.toString().toByteArray(Charsets.UTF_8))
+        md.update(0)
+        feed(raw.hostApp)
+        feed(raw.url)
+        feed(raw.json)
+        return md.digest().joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+    }
+}
 
-    private fun sameRawData(a: RawData, b: RawData): Boolean =
-        a.timestamp == b.timestamp && a.hostApp == b.hostApp && a.url == b.url && a.json == b.json && sameRawEvent(a, b)
+private fun readBoundedUtf8(stream: InputStream, maxBytes: Int): String {
+    val out = java.io.ByteArrayOutputStream()
+    val buf = ByteArray(4096)
+    var total = 0
+    while (true) {
+        val n = stream.read(buf)
+        if (n == -1) break
+        total += n
+        if (total > maxBytes) {
+            throw BackupException(BackupErrorReason.INVALID_ARCHIVE, "Backup manifest exceeds size limit")
+        }
+        out.write(buf, 0, n)
+    }
+    return out.toString(Charsets.UTF_8.name())
 }

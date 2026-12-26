@@ -199,4 +199,62 @@ class StorageIntegrationTest {
             assertTrue(ids(old).isEmpty())
         }
     }
+
+    @Test fun crossChunkTwitterImportDoesNotFabricateLegacySnapshot() {
+        val bytes = ByteArrayOutputStream()
+        database().use { source ->
+            val box = source.boxFor(UniversalRecord::class.java)
+            // Place twitter_tweet_X in chunk 1 (index 0) and twitter_comment_X in chunk 2 (index 505).
+            val tweet = UniversalRecord(
+                platform = "twitter", recordType = "tweet", platformId = "twitter_tweet_900",
+                captureTime = 1000L, publishTime = 1000L, content = "Tweet body", contentFormat = "plain_text"
+            )
+            box.put(tweet)
+            for (i in 1..505) {
+                box.put(sample(i).copy(platformId = "demo_post_pad_$i"))
+            }
+            val commentRole = UniversalRecord(
+                platform = "twitter", recordType = "comment", platformId = "twitter_comment_900",
+                captureTime = 2000L, publishTime = 1000L, content = "Tweet body updated", parentId = "twitter_tweet_1",
+                contentFormat = "plain_text"
+            )
+            box.put(commentRole)
+            val snapBox = source.boxFor(RecordSnapshot::class.java)
+            snapBox.put(recordSnapshot("raw:1:twitter_tweet_900", tweet))
+            DatabaseBackupManager(ObjectBoxBackupStorage(source)).exportZip(bytes, true, "1", 1)
+        }
+        database().use { target ->
+            DatabaseBackupManager(ObjectBoxBackupStorage(target)).importZip { bytes.toByteArray().inputStream() }
+            val snaps = target.boxFor(RecordSnapshot::class.java).all.filter { it.platform == "twitter" }
+            assertTrue("Unexpected legacy snapshot fabricated: $snaps", snaps.none { it.legacy })
+            assertEquals(1, snaps.size)
+        }
+    }
+
+    @Test fun sameChunkUnboundZhihuAnswerBindsToSubsequentQuestion() {
+        val bytes = ByteArrayOutputStream()
+        database().use { source ->
+            val box = source.boxFor(UniversalRecord::class.java)
+            box.put(
+                UniversalRecord(
+                    platform = "zhihu", recordType = "answer", platformId = "zhihu_answer_77",
+                    captureTime = 1000L, content = "Answer body", contentFormat = "plain_text",
+                    extraMetadata = """{"question_id":"55"}"""
+                )
+            )
+            box.put(
+                UniversalRecord(
+                    platform = "zhihu", recordType = "question", platformId = "zhihu_question_55",
+                    captureTime = 1100L, title = "Q?", contentFormat = "plain_text",
+                    extraMetadata = """{"question_id":"55","answer_refs":[]}"""
+                )
+            )
+            DatabaseBackupManager(ObjectBoxBackupStorage(source)).exportZip(bytes, true, "1", 1)
+        }
+        database().use { target ->
+            DatabaseBackupManager(ObjectBoxBackupStorage(target)).importZip { bytes.toByteArray().inputStream() }
+            val answer = target.boxFor(UniversalRecord::class.java).all.first { it.platformId == "zhihu_answer_77" }
+            assertEquals("zhihu_question_55", answer.parentId)
+        }
+    }
 }

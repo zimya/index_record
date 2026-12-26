@@ -434,4 +434,47 @@ class AuditFixesTest {
             dir.deleteRecursively()
         }
     }
+
+    @Test fun gsonNullInCanonicalRecordDtoDoesNotCrashBatch() {
+        val raw = RawData(
+            id = 501,
+            json = """{"status":"SUCCESS","records":[{"platform":"demo","recordType":"post","platformId":"demo_post_null","contentFormat":"plain_text","rootId":null,"title":null,"content":"ok","relationKind":null,"mergePolicy":null,"visitMode":null}]}"""
+        )
+        val parsed = CaptureProcessing({ null }).parseCanonical(raw, null)
+        assertEquals(1, parsed.records.size)
+        assertEquals("ok", parsed.records.single().content)
+        assertEquals("", parsed.records.single().title)
+    }
+
+    @Test fun redditSplitBodyMergePreservesMediaComplete() {
+        val repo = MemoryRecordRepository()
+        val p = RecordPersistence(repo)
+        val older = UniversalRecord(
+            platform = "reddit", recordType = "post", platformId = "reddit_post_1",
+            captureTime = 100L, content = "Full text body", contentFormat = "markdown",
+            extraMetadata = """{"_std":{"merge_policy":"PRESERVE_FULL_BODY","body_complete":true},"body_complete":true,"body_source":"detail"}"""
+        )
+        val incoming = UniversalRecord(
+            platform = "reddit", recordType = "post", platformId = "reddit_post_1",
+            captureTime = 200L, content = "Short", contentFormat = "markdown",
+            extraMetadata = """{"_std":{"merge_policy":"PRESERVE_FULL_BODY","body_complete":false},"body_complete":false,"media_markdown":["![img](https://i.redd.it/a.jpg)"],"media_complete":true}"""
+        )
+        p.persistCompleted(older)
+        p.persistCompleted(incoming)
+        val mergedMeta = com.google.gson.JsonParser.parseString(repo.rows.values.single().extraMetadata).asJsonObject
+        assertEquals(true, mergedMeta.get("media_complete")?.asBoolean)
+        assertEquals(true, mergedMeta.get("body_complete")?.asBoolean)
+    }
+
+    @Test fun deferredVisitPredicateRequiresExplicitVisitMode() {
+        val pushPost = UniversalRecord(
+            platform = "reddit", recordType = "post", platformId = "reddit_post_99",
+            captureTime = 100L, content = "Body", contentFormat = "markdown", extraMetadata = "{}"
+        )
+        assertFalse(isDeferredVisitRecord(pushPost))
+        val deferredPost = pushPost.copy(
+            extraMetadata = """{"_std":{"visit_mode":"DEFERRED_CORRELATE"}}"""
+        )
+        assertTrue(isDeferredVisitRecord(deferredPost))
+    }
 }

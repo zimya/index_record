@@ -9,7 +9,7 @@ internal class RedditPostHistory(
     private val history: RecordSnapshotStorage,
     private val beforeAppend: (UniversalRecord) -> Unit
 ) {
-    private val correlator = DeferredVisitCorrelator(history, beforeAppend)
+    private val correlator = DeferredVisitCorrelator(history, beforeAppend, legacyRedditFallback = true)
 
     fun accept(rawId: Long, records: List<UniversalRecord>, visits: List<RedditReadVisit>, now: Long) {
         correlator.accept(

@@ -57,7 +57,11 @@ internal class FileVaultDirectory(private val directory: File) : VaultDirectory 
         }
     }
 
-    override fun delete(name: String): Boolean = File(directory, name).takeIf { it.isFile }?.delete() == true
+    override fun delete(name: String): Boolean {
+        val target = File(directory, name).canonicalFile
+        if (target.parentFile != directory.canonicalFile) return false
+        return target.takeIf { it.isFile }?.delete() == true
+    }
 }
 
 /**

@@ -100,6 +100,20 @@ class ImageCacheTrimTest {
         assertEquals(0L, cache.sizeBytes)
     }
 
+    @Test
+    fun publishedClearsStaleDeleteOnReleaseTombstoneFromEarlierClear() {
+        val dir = tempFolder.newFolder("tombstone")
+        val target = File(dir, "fresh.img")
+        val cache = ImageDiskCache(dir)
+        assertFalse(cache.acquire(target))
+        cache.clear()
+        target.writeBytes(ByteArray(42))
+        cache.published(target, 0L, "fresh-hash")
+        cache.release(target, 0L)
+        assertTrue(target.exists())
+        assertEquals(42L, cache.sizeBytes)
+    }
+
     private fun writeImg(dir: File, name: String, sizeBytes: Int, lastModified: Long): File {
         val f = File(dir, name)
         f.writeBytes(ByteArray(sizeBytes))

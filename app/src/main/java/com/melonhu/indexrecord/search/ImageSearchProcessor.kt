@@ -130,6 +130,10 @@ internal class ImageSearchProcessor(
                                 val buffer = ByteArray(16 * 1024)
                                 var total = 0L
                                 while (true) {
+                                    if (!allowed()) {
+                                        tmp.delete()
+                                        return@withContext null
+                                    }
                                     val read = input.read(buffer)
                                     if (read <= 0) break
                                     total += read
@@ -153,6 +157,9 @@ internal class ImageSearchProcessor(
                     cache.published(target, maxCacheBytesProvider(), hex(digest.digest()))
                     return@withContext target
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                runCatching { tmp.delete() }
+                throw e
             } catch (e: IOException) {
                 runCatching { tmp.delete() }
                 shouldRetry = attempt < MAX_DOWNLOAD_ATTEMPTS
@@ -178,11 +185,7 @@ internal class ImageSearchProcessor(
             val bitmap = withContext(Dispatchers.Default) {
                 decodeSampledBitmap(imageFile)
             } ?: return@getOrCompute null
-            try {
-                runOcr(bitmap)
-            } finally {
-                bitmap.recycle()
-            }
+            runOcr(bitmap)
         }
 
     suspend fun embedImage(imageFile: File, infer: suspend (ByteArray) -> FloatArray?): FloatArray? =
@@ -226,6 +229,14 @@ internal class ImageSearchProcessor(
                 if (cont.isActive) {
                     cont.resume(null)
                 }
+            }
+            .addOnCanceledListener(DIRECT_EXECUTOR) {
+                if (cont.isActive) {
+                    cont.resume(null)
+                }
+            }
+            .addOnCompleteListener(DIRECT_EXECUTOR) {
+                if (!bitmap.isRecycled) bitmap.recycle()
             }
     }
 

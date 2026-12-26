@@ -552,6 +552,7 @@ internal class RecordPersistence(
                 older = older,
                 target = target,
                 keptOldFullBody = bodyResult.keptOldFullBody,
+                preserveMediaComplete = bodyResult.preserveMediaComplete,
                 preserveNonAuxiliary = preserveNonAuxiliary,
                 upgradedFromAuxiliary = upgradedFromAuxiliary
             )
@@ -576,7 +577,8 @@ internal class RecordPersistence(
 
     private data class DeclarativeBodyResult(
         val handled: Boolean,
-        val keptOldFullBody: Boolean = false
+        val keptOldFullBody: Boolean = false,
+        val preserveMediaComplete: Boolean = false
     )
 
     private fun applyDeclarativeMergeBody(
@@ -629,7 +631,11 @@ internal class RecordPersistence(
                     val oldFull = hasCompleteDeferredBody(older)
                     val newFull = hasCompleteDeferredBody(target)
                     RedditMergeHelpers.mergeRecord(older, target)
-                    return DeclarativeBodyResult(handled = true, keptOldFullBody = oldFull && !newFull)
+                    return DeclarativeBodyResult(
+                        handled = true,
+                        keptOldFullBody = oldFull && !newFull,
+                        preserveMediaComplete = true
+                    )
                 }
                 val oldFull = hasCompleteDeferredBody(older) ||
                     runCatching { metadata(older).get("full_text")?.asBoolean == true }.getOrDefault(false)
@@ -655,6 +661,7 @@ internal class RecordPersistence(
         older: UniversalRecord,
         target: UniversalRecord,
         keptOldFullBody: Boolean,
+        preserveMediaComplete: Boolean,
         preserveNonAuxiliary: Boolean,
         upgradedFromAuxiliary: Boolean
     ) {
@@ -696,8 +703,8 @@ internal class RecordPersistence(
                 preserveNonAuxiliary && (key == "is_auxiliary" || key == "is_feed_response") -> {
                     // Never pollute a full record with auxiliary markers
                 }
-                keptOldFullBody && key in FULL_BODY_GUARD_KEYS -> {
-                    // Preserve old full-body indicators (body_complete/full_text/body_source/media_complete)
+                keptOldFullBody && key in FULL_BODY_GUARD_KEYS && !(preserveMediaComplete && key == "media_complete") -> {
+                    // Preserve old full-body indicators, except media_complete reconciled by RedditMergeHelpers.
                 }
                 key == "answer_refs" && value.isJsonArray -> {
                     mergeJsonArrayById(merged, newMeta, "answer_refs")
@@ -779,7 +786,7 @@ internal class RecordPersistence(
         val oldVal = target.get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
         val newVal = incoming.asLong
         if (oldVal == null || newVal > 0L || newVal >= oldVal) {
-            target.addProperty(key, if (oldVal != null && oldVal > 0L && newVal == 0L) oldVal else newVal)
+            target.addProperty(key, newVal)
         }
     }
 

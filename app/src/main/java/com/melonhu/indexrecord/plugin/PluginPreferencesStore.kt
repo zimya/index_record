@@ -6,7 +6,7 @@ import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 
 /**
- * Persists per-plugin enabled state, trust/Root approvals, declarative settings,
+ * Persists per-plugin trust/Root approvals, declarative settings,
  * custom repository sources, and cached PlatformDescriptors (so uninstalled plugins'
  * archived records still render their names, colors, and types).
  */
@@ -29,13 +29,6 @@ object PluginPreferencesStore {
     }
 
     private fun ready(): SharedPreferences? = prefs
-
-    fun isPluginEnabled(pluginId: String, defaultEnabled: Boolean): Boolean =
-        ready()?.getBoolean("enabled:$pluginId", defaultEnabled) ?: defaultEnabled
-
-    fun setPluginEnabled(pluginId: String, enabled: Boolean) {
-        ready()?.edit()?.putBoolean("enabled:$pluginId", enabled)?.apply()
-    }
 
     fun isRootPullAuthorized(pluginId: String, defaultAuthorized: Boolean): Boolean =
         ready()?.getBoolean("root_auth:$pluginId", defaultAuthorized) ?: defaultAuthorized

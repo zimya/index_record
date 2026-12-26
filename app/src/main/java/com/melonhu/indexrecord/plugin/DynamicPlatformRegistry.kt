@@ -61,7 +61,7 @@ object DynamicPlatformRegistry {
         cachedPlatforms: Map<String, PlatformDescriptor> = PluginPreferencesStore.loadCachedPlatformDescriptors()
     ) {
         val active = installedPlugins.filter {
-            it.enabled && it.trustConfirmed && it.protocolCompatible
+            it.trustConfirmed && it.protocolCompatible
         }
         val byId = LinkedHashMap<String, PlatformDescriptor>()
         val pkgToPlatform = LinkedHashMap<String, String>()

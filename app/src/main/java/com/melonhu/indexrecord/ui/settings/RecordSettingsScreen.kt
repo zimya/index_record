@@ -20,7 +20,7 @@ internal fun RecordSettingsScreen(
     onBack: () -> Unit
 ) {
     val plugins by PluginDiscoveryManager.plugins.collectAsState()
-    val configurable = plugins.filter { it.enabled && it.trustConfirmed && it.manifest.settings.isNotEmpty() }
+    val configurable = plugins.filter { it.trustConfirmed && it.manifest.settings.isNotEmpty() }
 
     SettingsSubPageScaffold(
         title = stringResource(R.string.settings_section_record),

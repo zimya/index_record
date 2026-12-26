@@ -182,10 +182,6 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         _browseFilter.value = filter
     }
 
-    fun setPluginEnabled(pluginId: String, enabled: Boolean) {
-        PluginDiscoveryManager.setPluginEnabled(pluginId, enabled)
-    }
-
     fun confirmPluginTrust(pluginId: String, allowRootPull: Boolean) {
         PluginDiscoveryManager.confirmPluginTrust(pluginId, allowRootPull)
     }

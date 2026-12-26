@@ -45,7 +45,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -69,14 +68,13 @@ import com.melonhu.indexrecord.plugin.RuntimeStatusSource
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
 import com.melonhu.indexrecord.ui.settings.SettingsDropdownRow
 import com.melonhu.indexrecord.ui.settings.SettingsSwitchRow
-import com.melonhu.indexrecord.ui.util.rememberAppHapticFeedback
 
 @Composable
 fun PluginDetailScreen(
     plugin: InstalledPlugin,
     installedTargetPackages: Set<String>,
     onBack: () -> Unit,
-    onToggleEnabled: (Boolean) -> Unit,
+    onConfirmTrust: () -> Unit,
     onToggleRootPull: (Boolean) -> Unit,
     onSettingChanged: (String, String) -> Unit,
     onResetCircuit: () -> Unit,
@@ -85,7 +83,6 @@ fun PluginDetailScreen(
     onUninstall: () -> Unit
 ) {
     var confirmUninstall by remember { mutableStateOf(false) }
-    val appHaptics = rememberAppHapticFeedback()
     val context = LocalContext.current
 
     val copyWithToast: (String, String) -> Unit = { label, value ->
@@ -99,7 +96,6 @@ fun PluginDetailScreen(
         PluginTrustLevel.VERIFIED -> "认证"
         PluginTrustLevel.LOCAL -> "本地"
     }
-    val isEnabled = plugin.enabled && plugin.trustConfirmed
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -191,15 +187,6 @@ fun PluginDetailScreen(
                                 }
                             }
                         }
-                        Spacer(Modifier.width(8.dp))
-                        Switch(
-                            checked = isEnabled,
-                            onCheckedChange = {
-                                appHaptics.toggle(it)
-                                onToggleEnabled(it)
-                            },
-                            enabled = plugin.protocolCompatible
-                        )
                     }
 
                     if (plugin.manifest.description.isNotBlank()) {
@@ -216,16 +203,29 @@ fun PluginDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Button(
-                            onClick = onSyncNow,
-                            enabled = isEnabled,
-                            shape = RoundedCornerShape(20.dp),
-                            contentPadding = PaddingValues(vertical = 12.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("立即同步")
+                        if (!plugin.trustConfirmed && plugin.protocolCompatible) {
+                            Button(
+                                onClick = onConfirmTrust,
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(vertical = 12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("信任并启用")
+                            }
+                        } else {
+                            Button(
+                                onClick = onSyncNow,
+                                enabled = plugin.trustConfirmed && plugin.protocolCompatible,
+                                shape = RoundedCornerShape(20.dp),
+                                contentPadding = PaddingValues(vertical = 12.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("立即同步")
+                            }
                         }
                         if (plugin.isNativeHostApp) {
                             FilledTonalButton(

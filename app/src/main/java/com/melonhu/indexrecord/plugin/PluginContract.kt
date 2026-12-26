@@ -129,7 +129,6 @@ enum class PluginHealthState {
     UNKNOWN_UNREACHABLE,
     INACTIVE_LSPOSED,
     INACTIVE_NATIVE,
-    DISABLED,
     PENDING_TRUST,
     CIRCUIT_OPEN,
     INCOMPATIBLE
@@ -265,7 +264,6 @@ data class InstalledPlugin(
     val declaredPermissions: List<String>,
     val hasInternetPermission: Boolean,
     val sensitivePermissions: List<String> = emptyList(),
-    val enabled: Boolean,
     val rootPullAuthorized: Boolean,
     val trustConfirmed: Boolean,
     val protocolCompatible: Boolean,
@@ -281,7 +279,6 @@ data class InstalledPlugin(
         get() = when {
             !protocolCompatible -> PluginHealthState.INCOMPATIBLE
             !trustConfirmed -> PluginHealthState.PENDING_TRUST
-            !enabled -> PluginHealthState.DISABLED
             circuitOpen -> PluginHealthState.CIRCUIT_OPEN
             isNativeHostApp -> if (runtimeStatus.nativeIntegrated) PluginHealthState.ACTIVE else PluginHealthState.INACTIVE_NATIVE
             !runtimeStatus.reachable -> PluginHealthState.UNKNOWN_UNREACHABLE

@@ -109,7 +109,6 @@ class PluginSystemTest {
             manifest = manifest,
             declaredPermissions = emptyList(),
             hasInternetPermission = false,
-            enabled = true,
             rootPullAuthorized = true,
             trustConfirmed = true,
             protocolCompatible = true,
@@ -181,7 +180,6 @@ class PluginSystemTest {
             manifest = manifest,
             declaredPermissions = emptyList(),
             hasInternetPermission = false,
-            enabled = true,
             rootPullAuthorized = true,
             trustConfirmed = true,
             protocolCompatible = true,
@@ -337,7 +335,6 @@ class PluginSystemTest {
             manifest = manifest,
             declaredPermissions = listOf("android.permission.INTERNET"),
             hasInternetPermission = true,
-            enabled = true,
             rootPullAuthorized = false,
             trustConfirmed = true,
             protocolCompatible = true,
@@ -363,17 +360,13 @@ class PluginSystemTest {
         assertFalse(disabledNative.runtimeStatus.isActive)
         assertEquals(PluginHealthState.INACTIVE_NATIVE, disabledNative.healthState)
 
-        // Third-party native plugins must not be auto-enabled or auto-authorized for Root pull.
-        val thirdPartyPolicy = PluginDiscoveryManager.resolveInitialPluginPolicy(official = false)
-        assertFalse(thirdPartyPolicy.defaultEnabled)
-        assertFalse(thirdPartyPolicy.defaultRootAuthorized)
-        val officialPolicy = PluginDiscoveryManager.resolveInitialPluginPolicy(official = true)
-        assertTrue(officialPolicy.defaultEnabled)
-        assertTrue(officialPolicy.defaultRootAuthorized)
+        // Third-party native plugins must not be auto-authorized for Root pull.
+        val thirdPartyRootAuth = PluginDiscoveryManager.resolveInitialRootAuthorized(official = false)
+        assertFalse(thirdPartyRootAuth)
+        assertTrue(PluginDiscoveryManager.resolveInitialRootAuthorized(official = true))
 
         val untrustedNative = activeNative.copy(
-            enabled = thirdPartyPolicy.defaultEnabled,
-            rootPullAuthorized = thirdPartyPolicy.defaultRootAuthorized,
+            rootPullAuthorized = thirdPartyRootAuth,
             trustConfirmed = false
         )
         assertEquals(PluginHealthState.PENDING_TRUST, untrustedNative.healthState)

@@ -44,6 +44,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Add
@@ -240,13 +241,7 @@ fun PluginManagerScreen(
                             plugins = installed,
                             installedTargets = installedTargets,
                             onOpenDetail = { selectedPluginId = it.pluginId },
-                            onToggleEnabled = { plugin, enabled ->
-                                if (enabled && !plugin.trustConfirmed) {
-                                    trustDialogPlugin = plugin
-                                } else {
-                                    viewModel.setPluginEnabled(plugin.pluginId, enabled)
-                                }
-                            },
+                            onRequestTrust = { trustDialogPlugin = it },
                             onGoBrowse = {
                                 coroutineScope.launch { pagerState.animateScrollToPage(1) }
                             }
@@ -294,13 +289,7 @@ fun PluginManagerScreen(
                         plugin = detailPlugin,
                         installedTargetPackages = installedTargets,
                         onBack = { selectedPluginId = null },
-                        onToggleEnabled = { enabled ->
-                            if (enabled && !detailPlugin.trustConfirmed) {
-                                trustDialogPlugin = detailPlugin
-                            } else {
-                                viewModel.setPluginEnabled(detailPlugin.pluginId, enabled)
-                            }
-                        },
+                        onConfirmTrust = { trustDialogPlugin = detailPlugin },
                         onToggleRootPull = { viewModel.setRootPullAuthorized(detailPlugin.pluginId, it) },
                         onSettingChanged = { key, value -> viewModel.setPluginSetting(detailPlugin.pluginId, key, value) },
                         onResetCircuit = { viewModel.resetCircuitBreaker(detailPlugin.pluginId) },
@@ -471,7 +460,7 @@ private fun InstalledPluginsTab(
     plugins: List<InstalledPlugin>,
     installedTargets: Set<String>,
     onOpenDetail: (InstalledPlugin) -> Unit,
-    onToggleEnabled: (InstalledPlugin, Boolean) -> Unit,
+    onRequestTrust: (InstalledPlugin) -> Unit,
     onGoBrowse: () -> Unit
 ) {
     if (plugins.isEmpty()) {
@@ -527,7 +516,7 @@ private fun InstalledPluginsTab(
                 plugin = plugin,
                 installedTargets = installedTargets,
                 onClick = { onOpenDetail(plugin) },
-                onToggle = { onToggleEnabled(plugin, it) }
+                onRequestTrust = { onRequestTrust(plugin) }
             )
         }
     }
@@ -538,9 +527,8 @@ private fun InstalledPluginCard(
     plugin: InstalledPlugin,
     installedTargets: Set<String>,
     onClick: () -> Unit,
-    onToggle: (Boolean) -> Unit
+    onRequestTrust: () -> Unit
 ) {
-    val appHaptics = rememberAppHapticFeedback()
     val cardColor = MaterialTheme.colorScheme.surfaceContainerLow
     val dotColor = when (plugin.healthState) {
         PluginHealthState.ACTIVE -> Color(0xFF2E963D)
@@ -549,7 +537,6 @@ private fun InstalledPluginCard(
         PluginHealthState.INACTIVE_NATIVE,
         PluginHealthState.PENDING_TRUST -> Color(0xFFE68A00)
         PluginHealthState.CIRCUIT_OPEN, PluginHealthState.INCOMPATIBLE -> MaterialTheme.colorScheme.error
-        PluginHealthState.DISABLED -> MaterialTheme.colorScheme.outline
     }
     val trustText = when (plugin.trustLevel) {
         PluginTrustLevel.OFFICIAL -> "官方"
@@ -659,14 +646,21 @@ private fun InstalledPluginCard(
                 }
             }
             Spacer(Modifier.width(8.dp))
-            Switch(
-                checked = plugin.enabled && plugin.trustConfirmed,
-                onCheckedChange = {
-                    appHaptics.toggle(it)
-                    onToggle(it)
-                },
-                enabled = plugin.protocolCompatible
-            )
+            if (!plugin.trustConfirmed && plugin.protocolCompatible) {
+                FilledTonalButton(
+                    onClick = onRequestTrust,
+                    shape = RoundedCornerShape(20.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text("信任")
+                }
+            } else {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

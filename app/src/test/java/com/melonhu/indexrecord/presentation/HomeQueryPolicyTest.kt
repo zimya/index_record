@@ -130,7 +130,6 @@ class HomeQueryPolicyTest {
             ),
             declaredPermissions = emptyList(),
             hasInternetPermission = false,
-            enabled = true,
             rootPullAuthorized = true,
             trustConfirmed = true,
             protocolCompatible = true,

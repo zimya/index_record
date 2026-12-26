@@ -139,17 +139,12 @@ object PluginDiscoveryManager {
 
                     val targetPackages = manifest.allTargetPackages()
                     val isNativeHostApp = manifest.capabilities.resolvedIntegrationMode == IntegrationMode.NATIVE_HOST_APP
-                    val initialPolicy = resolveInitialPluginPolicy(official = official)
                     val trustConfirmed = PluginPreferencesStore.isTrustConfirmed(
                         manifest.pluginId, certSha256, targetPackages, official
                     )
-                    val enabled = PluginPreferencesStore.isPluginEnabled(
-                        manifest.pluginId,
-                        defaultEnabled = initialPolicy.defaultEnabled
-                    )
                     val rootAuth = PluginPreferencesStore.isRootPullAuthorized(
                         manifest.pluginId,
-                        defaultAuthorized = initialPolicy.defaultRootAuthorized
+                        defaultAuthorized = resolveInitialRootAuthorized(official = official)
                     )
                     val failures = circuitFailures[manifest.pluginId] ?: 0
                     val versionCode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -172,7 +167,6 @@ object PluginDiscoveryManager {
                             declaredPermissions = declaredPermissions,
                             hasInternetPermission = hasInternet,
                             sensitivePermissions = sensitivePermissions,
-                            enabled = enabled,
                             rootPullAuthorized = rootAuth,
                             trustConfirmed = trustConfirmed,
                             protocolCompatible = protocolCompatible,
@@ -203,8 +197,7 @@ object PluginDiscoveryManager {
                     PluginParserClient.evictPlugin(oldId)
                     PluginParserClient.unbind(ctx, oldId)
                 } else if (nowPlugin.versionCode != oldPlugin.versionCode ||
-                    nowPlugin.signingCertSha256 != oldPlugin.signingCertSha256 ||
-                    (!nowPlugin.enabled && oldPlugin.enabled)
+                    nowPlugin.signingCertSha256 != oldPlugin.signingCertSha256
                 ) {
                     PluginParserClient.evictPlugin(oldId)
                     PluginParserClient.unbind(ctx, oldId)
@@ -214,7 +207,7 @@ object PluginDiscoveryManager {
             // Only cache PlatformDescriptors from active (enabled + trusted + compatible) plugins,
             // ordered with official/non-native plugins first so shared platformIds keep primary defaultPackage.
             val activeDescriptors = discovered
-                .filter { it.enabled && it.trustConfirmed && it.protocolCompatible }
+                .filter { it.trustConfirmed && it.protocolCompatible }
                 .sortedWith(
                     compareBy<InstalledPlugin>(
                         { it.trustLevel != PluginTrustLevel.OFFICIAL },
@@ -333,32 +326,6 @@ object PluginDiscoveryManager {
         }
     }
 
-    fun setPluginEnabled(pluginId: String, enabled: Boolean) {
-        val ctx = appContext
-        synchronized(stateLock) {
-            val target = _plugins.value.firstOrNull { it.pluginId == pluginId } ?: return
-            if (enabled) {
-                // Mutual exclusion ONLY when targetPackages overlap, so disjoint plugins sharing a
-                // platformId (e.g. bilibili + piliplus) can coexist cleanly.
-                val claimedPackages = target.manifest.allTargetPackages().toSet()
-                for (other in _plugins.value) {
-                    if (other.pluginId != pluginId && other.enabled &&
-                        other.manifest.allTargetPackages().any { it in claimedPackages }
-                    ) {
-                        PluginPreferencesStore.setPluginEnabled(other.pluginId, false)
-                        PluginParserClient.evictPlugin(other.pluginId)
-                        if (ctx != null) PluginParserClient.unbind(ctx, other.pluginId)
-                    }
-                }
-            } else {
-                PluginParserClient.evictPlugin(pluginId)
-                if (ctx != null) PluginParserClient.unbind(ctx, pluginId)
-            }
-            PluginPreferencesStore.setPluginEnabled(pluginId, enabled)
-        }
-        refreshSync()
-    }
-
     fun confirmPluginTrust(pluginId: String, allowRootPull: Boolean) {
         val plugin = _plugins.value.firstOrNull { it.pluginId == pluginId } ?: return
         PluginPreferencesStore.confirmTrust(
@@ -367,7 +334,7 @@ object PluginDiscoveryManager {
             plugin.manifest.allTargetPackages()
         )
         PluginPreferencesStore.setRootPullAuthorized(plugin.pluginId, allowRootPull)
-        setPluginEnabled(plugin.pluginId, true)
+        refreshSync()
     }
 
     fun setRootPullAuthorized(pluginId: String, authorized: Boolean) {
@@ -486,20 +453,11 @@ object PluginDiscoveryManager {
     internal fun readSigningCertSha256(pm: PackageManager, pkg: String): String? =
         getPackageInfoCompat(pm, pkg)?.let(::extractSigningCertSha256)
 
-    internal data class InitialPluginPolicy(
-        val defaultEnabled: Boolean,
-        val defaultRootAuthorized: Boolean
-    )
-
     /**
-     * Only same-certificate official plugins are auto-enabled and auto-authorized for Root pull.
+     * Only same-certificate official plugins are auto-authorized for Root pull.
      * Third-party plugins (including NATIVE_HOST_APP) always require explicit user trust confirmation.
      */
-    internal fun resolveInitialPluginPolicy(official: Boolean): InitialPluginPolicy =
-        InitialPluginPolicy(
-            defaultEnabled = official,
-            defaultRootAuthorized = official
-        )
+    internal fun resolveInitialRootAuthorized(official: Boolean): Boolean = official
 
     internal fun sha256ColonHex(bytes: ByteArray): String =
         MessageDigest.getInstance("SHA-256").digest(bytes)

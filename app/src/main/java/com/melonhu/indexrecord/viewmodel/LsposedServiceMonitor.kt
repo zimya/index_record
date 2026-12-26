@@ -22,8 +22,8 @@ object LsposedServiceMonitor {
     fun init() {
         scope.launch {
             PluginDiscoveryManager.plugins.collect { plugins ->
-                val enabled = plugins.filter { it.enabled && it.trustConfirmed && it.protocolCompatible }
-                val activePlugins = enabled.filter { it.runtimeStatus.isActive }
+                val eligible = plugins.filter { it.trustConfirmed && it.protocolCompatible }
+                val activePlugins = eligible.filter { it.runtimeStatus.isActive }
                 val activeXposed = activePlugins.filter { !it.isNativeHostApp }
                 val activeNative = activePlugins.filter { it.isNativeHostApp }
                 val nativeScopes = activeNative.flatMapTo(LinkedHashSet()) {
@@ -39,12 +39,12 @@ object LsposedServiceMonitor {
                         val summaryLabel = when {
                             activeXposed.isNotEmpty() && activeNative.isNotEmpty() -> {
                                 val fw = activeXposed.first().runtimeStatus.frameworkName.ifBlank { "LSPosed" }
-                                "$fw + 原生适配 (${activePlugins.size}/${enabled.size})"
+                                "$fw + 原生适配 (${activePlugins.size}/${eligible.size})"
                             }
-                            activeNative.isNotEmpty() -> "原生适配 (${activeNative.size}/${enabled.size})"
+                            activeNative.isNotEmpty() -> "原生适配 (${activeNative.size}/${eligible.size})"
                             else -> {
                                 val fw = activeXposed.first().runtimeStatus.frameworkName.ifBlank { "LSPosed" }
-                                "$fw (${activePlugins.size}/${enabled.size} 插件)"
+                                "$fw (${activePlugins.size}/${eligible.size} 插件)"
                             }
                         }
                         val version = activeXposed.firstOrNull()?.runtimeStatus?.frameworkVersion
@@ -56,7 +56,7 @@ object LsposedServiceMonitor {
                         )
                     }
                     else -> LsposedStatus.Inactive(
-                        nativeOnly = enabled.isNotEmpty() && enabled.all { it.isNativeHostApp }
+                        nativeOnly = eligible.isNotEmpty() && eligible.all { it.isNativeHostApp }
                     )
                 }
             }

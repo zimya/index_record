@@ -121,6 +121,7 @@ import com.melonhu.indexrecord.plugin.PluginHealthState
 import com.melonhu.indexrecord.plugin.PluginRepoClient
 import com.melonhu.indexrecord.plugin.PluginRepoSource
 import com.melonhu.indexrecord.plugin.PluginTrustLevel
+import com.melonhu.indexrecord.plugin.RuntimeStatusSource
 import com.melonhu.indexrecord.settings.RecordSettings
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
 import com.melonhu.indexrecord.ui.home.HomePullRefreshBar
@@ -671,10 +672,23 @@ private fun InstalledPluginCard(
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                     }
-                    Text(
-                        text = "v${plugin.versionName}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    val statusSource = plugin.runtimeStatus.statusSource
+                    val (statusLabel, statusTint) = when {
+                        plugin.isNativeHostApp && plugin.runtimeStatus.nativeIntegrated ->
+                            stringResource(R.string.plugin_status_active) to MaterialTheme.colorScheme.primary
+                        plugin.isNativeHostApp ->
+                            stringResource(R.string.plugin_status_disabled) to MaterialTheme.colorScheme.error
+                        statusSource == RuntimeStatusSource.ROOT_LSPOSED_DB && plugin.runtimeStatus.lsposedActive ->
+                            stringResource(R.string.plugin_status_active) to MaterialTheme.colorScheme.primary
+                        statusSource == RuntimeStatusSource.ROOT_LSPOSED_DB ->
+                            stringResource(R.string.plugin_status_inactive) to MaterialTheme.colorScheme.error
+                        else ->
+                            stringResource(R.string.plugin_status_unknown) to MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    ExpressivePill(
+                        text = statusLabel,
+                        containerColor = statusTint.copy(alpha = 0.12f),
+                        contentColor = statusTint
                     )
                 }
                 val context = LocalContext.current
@@ -699,10 +713,7 @@ private fun InstalledPluginCard(
                 } else {
                     plugin.sensitivePermissions
                 }
-                if (nonInternetSensitive.isNotEmpty() || showInternetWarning || plugin.circuitOpen ||
-                    plugin.healthState == PluginHealthState.INACTIVE_LSPOSED ||
-                    plugin.healthState == PluginHealthState.INACTIVE_NATIVE
-                ) {
+                if (nonInternetSensitive.isNotEmpty() || showInternetWarning || plugin.circuitOpen) {
                     Spacer(Modifier.height(3.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (showInternetWarning) {
@@ -712,11 +723,6 @@ private fun InstalledPluginCard(
                         }
                         if (plugin.circuitOpen) {
                             ExpressivePill(stringResource(R.string.plugin_status_circuit_open), MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
-                        }
-                        if (plugin.healthState == PluginHealthState.INACTIVE_LSPOSED) {
-                            ExpressivePill(stringResource(R.string.plugin_status_inactive), MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
-                        } else if (plugin.healthState == PluginHealthState.INACTIVE_NATIVE) {
-                            ExpressivePill(stringResource(R.string.plugin_status_disabled), MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
                         }
                     }
                 }

@@ -548,7 +548,7 @@ fun PluginDetailScreen(
                             else -> R.string.plugin_root_pull_desc_enabled
                         }
                     ),
-                    checked = plugin.rootPullAuthorized && canToggleRootPull,
+                    checked = plugin.rootPullAuthorized && rootSupported,
                     enabled = canToggleRootPull,
                     onCheckedChange = onToggleRootPull,
                     modifier = Modifier.padding(horizontal = 4.dp)

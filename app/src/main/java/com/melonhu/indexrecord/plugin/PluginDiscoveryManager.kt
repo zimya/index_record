@@ -234,7 +234,7 @@ object PluginDiscoveryManager {
             }
             return PluginRuntimeStatus(
                 nativeIntegrated = true,
-                frameworkName = cached?.frameworkName?.ifBlank { "原生适配" } ?: "原生适配",
+                frameworkName = cached?.frameworkName.orEmpty(),
                 frameworkVersion = cached?.frameworkVersion,
                 activeScopes = declaredTargets.ifEmpty { setOf(pluginId) },
                 reachable = cached?.reachable ?: false,

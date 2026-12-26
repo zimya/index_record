@@ -34,7 +34,6 @@ import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.SystemUpdate
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -87,11 +86,6 @@ private enum class SettingsSubPage(
         titleRes = R.string.settings_section_stats,
         subtitleRes = R.string.settings_section_stats_desc,
         icon = Icons.Default.BarChart
-    ),
-    RECORD(
-        titleRes = R.string.settings_section_record,
-        subtitleRes = R.string.settings_section_record_desc,
-        icon = Icons.Outlined.Tune
     ),
     SEARCH(
         titleRes = R.string.settings_section_search,
@@ -206,7 +200,6 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                             SettingsSubPage.PLUGINS -> PluginManagerScreen(onBack = onBack)
                             SettingsSubPage.APPEARANCE -> AppearanceSettingsScreen(viewModel, onBack)
                             SettingsSubPage.STATS -> StatsSettingsScreen(viewModel, onBack)
-                            SettingsSubPage.RECORD -> RecordSettingsScreen(viewModel, onBack)
                             SettingsSubPage.SEARCH -> SearchSettingsScreen(viewModel, onBack)
                             SettingsSubPage.DATA -> DataSettingsScreen(onBack = onBack)
                             SettingsSubPage.DIAGNOSTICS -> DiagnosticsSettingsScreen(onBack = onBack)

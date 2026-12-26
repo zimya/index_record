@@ -5,10 +5,12 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import androidx.annotation.StringRes
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.melonhu.indexrecord.BuildConfig
 import com.melonhu.indexrecord.ObjectBox
+import com.melonhu.indexrecord.R
 import com.melonhu.indexrecord.logic.DataProcessor
 import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
 import com.melonhu.indexrecord.plugin.InstalledPlugin
@@ -18,6 +20,7 @@ import com.melonhu.indexrecord.plugin.PluginProtocol
 import com.melonhu.indexrecord.plugin.PluginRepoClient
 import com.melonhu.indexrecord.plugin.PluginRepoSource
 import com.melonhu.indexrecord.plugin.RemotePluginEntry
+import com.melonhu.indexrecord.settings.LocaleHelper
 import com.melonhu.indexrecord.settings.RecordSettings
 import com.melonhu.indexrecord.sync.HomeSyncCoordinator
 import com.melonhu.indexrecord.sync.RootQueueSyncer
@@ -210,6 +213,9 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         PluginDiscoveryManager.resetCircuitBreaker(pluginId)
     }
 
+    private fun str(@StringRes resId: Int, vararg args: Any): String =
+        LocaleHelper.applyLanguage(getApplication()).getString(resId, *args)
+
     fun syncSinglePlugin(plugin: InstalledPlugin) {
         val app = getApplication<Application>()
         viewModelScope.launch(Dispatchers.IO) {
@@ -219,10 +225,10 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                 DataProcessor.requestProcessing(retryRetained = true)
                 _message.value = when (rootResult) {
                     is RootQueueSyncer.SyncResult.Success ->
-                        "已完成「${plugin.manifest.name}」Root 同步（拉取 ${rootResult.pulled} 条）"
+                        str(R.string.plugin_msg_root_sync_done, plugin.manifest.name, rootResult.pulled)
                     is RootQueueSyncer.SyncResult.RootUnavailable -> {
                         if (targets.isNotEmpty()) HomeSyncCoordinator(app, viewModelScope).sendSyncBroadcast(targets)
-                        "Root 不可用，已回退广播同步「${plugin.manifest.name}」"
+                        str(R.string.plugin_msg_root_sync_fallback, plugin.manifest.name)
                     }
                 }
             } else {
@@ -230,7 +236,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                     HomeSyncCoordinator(app, viewModelScope).sendSyncBroadcast(targets)
                 }
                 DataProcessor.requestProcessing(retryRetained = true)
-                _message.value = "已向 ${plugin.manifest.name} 目标应用发送同步请求"
+                _message.value = str(R.string.plugin_msg_broadcast_sent, plugin.manifest.name)
             }
         }
     }
@@ -239,12 +245,12 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         val entry = item.entry
         if (_downloadState.value != null) return
         if (entry.minHostVersionCode > BuildConfig.VERSION_CODE) {
-            _message.value = "「${entry.name}」需要更新主应用版本后才能安装"
+            _message.value = str(R.string.plugin_msg_host_upgrade_required, entry.name)
             return
         }
         val apk = PluginRepoClient.selectBestApk(entry.latestVersion.apks)
         if (apk == null || apk.downloadUrl.isBlank()) {
-            _message.value = "未找到适用于当前设备架构的插件包"
+            _message.value = str(R.string.plugin_msg_no_compatible_apk)
             return
         }
         _downloadState.value = PluginDownloadState(
@@ -290,7 +296,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                     withContext(Dispatchers.Main) {
                         _downloadState.value = null
                         if (ok) {
-                            _message.value = "${entry.name} 已通过 Root 静默安装"
+                            _message.value = str(R.string.plugin_msg_root_install_done, entry.name)
                             refreshInstalled()
                         } else {
                             launchSystemInstallerWithPermissionCheck(entry.name, verified.apkFile)
@@ -304,7 +310,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                 }
             } catch (e: Exception) {
                 _downloadState.value = null
-                _message.value = "下载或校验失败: ${e.message ?: e.javaClass.simpleName}"
+                _message.value = str(R.string.plugin_msg_download_verify_failed, e.message ?: e.javaClass.simpleName)
             }
         }
     }
@@ -325,10 +331,10 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                 context = app,
                 apkFile = apkFile,
                 onSessionError = { errMsg ->
-                    _message.value = "系统安装器安装失败: $errMsg"
+                    _message.value = str(R.string.plugin_msg_system_install_failed, errMsg)
                 }
             ).onFailure { err ->
-                _message.value = "无法拉起系统安装器: ${err.message ?: err.javaClass.simpleName}"
+                _message.value = str(R.string.plugin_msg_system_install_launch_failed, err.message ?: err.javaClass.simpleName)
             }
         }
     }
@@ -339,7 +345,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         if (granted) {
             launchSystemInstallerInternal(pending.apkFile)
         } else {
-            _message.value = "需要开启「安装未知应用」权限才能安装「${pending.pluginName}」"
+            _message.value = str(R.string.plugin_msg_install_perm_denied, pending.pluginName)
         }
     }
 
@@ -353,7 +359,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
             result.onSuccess { preview ->
                 _sideloadPreview.value = preview
             }.onFailure { err ->
-                _message.value = "无效的插件安装包: ${err.message}"
+                _message.value = str(R.string.plugin_msg_invalid_apk, err.message.orEmpty())
             }
         }
     }
@@ -366,7 +372,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                 val ok = PluginRepoClient.installSilentlyWithRoot(preview.apkFile)
                 withContext(Dispatchers.Main) {
                     if (ok) {
-                        _message.value = "${preview.manifest.name} 已通过 Root 静默安装"
+                        _message.value = str(R.string.plugin_msg_root_install_done, preview.manifest.name)
                         refreshInstalled()
                     } else {
                         launchSystemInstallerWithPermissionCheck(preview.manifest.name, preview.apkFile)
@@ -393,7 +399,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                 val ok = PluginRepoClient.uninstallSilentlyWithRoot(packageName)
                 withContext(Dispatchers.Main) {
                     if (ok) {
-                        _message.value = "$displayName 已通过 Root 静默卸载"
+                        _message.value = str(R.string.plugin_msg_root_uninstall_done, displayName)
                         refreshInstalled()
                     } else {
                         PluginRepoClient.launchSystemUninstaller(getApplication(), packageName)
@@ -420,7 +426,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
                 return
             }
         }
-        val fallbackMsg = "未找到 LSPosed 管理器桌面入口，请通过系统通知或拨号盘 *#*#5776733#*#* 打开"
+        val fallbackMsg = str(R.string.plugin_msg_lsposed_not_found)
         if (!RecordSettings.rootModeEnabled.value) {
             _message.value = fallbackMsg
             return
@@ -454,7 +460,7 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         val trimmedUrl = url.trim()
         val allowedHttp = BuildConfig.DEBUG && trimmedUrl.startsWith("http://")
         if (!trimmedUrl.startsWith("https://") && !allowedHttp) {
-            _message.value = "仓库地址必须以 https:// 开头"
+            _message.value = str(R.string.plugin_msg_repo_https_required)
             return
         }
         val next = _repoSources.value + PluginRepoSource(

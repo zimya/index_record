@@ -8,6 +8,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -77,22 +78,32 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshState
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.stringResource
@@ -100,6 +111,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -117,7 +129,9 @@ import com.melonhu.indexrecord.viewmodel.BrowseFilter
 import com.melonhu.indexrecord.viewmodel.PluginDownloadState
 import com.melonhu.indexrecord.viewmodel.PluginInstallPhase
 import com.melonhu.indexrecord.viewmodel.PluginManagerViewModel
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -206,14 +220,14 @@ fun PluginManagerScreen(
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 DetailTopAppBar(
-                    title = "插件管理",
+                    title = stringResource(R.string.settings_section_plugins),
                     onBack = onBack,
                     actions = {
                         IconButton(onClick = { apkPicker.launch(arrayOf("application/vnd.android.package-archive")) }) {
-                            Icon(Icons.Outlined.FileOpen, contentDescription = "导入本地 APK")
+                            Icon(Icons.Outlined.FileOpen, contentDescription = stringResource(R.string.plugin_action_import_apk))
                         }
                         IconButton(onClick = { showRepoDialog = true }) {
-                            Icon(Icons.Outlined.Source, contentDescription = "仓库源")
+                            Icon(Icons.Outlined.Source, contentDescription = stringResource(R.string.plugin_action_repo_sources))
                         }
                     }
                 )
@@ -232,21 +246,22 @@ fun PluginManagerScreen(
                 Column(modifier = Modifier.fillMaxSize()) {
                     PrimaryTabRow(
                         selectedTabIndex = pagerState.currentPage,
-                        containerColor = Color.Transparent
+                        containerColor = Color.Transparent,
+                        divider = {}
                     ) {
                         Tab(
                             selected = pagerState.currentPage == 0,
                             onClick = {
                                 coroutineScope.launch { pagerState.animateScrollToPage(0) }
                             },
-                            text = { Text("已安装 (${installed.size})") }
+                            text = { Text(stringResource(R.string.plugin_tab_installed, installed.size)) }
                         )
                         Tab(
                             selected = pagerState.currentPage == 1,
                             onClick = {
                                 coroutineScope.launch { pagerState.animateScrollToPage(1) }
                             },
-                            text = { Text("插件市场") }
+                            text = { Text(stringResource(R.string.plugin_tab_market)) }
                         )
                     }
 
@@ -279,7 +294,8 @@ fun PluginManagerScreen(
                                 onSearchChange = viewModel::setSearchQuery,
                                 onFilterChange = viewModel::setBrowseFilter,
                                 onInstall = { item -> viewModel.installRemotePlugin(item) },
-                                onRefresh = viewModel::refreshCatalog
+                                onRefresh = viewModel::refreshCatalog,
+                                pullState = pullState
                             )
                         }
                     }
@@ -345,29 +361,42 @@ fun PluginManagerScreen(
         var allowRoot by remember(plugin.pluginId) { mutableStateOf(RecordSettings.rootModeEnabled.value) }
         AlertDialog(
             onDismissRequest = { trustDialogPlugin = null },
-            title = { Text(if (plugin.isNativeHostApp) "启用原生接入应用？" else "启用第三方插件？") },
+            title = {
+                Text(
+                    stringResource(
+                        if (plugin.isNativeHostApp) {
+                            R.string.plugin_trust_dialog_title_native
+                        } else {
+                            R.string.plugin_trust_dialog_title_third_party
+                        }
+                    )
+                )
+            },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        if (plugin.isNativeHostApp) {
-                            "「${plugin.manifest.name}」为非官方签名的原生接入应用，仅可写入其自身包名数据。"
-                        } else {
-                            "「${plugin.manifest.name}」为非官方签名插件。"
-                        }
+                        stringResource(
+                            if (plugin.isNativeHostApp) {
+                                R.string.plugin_trust_dialog_body_native
+                            } else {
+                                R.string.plugin_trust_dialog_body_third_party
+                            },
+                            plugin.manifest.name
+                        )
                     )
                     Text(
-                        "目标应用：${plugin.manifest.allTargetPackages().joinToString(", ")}",
+                        stringResource(R.string.plugin_label_target_apps, plugin.manifest.allTargetPackages().joinToString(", ")),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "签名：${plugin.signingCertSha256.take(23)}…",
+                        stringResource(R.string.plugin_label_signature, plugin.signingCertSha256.take(23)),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (!plugin.isNativeHostApp && plugin.hasInternetPermission) {
                         Text(
-                            "⚠ 声明了联网权限，请确认来源可信。",
+                            stringResource(R.string.plugin_warning_internet_untrusted),
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -378,7 +407,7 @@ fun PluginManagerScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("允许 Root 直拉", style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.plugin_allow_root_pull), style = MaterialTheme.typography.bodyMedium)
                             Switch(checked = allowRoot, onCheckedChange = { allowRoot = it })
                         }
                     }
@@ -388,10 +417,10 @@ fun PluginManagerScreen(
                 Button(onClick = {
                     viewModel.confirmPluginTrust(plugin.pluginId, allowRoot)
                     trustDialogPlugin = null
-                }) { Text("信任并启用") }
+                }) { Text(stringResource(R.string.plugin_action_trust_and_enable)) }
             },
             dismissButton = {
-                TextButton(onClick = { trustDialogPlugin = null }) { Text("取消") }
+                TextButton(onClick = { trustDialogPlugin = null }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -399,36 +428,39 @@ fun PluginManagerScreen(
     sideloadPreview?.let { preview ->
         AlertDialog(
             onDismissRequest = viewModel::dismissSideloadPreview,
-            title = { Text("安装本地插件") },
+            title = { Text(stringResource(R.string.plugin_sideload_title)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("${preview.manifest.name} v${preview.versionName}", style = MaterialTheme.typography.titleSmall)
                     Text(
-                        "目标：${preview.manifest.allTargetPackages().joinToString(", ")}",
+                        stringResource(R.string.plugin_label_target_short, preview.manifest.allTargetPackages().joinToString(", ")),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        "签名：${preview.signingCertSha256.take(23)}…",
+                        stringResource(R.string.plugin_label_signature, preview.signingCertSha256.take(23)),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (preview.sensitivePermissions.isNotEmpty()) {
                         val labels = preview.sensitivePermissions.joinToString(", ") { it.substringAfterLast('.') }
                         Text(
-                            "⚠ 声明了敏感权限（$labels），请确认来源可信。",
+                            stringResource(R.string.plugin_warning_sensitive_permissions, labels),
                             color = MaterialTheme.colorScheme.error,
                             style = MaterialTheme.typography.bodySmall
                         )
                     } else if (preview.declaredPermissions.isNotEmpty()) {
                         Text(
-                            "声明权限：${preview.declaredPermissions.joinToString(", ") { it.substringAfterLast('.') }}",
+                            stringResource(
+                                R.string.plugin_label_declared_permissions,
+                                preview.declaredPermissions.joinToString(", ") { it.substringAfterLast('.') }
+                            ),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             style = MaterialTheme.typography.bodySmall
                         )
                     } else {
                         Text(
-                            "✓ 零权限",
+                            stringResource(R.string.plugin_label_zero_permissions_checked),
                             color = MaterialTheme.colorScheme.primary,
                             style = MaterialTheme.typography.bodySmall
                         )
@@ -436,10 +468,10 @@ fun PluginManagerScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = viewModel::confirmSideloadInstall) { Text("安装") }
+                Button(onClick = viewModel::confirmSideloadInstall) { Text(stringResource(R.string.plugin_action_install)) }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::dismissSideloadPreview) { Text("取消") }
+                TextButton(onClick = viewModel::dismissSideloadPreview) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -447,9 +479,9 @@ fun PluginManagerScreen(
     pendingSystemInstall?.let { pending ->
         AlertDialog(
             onDismissRequest = viewModel::cancelPendingSystemInstall,
-            title = { Text("需要安装权限") },
+            title = { Text(stringResource(R.string.plugin_install_perm_title)) },
             text = {
-                Text("当前未开启 Root 静默安装，需要授予「安装未知应用」权限以拉起系统自带包管理器安装「${pending.pluginName}」。")
+                Text(stringResource(R.string.plugin_install_perm_message, pending.pluginName))
             },
             confirmButton = {
                 Button(onClick = {
@@ -467,10 +499,10 @@ fun PluginManagerScreen(
                         runCatching { installPermissionLauncher.launch(fallback) }
                             .onFailure { viewModel.onInstallPermissionResult(false) }
                     }
-                }) { Text("去开启") }
+                }) { Text(stringResource(R.string.plugin_action_go_enable)) }
             },
             dismissButton = {
-                TextButton(onClick = viewModel::cancelPendingSystemInstall) { Text("取消") }
+                TextButton(onClick = viewModel::cancelPendingSystemInstall) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -522,9 +554,13 @@ private fun InstalledPluginsTab(
                             )
                         }
                     }
-                    Text("尚未安装插件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                     Text(
-                        "可从插件市场下载，或点击右上角导入本地 APK。",
+                        stringResource(R.string.plugin_empty_installed_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        stringResource(R.string.plugin_empty_installed_desc),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
@@ -533,7 +569,7 @@ private fun InstalledPluginsTab(
                         onClick = onGoBrowse,
                         shape = RoundedCornerShape(20.dp)
                     ) {
-                        Text("前往插件市场")
+                        Text(stringResource(R.string.plugin_action_go_market))
                     }
                 }
             }
@@ -574,9 +610,9 @@ private fun InstalledPluginCard(
         PluginHealthState.CIRCUIT_OPEN, PluginHealthState.INCOMPATIBLE -> MaterialTheme.colorScheme.error
     }
     val trustText = when (plugin.trustLevel) {
-        PluginTrustLevel.OFFICIAL -> "官方"
-        PluginTrustLevel.VERIFIED -> "认证"
-        PluginTrustLevel.LOCAL -> "本地"
+        PluginTrustLevel.OFFICIAL -> stringResource(R.string.plugin_trust_official)
+        PluginTrustLevel.VERIFIED -> stringResource(R.string.plugin_trust_verified)
+        PluginTrustLevel.LOCAL -> stringResource(R.string.plugin_trust_local)
     }
 
     Surface(
@@ -630,7 +666,7 @@ private fun InstalledPluginCard(
                     )
                     if (plugin.isNativeHostApp) {
                         ExpressivePill(
-                            text = "原生",
+                            text = stringResource(R.string.plugin_badge_native),
                             containerColor = MaterialTheme.colorScheme.primaryContainer,
                             contentColor = MaterialTheme.colorScheme.onPrimaryContainer
                         )
@@ -641,9 +677,14 @@ private fun InstalledPluginCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                val context = LocalContext.current
                 val targetsDesc = plugin.manifest.platforms.flatMap { it.targetPackages }.joinToString(" · ") { t ->
                     val label = t.label.ifBlank { t.packageName }
-                    if (t.packageName in installedTargets) label else "$label(未装)"
+                    if (t.packageName in installedTargets) {
+                        label
+                    } else {
+                        context.getString(R.string.plugin_target_not_installed_suffix, label)
+                    }
                 }
                 Text(
                     text = targetsDesc.ifBlank { plugin.pluginId },
@@ -665,17 +706,17 @@ private fun InstalledPluginCard(
                     Spacer(Modifier.height(3.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (showInternetWarning) {
-                            ExpressivePill("联网权限", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+                            ExpressivePill(stringResource(R.string.plugin_perm_internet), MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
                         } else if (nonInternetSensitive.isNotEmpty()) {
-                            ExpressivePill("${nonInternetSensitive.size} 项敏感权限", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+                            ExpressivePill(stringResource(R.string.plugin_perm_sensitive_count, nonInternetSensitive.size), MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
                         }
                         if (plugin.circuitOpen) {
-                            ExpressivePill("已熔断", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+                            ExpressivePill(stringResource(R.string.plugin_status_circuit_open), MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
                         }
                         if (plugin.healthState == PluginHealthState.INACTIVE_LSPOSED) {
-                            ExpressivePill("未激活", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+                            ExpressivePill(stringResource(R.string.plugin_status_inactive), MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
                         } else if (plugin.healthState == PluginHealthState.INACTIVE_NATIVE) {
-                            ExpressivePill("未开启", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
+                            ExpressivePill(stringResource(R.string.plugin_status_disabled), MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
                         }
                     }
                 }
@@ -687,7 +728,7 @@ private fun InstalledPluginCard(
                     shape = RoundedCornerShape(20.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                 ) {
-                    Text("信任")
+                    Text(stringResource(R.string.plugin_action_trust))
                 }
             } else {
                 Icon(
@@ -714,11 +755,92 @@ private fun BrowsePluginsTab(
     onSearchChange: (String) -> Unit,
     onFilterChange: (BrowseFilter) -> Unit,
     onInstall: (PluginRepoClient.CatalogPlugin) -> Unit,
-    onRefresh: () -> Unit
+    onRefresh: () -> Unit,
+    pullState: PullToRefreshState
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
+    val coroutineScope = rememberCoroutineScope()
     val installedById = remember(installed) { installed.associateBy { it.pluginId } }
     val isAnyDownloading = downloadState != null
+
+    // Pull-to-reveal search state: starts collapsed, expands 1:1 with pull distance,
+    // and only allows outer pullToRefresh on a subsequent drag after full expansion.
+    var maxSearchHeightPx by remember { mutableFloatStateOf(0f) }
+    var revealPx by remember { mutableFloatStateOf(0f) }
+    var isSearchFocused by remember { mutableStateOf(false) }
+    var expandedInGesture by remember { mutableStateOf(false) }
+    var snapJob by remember { mutableStateOf<Job?>(null) }
+
+    val isSearchPinned = searchQuery.isNotEmpty() || isSearchFocused
+    val currentPinned by rememberUpdatedState(isSearchPinned)
+
+    LaunchedEffect(isSearchPinned, maxSearchHeightPx) {
+        if (isSearchPinned && maxSearchHeightPx > 0f) {
+            snapJob?.cancel()
+            revealPx = maxSearchHeightPx
+        }
+    }
+
+    val revealConnection = remember(pullState) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (available.y >= 0f || source != NestedScrollSource.UserInput || maxSearchHeightPx <= 0f) {
+                    return Offset.Zero
+                }
+                if (pullState.distanceFraction > 0f || currentPinned || revealPx <= 0f) {
+                    return Offset.Zero
+                }
+                val next = (revealPx + available.y).coerceIn(0f, maxSearchHeightPx)
+                val delta = next - revealPx
+                if (delta == 0f) return Offset.Zero
+                snapJob?.cancel()
+                revealPx = next
+                return Offset(0f, delta)
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (available.y <= 0f || source != NestedScrollSource.UserInput || maxSearchHeightPx <= 0f) {
+                    return Offset.Zero
+                }
+                if (revealPx < maxSearchHeightPx) {
+                    expandedInGesture = true
+                    snapJob?.cancel()
+                    revealPx = (revealPx + available.y).coerceIn(0f, maxSearchHeightPx)
+                    return Offset(0f, available.y)
+                }
+                if (expandedInGesture) {
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: Velocity): Velocity {
+                val shouldConsume = expandedInGesture && available.y > 0f
+                expandedInGesture = false
+                if (maxSearchHeightPx > 0f &&
+                    pullState.distanceFraction == 0f &&
+                    revealPx > 0f && revealPx < maxSearchHeightPx
+                ) {
+                    val target = if (revealPx >= maxSearchHeightPx * 0.5f || currentPinned) {
+                        maxSearchHeightPx
+                    } else {
+                        0f
+                    }
+                    snapJob?.cancel()
+                    snapJob = coroutineScope.launch {
+                        animate(initialValue = revealPx, targetValue = target) { value, _ ->
+                            revealPx = value
+                        }
+                    }
+                }
+                return if (shouldConsume) Velocity(0f, available.y) else Velocity.Zero
+            }
+        }
+    }
 
     val filtered = remember(catalog, searchQuery, filter, installedTargets) {
         val q = searchQuery.trim().lowercase()
@@ -739,54 +861,82 @@ private fun BrowsePluginsTab(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        // Search box matching SearchScreen.kt's exact UI
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchChange,
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(revealConnection)
+    ) {
+        // Collapsible search box matching SearchScreen.kt's exact UI
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            placeholder = {
-                Text(
-                    text = "搜索插件、平台或包名",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                )
-            },
-            leadingIcon = {
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = null,
-                    tint = if (searchQuery.isNotEmpty()) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
+                .clipToBounds()
+                .layout { measurable, constraints ->
+                    val placeable = measurable.measure(constraints)
+                    val measuredHeight = placeable.height.toFloat()
+                    if (maxSearchHeightPx != measuredHeight) {
+                        maxSearchHeightPx = measuredHeight
                     }
-                )
-            },
-            trailingIcon = {
-                if (searchQuery.isNotEmpty()) {
-                    IconButton(onClick = { onSearchChange("") }) {
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = stringResource(R.string.common_clear)
-                        )
+                    val height = if (isSearchPinned) {
+                        placeable.height
+                    } else {
+                        revealPx.roundToInt().coerceIn(0, placeable.height)
+                    }
+                    layout(placeable.width, height) {
+                        if (height > 0) {
+                            placeable.placeRelative(0, height - placeable.height)
+                        }
                     }
                 }
-            },
-            singleLine = true,
-            shape = RoundedCornerShape(24.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
-                focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
-                unfocusedBorderColor = Color.Transparent,
-            ),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(
-                onSearch = { keyboardController?.hide() }
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = onSearchChange,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp)
+                    .onFocusChanged { isSearchFocused = it.isFocused },
+                placeholder = {
+                    Text(
+                        text = stringResource(R.string.plugin_search_placeholder),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    )
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = if (searchQuery.isNotEmpty()) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                },
+                trailingIcon = {
+                    if (searchQuery.isNotEmpty()) {
+                        IconButton(onClick = { onSearchChange("") }) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = stringResource(R.string.common_clear)
+                            )
+                        }
+                    }
+                },
+                singleLine = true,
+                shape = RoundedCornerShape(24.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                    unfocusedBorderColor = Color.Transparent,
+                ),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(
+                    onSearch = { keyboardController?.hide() }
+                )
             )
-        )
+        }
 
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
@@ -796,32 +946,28 @@ private fun BrowsePluginsTab(
                 FilterChip(
                     selected = filter == BrowseFilter.ALL,
                     onClick = { onFilterChange(BrowseFilter.ALL) },
-                    label = { Text("全部") },
-                    shape = RoundedCornerShape(20.dp)
+                    label = { Text(stringResource(R.string.plugin_filter_all)) }
                 )
             }
             item {
                 FilterChip(
                     selected = filter == BrowseFilter.RECOMMENDED,
                     onClick = { onFilterChange(BrowseFilter.RECOMMENDED) },
-                    label = { Text("已装应用推荐") },
-                    shape = RoundedCornerShape(20.dp)
+                    label = { Text(stringResource(R.string.plugin_filter_recommended)) }
                 )
             }
             item {
                 FilterChip(
                     selected = filter == BrowseFilter.OFFICIAL,
                     onClick = { onFilterChange(BrowseFilter.OFFICIAL) },
-                    label = { Text("官方") },
-                    shape = RoundedCornerShape(20.dp)
+                    label = { Text(stringResource(R.string.plugin_trust_official)) }
                 )
             }
             item {
                 FilterChip(
                     selected = filter == BrowseFilter.COMMUNITY,
                     onClick = { onFilterChange(BrowseFilter.COMMUNITY) },
-                    label = { Text("社区") },
-                    shape = RoundedCornerShape(20.dp)
+                    label = { Text(stringResource(R.string.plugin_filter_community)) }
                 )
             }
         }
@@ -837,11 +983,7 @@ private fun BrowsePluginsTab(
                 }
             } else if (filtered.isEmpty()) {
                 BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                    val minBodyHeight = if (errors.isEmpty()) {
-                        maxHeight + 1.dp
-                    } else {
-                        (maxHeight - 80.dp).coerceAtLeast(240.dp)
-                    }
+                    val minBodyHeight = maxHeight + 1.dp
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
@@ -858,7 +1000,7 @@ private fun BrowsePluginsTab(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "暂无匹配插件",
+                                text = stringResource(R.string.plugin_empty_market),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -948,8 +1090,13 @@ private fun BrowsePluginsTab(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
+                                    val sourceName = if (item.source.official) {
+                                        stringResource(R.string.plugin_official_repo_name)
+                                    } else {
+                                        item.source.name
+                                    }
                                     Text(
-                                        text = "${item.source.name} · ${entry.author}",
+                                        text = "$sourceName · ${entry.author}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.outline,
                                         maxLines = 1,
@@ -999,20 +1146,20 @@ private fun BrowsePluginsTab(
                                     ) {
                                         Icon(Icons.Outlined.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(Modifier.width(4.dp))
-                                        Text("安装")
+                                        Text(stringResource(R.string.plugin_action_install))
                                     }
                                     hasUpdate -> Button(
                                         enabled = !isAnyDownloading,
                                         onClick = { onInstall(item) },
                                         shape = RoundedCornerShape(20.dp),
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                                    ) { Text("更新") }
+                                    ) { Text(stringResource(R.string.plugin_action_update)) }
                                     else -> OutlinedButton(
                                         enabled = false,
                                         onClick = {},
                                         shape = RoundedCornerShape(20.dp),
                                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                                    ) { Text("已安装") }
+                                    ) { Text(stringResource(R.string.plugin_action_installed)) }
                                 }
                             }
                         }
@@ -1055,7 +1202,7 @@ private fun CatalogErrorBanner(
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
             )
-            TextButton(onClick = onRefresh) { Text("重试") }
+            TextButton(onClick = onRefresh) { Text(stringResource(R.string.common_retry)) }
         }
     }
 }
@@ -1073,7 +1220,7 @@ private fun RepoSourcesDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("插件仓库源") },
+        title = { Text(stringResource(R.string.plugin_repo_dialog_title)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 sources.forEach { source ->
@@ -1082,7 +1229,11 @@ private fun RepoSourcesDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text(source.name, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                            Text(
+                                text = if (source.official) stringResource(R.string.plugin_official_repo_name) else source.name,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium
+                            )
                             Text(
                                 source.url,
                                 style = MaterialTheme.typography.labelSmall,
@@ -1094,7 +1245,7 @@ private fun RepoSourcesDialog(
                         Switch(checked = source.enabled, onCheckedChange = { onToggle(source.id, it) })
                         if (!source.official) {
                             IconButton(onClick = { onRemove(source.id) }) {
-                                Icon(Icons.Outlined.Delete, contentDescription = "删除")
+                                Icon(Icons.Outlined.Delete, contentDescription = stringResource(R.string.plugin_action_delete))
                             }
                         }
                     }
@@ -1102,7 +1253,7 @@ private fun RepoSourcesDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    label = { Text("名称（可选）") },
+                    label = { Text(stringResource(R.string.plugin_repo_name_label)) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -1110,7 +1261,7 @@ private fun RepoSourcesDialog(
                 OutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
-                    label = { Text("index.json 地址") },
+                    label = { Text(stringResource(R.string.plugin_repo_url_label)) },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -1128,12 +1279,12 @@ private fun RepoSourcesDialog(
                 ) {
                     Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text("添加源")
+                    Text(stringResource(R.string.plugin_action_add_source))
                 }
             }
         },
         confirmButton = {
-            TextButton(onClick = onDismiss) { Text("完成") }
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.plugin_action_done)) }
         }
     )
 }

@@ -26,7 +26,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.CheckCircle
-import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Extension
@@ -51,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.pullToRefresh
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,10 +60,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.melonhu.indexrecord.R
 import com.melonhu.indexrecord.plugin.InstalledPlugin
 import com.melonhu.indexrecord.plugin.PluginPreferencesStore
 import com.melonhu.indexrecord.plugin.PluginTrustLevel
@@ -91,32 +93,33 @@ fun PluginDetailScreen(
     onUninstall: () -> Unit
 ) {
     var confirmUninstall by remember { mutableStateOf(false) }
+    val rootModeEnabled by RecordSettings.rootModeEnabled.collectAsState()
     val pullState = rememberPullToRefreshState()
     val context = LocalContext.current
 
     val copyWithToast: (String, String) -> Unit = { label, value ->
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText(label, value))
-        Toast.makeText(context, "已复制$label", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, context.getString(R.string.plugin_copied_toast, label), Toast.LENGTH_SHORT).show()
     }
 
     val trustLabel = when (plugin.trustLevel) {
-        PluginTrustLevel.OFFICIAL -> "官方"
-        PluginTrustLevel.VERIFIED -> "认证"
-        PluginTrustLevel.LOCAL -> "本地"
+        PluginTrustLevel.OFFICIAL -> stringResource(R.string.plugin_trust_official)
+        PluginTrustLevel.VERIFIED -> stringResource(R.string.plugin_trust_verified)
+        PluginTrustLevel.LOCAL -> stringResource(R.string.plugin_trust_local)
     }
 
     Scaffold(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             DetailTopAppBar(
-                title = "插件详情",
+                title = stringResource(R.string.plugin_detail_title),
                 onBack = onBack,
                 actions = {
                     IconButton(onClick = { confirmUninstall = true }) {
                         Icon(
                             imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = "卸载插件",
+                            contentDescription = stringResource(R.string.plugin_action_uninstall),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -184,7 +187,7 @@ fun PluginDetailScreen(
                                 )
                                 if (plugin.isNativeHostApp) {
                                     ExpressivePill(
-                                        text = "原生适配",
+                                        text = stringResource(R.string.plugin_badge_native_integration),
                                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                                     )
@@ -230,7 +233,7 @@ fun PluginDetailScreen(
                             ) {
                                 Icon(Icons.Outlined.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("信任并启用")
+                                Text(stringResource(R.string.plugin_action_trust_and_enable))
                             }
                         } else {
                             Button(
@@ -242,7 +245,7 @@ fun PluginDetailScreen(
                             ) {
                                 Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("立即同步")
+                                Text(stringResource(R.string.plugin_action_sync_now))
                             }
                         }
                         if (plugin.isNativeHostApp) {
@@ -253,7 +256,7 @@ fun PluginDetailScreen(
                                         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                                         context.startActivity(launchIntent)
                                     } else {
-                                        Toast.makeText(context, "未找到应用启动入口", Toast.LENGTH_SHORT).show()
+                                        Toast.makeText(context, context.getString(R.string.plugin_toast_no_launch_entry), Toast.LENGTH_SHORT).show()
                                     }
                                 },
                                 shape = RoundedCornerShape(20.dp),
@@ -262,7 +265,7 @@ fun PluginDetailScreen(
                             ) {
                                 Icon(Icons.AutoMirrored.Outlined.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("打开应用")
+                                Text(stringResource(R.string.plugin_action_open_app))
                             }
                         } else {
                             FilledTonalButton(
@@ -300,7 +303,9 @@ fun PluginDetailScreen(
                         Spacer(Modifier.width(12.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (plugin.circuitOpen) "解析已熔断" else "解析异常",
+                                text = stringResource(
+                                    if (plugin.circuitOpen) R.string.plugin_alert_circuit_open else R.string.plugin_alert_parse_error
+                                ),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 fontWeight = FontWeight.SemiBold
@@ -327,39 +332,43 @@ fun PluginDetailScreen(
                         ) {
                             Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("重置")
+                            Text(stringResource(R.string.plugin_action_reset))
                         }
                     }
                 }
             }
 
             // 2. Scope / Native Integration Section
-            DetailSectionGroup(title = if (plugin.isNativeHostApp) "原生接入" else "作用域") {
+            DetailSectionGroup(
+                title = stringResource(
+                    if (plugin.isNativeHostApp) R.string.plugin_section_native else R.string.plugin_section_scope
+                )
+            ) {
                 val statusSource = plugin.runtimeStatus.statusSource
                 val (statusIcon, statusLabel, statusTint) = when {
                     plugin.isNativeHostApp && plugin.runtimeStatus.nativeIntegrated -> Triple(
                         Icons.Outlined.CheckCircle,
-                        "已激活",
+                        stringResource(R.string.plugin_status_active),
                         MaterialTheme.colorScheme.primary
                     )
                     plugin.isNativeHostApp -> Triple(
                         Icons.Outlined.WarningAmber,
-                        "未开启",
+                        stringResource(R.string.plugin_status_disabled),
                         MaterialTheme.colorScheme.error
                     )
                     statusSource == RuntimeStatusSource.ROOT_LSPOSED_DB && plugin.runtimeStatus.lsposedActive -> Triple(
                         Icons.Outlined.CheckCircle,
-                        "已激活",
+                        stringResource(R.string.plugin_status_active),
                         MaterialTheme.colorScheme.primary
                     )
                     statusSource == RuntimeStatusSource.ROOT_LSPOSED_DB -> Triple(
                         Icons.Outlined.WarningAmber,
-                        "未激活",
+                        stringResource(R.string.plugin_status_inactive),
                         MaterialTheme.colorScheme.error
                     )
                     else -> Triple(
                         Icons.Outlined.HourglassEmpty,
-                        "未检测",
+                        stringResource(R.string.plugin_status_unknown),
                         MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -385,24 +394,26 @@ fun PluginDetailScreen(
                         Column {
                             Text(
                                 text = plugin.runtimeStatus.frameworkName.ifBlank {
-                                    if (plugin.isNativeHostApp) "原生适配" else "LSPosed"
+                                    if (plugin.isNativeHostApp) stringResource(R.string.plugin_badge_native_integration) else "LSPosed"
                                 },
                                 style = MaterialTheme.typography.bodyLarge,
                                 fontWeight = FontWeight.Medium
                             )
                             if (plugin.isNativeHostApp && !plugin.runtimeStatus.nativeIntegrated) {
                                 Text(
-                                    text = "请在应用内开启小茵记录同步",
+                                    text = stringResource(R.string.plugin_native_enable_hint),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             } else if (!plugin.isNativeHostApp && statusSource == RuntimeStatusSource.UNREACHABLE) {
                                 Text(
-                                    text = if (RecordSettings.rootModeEnabled.value) {
-                                        "未能读取 LSPosed 配置数据库"
-                                    } else {
-                                        "开启 Root 模式后可直接读取 LSPosed 配置"
-                                    },
+                                    text = stringResource(
+                                        if (rootModeEnabled) {
+                                            R.string.plugin_lsposed_db_error
+                                        } else {
+                                            R.string.plugin_lsposed_root_hint
+                                        }
+                                    ),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -426,35 +437,35 @@ fun PluginDetailScreen(
                     val scoped = target.packageName in plugin.runtimeStatus.activeScopes
                     val (pillText, pillBg, pillFg) = when {
                         !installed -> Triple(
-                            "未安装",
+                            stringResource(R.string.plugin_status_not_installed),
                             MaterialTheme.colorScheme.surfaceContainerHighest,
                             MaterialTheme.colorScheme.outline
                         )
                         plugin.isNativeHostApp -> if (plugin.runtimeStatus.nativeIntegrated) {
                             Triple(
-                                "已接入",
+                                stringResource(R.string.plugin_status_integrated),
                                 MaterialTheme.colorScheme.primaryContainer,
                                 MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         } else {
                             Triple(
-                                "未开启",
+                                stringResource(R.string.plugin_status_disabled),
                                 MaterialTheme.colorScheme.surfaceContainerHighest,
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         statusSource == RuntimeStatusSource.ROOT_LSPOSED_DB && scoped -> Triple(
-                            "已勾选",
+                            stringResource(R.string.plugin_status_scoped),
                             MaterialTheme.colorScheme.primaryContainer,
                             MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         statusSource == RuntimeStatusSource.ROOT_LSPOSED_DB -> Triple(
-                            "未勾选",
+                            stringResource(R.string.plugin_status_unscoped),
                             MaterialTheme.colorScheme.surfaceContainerHighest,
                             MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         else -> Triple(
-                            "已安装",
+                            stringResource(R.string.plugin_action_installed),
                             MaterialTheme.colorScheme.surfaceContainerHighest,
                             MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -488,7 +499,7 @@ fun PluginDetailScreen(
 
             // 3. Declarative Plugin Settings (when present)
             if (plugin.manifest.settings.isNotEmpty()) {
-                DetailSectionGroup(title = "采集设置") {
+                DetailSectionGroup(title = stringResource(R.string.plugin_section_capture_settings)) {
                     plugin.manifest.settings.forEachIndexed { index, setting ->
                         if (index > 0) {
                             HorizontalDivider(
@@ -525,22 +536,29 @@ fun PluginDetailScreen(
             }
 
             // 4. Sync Policy
-            DetailSectionGroup(title = "同步") {
+            DetailSectionGroup(title = stringResource(R.string.plugin_section_sync)) {
                 val rootSupported = plugin.manifest.capabilities.rootPullSupported
+                val canToggleRootPull = rootSupported && rootModeEnabled
                 SettingsSwitchRow(
-                    title = "Root 直拉",
-                    description = if (rootSupported) "后台直接拉取采集队列" else "仅支持广播同步",
-                    checked = plugin.rootPullAuthorized && rootSupported,
-                    enabled = rootSupported,
+                    title = stringResource(R.string.plugin_root_pull_title),
+                    description = stringResource(
+                        when {
+                            !rootSupported -> R.string.plugin_root_pull_desc_broadcast_only
+                            !rootModeEnabled -> R.string.plugin_root_pull_desc_require_root
+                            else -> R.string.plugin_root_pull_desc_enabled
+                        }
+                    ),
+                    checked = plugin.rootPullAuthorized && canToggleRootPull,
+                    enabled = canToggleRootPull,
                     onCheckedChange = onToggleRootPull,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
             }
 
             // 5. Compact Security & Info
-            DetailSectionGroup(title = "信息") {
+            DetailSectionGroup(title = stringResource(R.string.plugin_section_info)) {
                 InfoKeyValueRow(
-                    label = "权限",
+                    label = stringResource(R.string.plugin_info_permissions),
                     trailing = {
                         val effectiveSensitive = if (plugin.isNativeHostApp) {
                             plugin.sensitivePermissions.filterNot { it == Manifest.permission.INTERNET }
@@ -550,9 +568,9 @@ fun PluginDetailScreen(
                         when {
                             effectiveSensitive.isNotEmpty() -> {
                                 val label = if (!plugin.isNativeHostApp && plugin.hasInternetPermission && effectiveSensitive.size == 1) {
-                                    "联网权限"
+                                    stringResource(R.string.plugin_perm_internet)
                                 } else {
-                                    "${effectiveSensitive.size} 项敏感权限"
+                                    stringResource(R.string.plugin_perm_sensitive_count, effectiveSensitive.size)
                                 }
                                 ExpressivePill(
                                     text = label,
@@ -563,9 +581,9 @@ fun PluginDetailScreen(
                             plugin.declaredPermissions.isNotEmpty() -> {
                                 ExpressivePill(
                                     text = if (plugin.isNativeHostApp) {
-                                        "应用权限（${plugin.declaredPermissions.size} 项）"
+                                        stringResource(R.string.plugin_perm_app_count, plugin.declaredPermissions.size)
                                     } else {
-                                        "${plugin.declaredPermissions.size} 项普通权限"
+                                        stringResource(R.string.plugin_perm_normal_count, plugin.declaredPermissions.size)
                                     },
                                     containerColor = MaterialTheme.colorScheme.secondaryContainer,
                                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer
@@ -583,7 +601,7 @@ fun PluginDetailScreen(
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Text(
-                                        text = "零权限",
+                                        text = stringResource(R.string.plugin_label_zero_permissions),
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.primary,
                                         fontWeight = FontWeight.Medium
@@ -597,10 +615,11 @@ fun PluginDetailScreen(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
                 )
+                val packageLabel = stringResource(R.string.plugin_info_package_name)
                 InfoCopyRow(
-                    label = "包名",
+                    label = packageLabel,
                     value = plugin.packageName,
-                    onClick = { copyWithToast("包名", plugin.packageName) }
+                    onClick = { copyWithToast(packageLabel, plugin.packageName) }
                 )
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 16.dp),
@@ -609,15 +628,16 @@ fun PluginDetailScreen(
                 val shortSha = if (plugin.signingCertSha256.length > 20) {
                     "${plugin.signingCertSha256.take(11)}…${plugin.signingCertSha256.takeLast(8)}"
                 } else {
-                    plugin.signingCertSha256.ifBlank { "未知" }
+                    plugin.signingCertSha256.ifBlank { stringResource(R.string.plugin_value_unknown) }
                 }
+                val sigFingerprintLabel = stringResource(R.string.plugin_info_signature_fingerprint)
                 InfoCopyRow(
-                    label = "签名",
+                    label = stringResource(R.string.plugin_info_signature),
                     value = shortSha,
                     monospace = true,
                     onClick = {
                         if (plugin.signingCertSha256.isNotBlank()) {
-                            copyWithToast("签名指纹", plugin.signingCertSha256)
+                            copyWithToast(sigFingerprintLabel, plugin.signingCertSha256)
                         }
                     }
                 )
@@ -639,8 +659,8 @@ fun PluginDetailScreen(
     if (confirmUninstall) {
         AlertDialog(
             onDismissRequest = { confirmUninstall = false },
-            title = { Text("卸载「${plugin.manifest.name}」？") },
-            text = { Text("仅停止后续采集，已保存的历史记录不会被删除。") },
+            title = { Text(stringResource(R.string.plugin_uninstall_dialog_title, plugin.manifest.name)) },
+            text = { Text(stringResource(R.string.plugin_uninstall_dialog_message)) },
             confirmButton = {
                 Button(
                     onClick = {
@@ -651,10 +671,10 @@ fun PluginDetailScreen(
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError
                     )
-                ) { Text("卸载") }
+                ) { Text(stringResource(R.string.plugin_action_uninstall_short)) }
             },
             dismissButton = {
-                TextButton(onClick = { confirmUninstall = false }) { Text("取消") }
+                TextButton(onClick = { confirmUninstall = false }) { Text(stringResource(R.string.common_cancel)) }
             }
         )
     }
@@ -728,26 +748,15 @@ private fun InfoCopyRow(
             color = MaterialTheme.colorScheme.onSurface
         )
         Spacer(Modifier.width(16.dp))
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall,
+            fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f, fill = false)
-        ) {
-            Text(
-                text = value,
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = if (monospace) FontFamily.Monospace else FontFamily.Default,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Icon(
-                imageVector = Icons.Outlined.ContentCopy,
-                contentDescription = "复制",
-                tint = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.size(15.dp)
-            )
-        }
+        )
     }
 }
 

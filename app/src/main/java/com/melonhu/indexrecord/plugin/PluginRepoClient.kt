@@ -18,6 +18,8 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.google.gson.Gson
+import com.melonhu.indexrecord.R
+import com.melonhu.indexrecord.settings.LocaleHelper
 import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -535,11 +537,13 @@ object PluginRepoClient {
                             confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             runCatching { app.startActivity(confirmIntent) }.onFailure { err ->
                                 cleanup()
-                                onSessionError?.invoke(err.message ?: "无法拉起系统安装确认页")
+                                val localized = LocaleHelper.applyLanguage(app)
+                                onSessionError?.invoke(err.message ?: localized.getString(R.string.plugin_err_confirm_launch_failed))
                             }
                         } else {
                             cleanup()
-                            onSessionError?.invoke("系统安装确认意图为空")
+                            val localized = LocaleHelper.applyLanguage(app)
+                            onSessionError?.invoke(localized.getString(R.string.plugin_err_confirm_intent_null))
                         }
                     }
                     PackageInstaller.STATUS_SUCCESS -> {
@@ -549,9 +553,10 @@ object PluginRepoClient {
                     else -> {
                         cleanup()
                         if (status != PackageInstaller.STATUS_FAILURE_ABORTED) {
+                            val localized = LocaleHelper.applyLanguage(app)
                             val msg = intent?.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE)
                                 ?.takeIf { it.isNotBlank() }
-                                ?: "错误码 $status"
+                                ?: localized.getString(R.string.plugin_err_status_code, status)
                             onSessionError?.invoke(msg)
                         }
                     }

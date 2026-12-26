@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
+import com.melonhu.indexrecord.R
+import com.melonhu.indexrecord.settings.LocaleHelper
 
 /**
  * Persists per-plugin trust/Root approvals, declarative settings,
@@ -18,11 +20,14 @@ object PluginPreferencesStore {
     private val gson = Gson()
     @Volatile
     private var prefs: SharedPreferences? = null
+    @Volatile
+    private var appContext: Context? = null
 
     fun init(context: Context) {
         if (prefs != null) return
         synchronized(this) {
             if (prefs == null) {
+                appContext = context.applicationContext
                 prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             }
         }
@@ -100,7 +105,7 @@ object PluginPreferencesStore {
     fun defaultRepoSources(): List<PluginRepoSource> = listOf(
         PluginRepoSource(
             id = "official",
-            name = "官方插件源",
+            name = appContext?.let { LocaleHelper.applyLanguage(it).getString(R.string.plugin_official_repo_name) }.orEmpty(),
             url = PluginProtocol.DEFAULT_OFFICIAL_REPO_URL,
             official = true,
             enabled = true

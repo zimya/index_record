@@ -96,7 +96,7 @@ object PluginParserClient {
             val bundle = runBlockingWithTimeout(5_000L) { service.runtimeStatus }
             scheduleIdleUnbind(context, plugin.pluginId)
             val nativeActive = bundle?.getBoolean(PluginProtocol.KEY_NATIVE_ACTIVE, true) ?: true
-            val name = bundle?.getString(PluginProtocol.KEY_LSPOSED_FRAMEWORK)?.takeIf { it.isNotBlank() } ?: "原生适配"
+            val name = bundle?.getString(PluginProtocol.KEY_LSPOSED_FRAMEWORK).orEmpty()
             val version = bundle?.getString(PluginProtocol.KEY_LSPOSED_VERSION)
             val scopes = bundle?.getStringArrayList(PluginProtocol.KEY_ACTIVE_SCOPES)?.toSet()
                 ?.takeIf { it.isNotEmpty() }

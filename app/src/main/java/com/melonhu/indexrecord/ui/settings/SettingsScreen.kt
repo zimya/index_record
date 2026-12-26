@@ -123,7 +123,6 @@ private enum class SettingsSubPage(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
-    val lsposedStatus by viewModel.lsposedStatus.collectAsState()
     val syncProgress by viewModel.syncProgress.collectAsState()
     val rootModeEnabled by viewModel.rootModeEnabled.collectAsState()
     val isCheckingRoot by viewModel.isCheckingRoot.collectAsState()
@@ -164,8 +163,7 @@ fun SettingsScreen(viewModel: SettingsViewModel = viewModel()) {
                         .padding(horizontal = 16.dp)
                 ) {
                     Spacer(modifier = Modifier.height(8.dp))
-                    LsposedStatusCard(
-                        status = lsposedStatus,
+                    RootModeCard(
                         rootModeEnabled = rootModeEnabled,
                         isCheckingRoot = isCheckingRoot,
                         onRootModeChange = viewModel::setRootModeEnabled

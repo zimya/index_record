@@ -89,42 +89,32 @@ object PluginParserClient {
             else -> error
         }
 
-    suspend fun queryRuntimeStatus(context: Context, plugin: InstalledPlugin): PluginRuntimeStatus {
+    suspend fun queryNativeStatus(context: Context, plugin: InstalledPlugin): PluginRuntimeStatus {
+        if (!plugin.isNativeHostApp) return PluginRuntimeStatus(reachable = false)
         return try {
             val service = acquireService(context, plugin) ?: return PluginRuntimeStatus(reachable = false)
             val bundle = runBlockingWithTimeout(5_000L) { service.runtimeStatus }
             scheduleIdleUnbind(context, plugin.pluginId)
-            if (plugin.isNativeHostApp) {
-                val nativeActive = bundle?.getBoolean(PluginProtocol.KEY_NATIVE_ACTIVE, true) ?: true
-                val name = bundle?.getString(PluginProtocol.KEY_LSPOSED_FRAMEWORK)?.takeIf { it.isNotBlank() } ?: "原生适配"
-                val version = bundle?.getString(PluginProtocol.KEY_LSPOSED_VERSION)
-                val scopes = bundle?.getStringArrayList(PluginProtocol.KEY_ACTIVE_SCOPES)?.toSet()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: plugin.manifest.allTargetPackages().toSet()
-                return PluginRuntimeStatus(
-                    nativeIntegrated = nativeActive,
-                    frameworkName = name,
-                    frameworkVersion = version,
-                    activeScopes = scopes,
-                    reachable = true,
-                    statusSource = RuntimeStatusSource.NATIVE_INTEGRATION
-                )
-            }
-            if (bundle == null) return PluginRuntimeStatus(reachable = true, statusSource = RuntimeStatusSource.LIVE_LSPOSED)
+            val nativeActive = bundle?.getBoolean(PluginProtocol.KEY_NATIVE_ACTIVE, true) ?: true
+            val name = bundle?.getString(PluginProtocol.KEY_LSPOSED_FRAMEWORK)?.takeIf { it.isNotBlank() } ?: "原生适配"
+            val version = bundle?.getString(PluginProtocol.KEY_LSPOSED_VERSION)
+            val scopes = bundle?.getStringArrayList(PluginProtocol.KEY_ACTIVE_SCOPES)?.toSet()
+                ?.takeIf { it.isNotEmpty() }
+                ?: plugin.manifest.allTargetPackages().toSet()
             PluginRuntimeStatus(
-                lsposedActive = bundle.getBoolean(PluginProtocol.KEY_LSPOSED_ACTIVE, false),
-                frameworkName = bundle.getString(PluginProtocol.KEY_LSPOSED_FRAMEWORK).orEmpty(),
-                frameworkVersion = bundle.getString(PluginProtocol.KEY_LSPOSED_VERSION),
-                activeScopes = bundle.getStringArrayList(PluginProtocol.KEY_ACTIVE_SCOPES)?.toSet().orEmpty(),
+                nativeIntegrated = nativeActive,
+                frameworkName = name,
+                frameworkVersion = version,
+                activeScopes = scopes,
                 reachable = true,
-                statusSource = RuntimeStatusSource.LIVE_LSPOSED
+                statusSource = RuntimeStatusSource.NATIVE_INTEGRATION
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Throwable) {
             if (e is OutOfMemoryError) throw e
             val cause = unwrapFailure(e)
-            Log.w(TAG, "queryRuntimeStatus failed for ${plugin.pluginId}: ${cause.message}")
+            Log.w(TAG, "queryNativeStatus failed for ${plugin.pluginId}: ${cause.message}")
             unbind(context, plugin.pluginId)
             PluginRuntimeStatus(reachable = false)
         }

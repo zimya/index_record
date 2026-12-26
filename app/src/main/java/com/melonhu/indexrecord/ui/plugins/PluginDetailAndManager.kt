@@ -126,6 +126,7 @@ fun PluginManagerScreen(
     viewModel: PluginManagerViewModel = viewModel()
 ) {
     val installed by viewModel.installedPlugins.collectAsState()
+    val isRefreshingInstalled by viewModel.isRefreshingInstalled.collectAsState()
     val catalog by viewModel.catalogPlugins.collectAsState()
     val isLoadingCatalog by viewModel.isLoadingCatalog.collectAsState()
     val catalogErrors by viewModel.catalogErrors.collectAsState()
@@ -146,8 +147,21 @@ fun PluginManagerScreen(
     var showRepoDialog by remember { mutableStateOf(false) }
     var trustDialogPlugin by remember { mutableStateOf<InstalledPlugin?>(null) }
     val snackbarHostState = remember { SnackbarHostState() }
+    val pullState = rememberPullToRefreshState()
     val appHaptics = rememberAppHapticFeedback()
     val context = LocalContext.current
+    val isCurrentPageRefreshing = if (pagerState.currentPage == 0) {
+        isRefreshingInstalled
+    } else {
+        isLoadingCatalog && catalog.isNotEmpty()
+    }
+    val onCurrentPageRefresh: () -> Unit = {
+        if (pagerState.currentPage == 0) {
+            viewModel.refreshInstalled()
+        } else {
+            viewModel.refreshCatalog()
+        }
+    }
 
     val apkPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) viewModel.inspectLocalApk(uri)
@@ -205,64 +219,79 @@ fun PluginManagerScreen(
                 )
             }
         ) { padding ->
-            Column(
+            Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
+                    .pullToRefresh(
+                        isRefreshing = isCurrentPageRefreshing,
+                        state = pullState,
+                        onRefresh = onCurrentPageRefresh
+                    )
             ) {
-                PrimaryTabRow(
-                    selectedTabIndex = pagerState.currentPage,
-                    containerColor = Color.Transparent
-                ) {
-                    Tab(
-                        selected = pagerState.currentPage == 0,
-                        onClick = {
-                            coroutineScope.launch { pagerState.animateScrollToPage(0) }
-                        },
-                        text = { Text("已安装 (${installed.size})") }
-                    )
-                    Tab(
-                        selected = pagerState.currentPage == 1,
-                        onClick = {
-                            coroutineScope.launch { pagerState.animateScrollToPage(1) }
-                        },
-                        text = { Text("插件市场") }
-                    )
-                }
-
-                HorizontalPager(
-                    state = pagerState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                ) { page ->
-                    if (page == 0) {
-                        InstalledPluginsTab(
-                            plugins = installed,
-                            installedTargets = installedTargets,
-                            onOpenDetail = { selectedPluginId = it.pluginId },
-                            onRequestTrust = { trustDialogPlugin = it },
-                            onGoBrowse = {
-                                coroutineScope.launch { pagerState.animateScrollToPage(1) }
-                            }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    PrimaryTabRow(
+                        selectedTabIndex = pagerState.currentPage,
+                        containerColor = Color.Transparent
+                    ) {
+                        Tab(
+                            selected = pagerState.currentPage == 0,
+                            onClick = {
+                                coroutineScope.launch { pagerState.animateScrollToPage(0) }
+                            },
+                            text = { Text("已安装 (${installed.size})") }
                         )
-                    } else {
-                        BrowsePluginsTab(
-                            catalog = catalog,
-                            installed = installed,
-                            installedTargets = installedTargets,
-                            isLoading = isLoadingCatalog,
-                            errors = catalogErrors,
-                            searchQuery = searchQuery,
-                            filter = browseFilter,
-                            downloadState = downloadState,
-                            onSearchChange = viewModel::setSearchQuery,
-                            onFilterChange = viewModel::setBrowseFilter,
-                            onInstall = { item -> viewModel.installRemotePlugin(item) },
-                            onRefresh = viewModel::refreshCatalog
+                        Tab(
+                            selected = pagerState.currentPage == 1,
+                            onClick = {
+                                coroutineScope.launch { pagerState.animateScrollToPage(1) }
+                            },
+                            text = { Text("插件市场") }
                         )
                     }
+
+                    HorizontalPager(
+                        state = pagerState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                    ) { page ->
+                        if (page == 0) {
+                            InstalledPluginsTab(
+                                plugins = installed,
+                                installedTargets = installedTargets,
+                                onOpenDetail = { selectedPluginId = it.pluginId },
+                                onRequestTrust = { trustDialogPlugin = it },
+                                onGoBrowse = {
+                                    coroutineScope.launch { pagerState.animateScrollToPage(1) }
+                                }
+                            )
+                        } else {
+                            BrowsePluginsTab(
+                                catalog = catalog,
+                                installed = installed,
+                                installedTargets = installedTargets,
+                                isLoading = isLoadingCatalog,
+                                errors = catalogErrors,
+                                searchQuery = searchQuery,
+                                filter = browseFilter,
+                                downloadState = downloadState,
+                                onSearchChange = viewModel::setSearchQuery,
+                                onFilterChange = viewModel::setBrowseFilter,
+                                onInstall = { item -> viewModel.installRemotePlugin(item) },
+                                onRefresh = viewModel::refreshCatalog
+                            )
+                        }
+                    }
                 }
+
+                HomePullRefreshBar(
+                    state = pullState,
+                    isRefreshing = isCurrentPageRefreshing,
+                    loading = isCurrentPageRefreshing,
+                    syncFraction = null,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
             }
         }
 
@@ -288,6 +317,8 @@ fun PluginManagerScreen(
                     PluginDetailScreen(
                         plugin = detailPlugin,
                         installedTargetPackages = installedTargets,
+                        isRefreshing = isRefreshingInstalled,
+                        onRefresh = viewModel::refreshInstalled,
                         onBack = { selectedPluginId = null },
                         onConfirmTrust = { trustDialogPlugin = detailPlugin },
                         onToggleRootPull = { viewModel.setRootPullAuthorized(detailPlugin.pluginId, it) },
@@ -464,42 +495,46 @@ private fun InstalledPluginsTab(
     onGoBrowse: () -> Unit
 ) {
     if (plugins.isEmpty()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(32.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = maxHeight + 1.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(32.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Surface(
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    modifier = Modifier.size(64.dp)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Outlined.Extension,
-                            contentDescription = null,
-                            modifier = Modifier.size(32.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Outlined.Extension,
+                                contentDescription = null,
+                                modifier = Modifier.size(32.dp),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
-                }
-                Text("尚未安装插件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                Text(
-                    "可从插件市场下载，或点击右上角导入本地 APK。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-                FilledTonalButton(
-                    onClick = onGoBrowse,
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Text("前往插件市场")
+                    Text("尚未安装插件", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        "可从插件市场下载，或点击右上角导入本地 APK。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                    FilledTonalButton(
+                        onClick = onGoBrowse,
+                        shape = RoundedCornerShape(20.dp)
+                    ) {
+                        Text("前往插件市场")
+                    }
                 }
             }
         }
@@ -684,8 +719,6 @@ private fun BrowsePluginsTab(
     val keyboardController = LocalSoftwareKeyboardController.current
     val installedById = remember(installed) { installed.associateBy { it.pluginId } }
     val isAnyDownloading = downloadState != null
-    val pullState = rememberPullToRefreshState()
-    val isPullRefreshing = isLoading && catalog.isNotEmpty()
 
     val filtered = remember(catalog, searchQuery, filter, installedTargets) {
         val q = searchQuery.trim().lowercase()
@@ -797,11 +830,6 @@ private fun BrowsePluginsTab(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .pullToRefresh(
-                    isRefreshing = isPullRefreshing,
-                    state = pullState,
-                    onRefresh = onRefresh
-                )
         ) {
             if (isLoading && catalog.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -991,14 +1019,6 @@ private fun BrowsePluginsTab(
                     }
                 }
             }
-
-            HomePullRefreshBar(
-                state = pullState,
-                isRefreshing = isPullRefreshing,
-                loading = isPullRefreshing,
-                syncFraction = null,
-                modifier = Modifier.align(Alignment.TopCenter)
-            )
         }
     }
 }

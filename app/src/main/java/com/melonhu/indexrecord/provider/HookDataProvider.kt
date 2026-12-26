@@ -69,14 +69,7 @@ class HookDataProvider : ContentProvider() {
             val host = values.getAsString("hostApp") ?: ""
             enforceCallerAllowed(pluginId.ifBlank { null }, host.ifBlank { null })
             if (uri.lastPathSegment == "heartbeat") {
-                if (pluginId.isNotBlank() && host.isNotBlank()) {
-                    val fw = values.getAsString("frameworkName")
-                    PluginDiscoveryManager.recordObservedScope(pluginId, host, fw)
-                }
                 return Uri.withAppendedPath(uri, "ok")
-            }
-            if (pluginId.isNotBlank() && host.isNotBlank()) {
-                PluginDiscoveryManager.recordObservedScope(pluginId, host)
             }
             val url = values.getAsString("url") ?: ""
             val contentType = values.getAsString("contentType") ?: ""

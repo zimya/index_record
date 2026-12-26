@@ -168,7 +168,7 @@
     <string name="settings_section_plugins_desc">瀏覽、安裝與管理 LSPosed 採集外掛</string>
     <string name="settings_section_record">記錄</string>
     <string name="settings_root_mode">Root 模式</string>
-    <string name="settings_root_mode_desc">開啟後可以更快地拉取資料</string>
+    <string name="settings_root_mode_desc">開啟後可更快地拉取資料，可檢視外掛 LSPosed 狀態。</string>
     <string name="settings_root_mode_denied_title">無法開啟 Root 模式</string>
     <string name="settings_root_mode_denied_message">未取得 Root 權限，請在 Magisk、KernelSU 或 APatch 中授權後重試。</string>
     <string name="settings_tweet_record_mode">記錄推文的形式</string>
@@ -208,21 +208,6 @@
     <string name="settings_search_remember_filters_desc">開啟後將在搜尋頁自動記住上次選擇的平台、類型與搜尋來源。</string>
     <string name="settings_search_result_limit">單次結果數量上限</string>
     <string name="settings_search_result_limit_value">%1$d 條</string>
-
-    <!-- LSPosed Card -->
-    <string name="lsposed_active">%1$s 已啟用</string>
-    <string name="lsposed_inactive">LSPosed 模組未啟用</string>
-    <string name="lsposed_checking">正在檢測模組狀態...</string>
-    <string name="lsposed_active_scopes">已啟用 %1$d 個作用域%2$s</string>
-    <string name="lsposed_inactive_tip">請在 LSPosed 管理器中啟用模組並勾選目標應用程式</string>
-    <string name="lsposed_connecting">正在連接框架服務...</string>
-    <string name="lsposed_expand_scopes">展開作用域</string>
-    <string name="lsposed_collapse_scopes">收起作用域</string>
-    <string name="lsposed_status_activated">已啟用</string>
-    <string name="lsposed_status_unactivated">未啟用</string>
-    <string name="native_integration_inactive">原生適配未開啟</string>
-    <string name="native_integration_inactive_tip">請在已接入的應用程式內開啟小茵記錄同步</string>
-    <string name="native_integration_activated">原生已啟用</string>
 
     <!-- Stats -->
     <string name="stats_title">統計</string>

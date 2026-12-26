@@ -69,6 +69,9 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
     private val _isLoadingCatalog = MutableStateFlow(false)
     val isLoadingCatalog: StateFlow<Boolean> = _isLoadingCatalog.asStateFlow()
 
+    private val _isRefreshingInstalled = MutableStateFlow(false)
+    val isRefreshingInstalled: StateFlow<Boolean> = _isRefreshingInstalled.asStateFlow()
+
     private val _catalogErrors = MutableStateFlow<List<String>>(emptyList())
     val catalogErrors: StateFlow<List<String>> = _catalogErrors.asStateFlow()
 
@@ -105,8 +108,17 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun refreshInstalled() {
-        PluginDiscoveryManager.refresh()
-        refreshInstalledTargets()
+        if (_isRefreshingInstalled.value) return
+        _isRefreshingInstalled.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                PluginDiscoveryManager.refreshSync(getApplication())
+                PluginDiscoveryManager.refreshRuntimeStatuses()
+                _installedTargetPackages.value = resolveInstalledTargetPackages()
+            } finally {
+                _isRefreshingInstalled.value = false
+            }
+        }
     }
 
     private fun refreshInstalledTargets() {

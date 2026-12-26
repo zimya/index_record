@@ -26,17 +26,6 @@ import com.melonhu.indexrecord.settings.RecordSettings
 import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
 import com.melonhu.indexrecord.settings.SemanticBackendMode
 
-sealed interface LsposedStatus {
-    object Checking : LsposedStatus
-    data class Inactive(val nativeOnly: Boolean = false) : LsposedStatus
-    data class Active(
-        val frameworkName: String,
-        val frameworkVersion: String?,
-        val activeScopes: List<String>,
-        val nativeScopes: Set<String> = emptySet()
-    ) : LsposedStatus
-}
-
 class SettingsViewModel(application: Application) : AndroidViewModel(application) {
     private val prefs = application.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
@@ -45,13 +34,13 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     )
 
     suspend fun refreshData(): Int {
-        withContext(Dispatchers.IO) {
-            LsposedServiceMonitor.refresh()
+        if (RecordSettings.rootModeEnabled.value) {
+            withContext(Dispatchers.IO) {
+                PluginDiscoveryManager.refreshRuntimeStatuses()
+            }
         }
         return 0
     }
-
-    val lsposedStatus: StateFlow<LsposedStatus> = LsposedServiceMonitor.status
 
     private val _themeMode = MutableStateFlow(loadThemeMode())
     val themeMode: StateFlow<ThemeMode> = _themeMode.asStateFlow()
@@ -92,6 +81,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         if (!enabled) {
             RecordSettings.setRootModeEnabled(false)
             _rootModeDenied.value = false
+            viewModelScope.launch(Dispatchers.IO) {
+                PluginDiscoveryManager.refreshRuntimeStatuses()
+            }
             return
         }
         if (_isCheckingRoot.value) return
@@ -102,6 +94,7 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
                 if (RootQueueSyncer.probeRoot()) {
                     RecordSettings.setRootModeEnabled(true)
                     PluginDiscoveryManager.refreshSync()
+                    PluginDiscoveryManager.refreshRuntimeStatuses()
                 } else {
                     RecordSettings.setRootModeEnabled(false)
                     _rootModeDenied.value = true

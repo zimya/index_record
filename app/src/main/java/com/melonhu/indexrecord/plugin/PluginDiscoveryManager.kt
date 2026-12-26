@@ -13,7 +13,6 @@ import android.os.Build
 import android.util.Log
 import com.melonhu.indexrecord.BuildConfig
 import com.melonhu.indexrecord.settings.RecordSettings
-import com.melonhu.indexrecord.sync.RootQueueSyncer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -189,11 +188,10 @@ object PluginDiscoveryManager {
             for ((oldId, oldPlugin) in previousById) {
                 val nowPlugin = discovered.firstOrNull { it.pluginId == oldId }
                 if (nowPlugin == null) {
-                    // Plugin uninstalled: purge runtime caches, ClassLoader, Binder & stale observed scopes.
+                    // Plugin uninstalled: purge runtime caches, ClassLoader & Binder.
                     circuitFailures.remove(oldId)
                     lastErrors.remove(oldId)
                     runtimeStatuses.remove(oldId)
-                    PluginPreferencesStore.clearObservedState(oldId)
                     PluginParserClient.evictPlugin(oldId)
                     PluginParserClient.unbind(ctx, oldId)
                 } else if (nowPlugin.versionCode != oldPlugin.versionCode ||
@@ -234,91 +232,61 @@ object PluginDiscoveryManager {
             if (cached != null && cached.statusSource == RuntimeStatusSource.NATIVE_INTEGRATION && cached.reachable) {
                 return cached
             }
-            val observed = PluginPreferencesStore.getObservedScopes(pluginId)
             return PluginRuntimeStatus(
                 nativeIntegrated = true,
                 frameworkName = cached?.frameworkName?.ifBlank { "原生适配" } ?: "原生适配",
                 frameworkVersion = cached?.frameworkVersion,
-                activeScopes = (declaredTargets + observed).ifEmpty { setOf(pluginId) },
+                activeScopes = declaredTargets.ifEmpty { setOf(pluginId) },
                 reachable = cached?.reachable ?: false,
                 statusSource = RuntimeStatusSource.NATIVE_INTEGRATION
             )
         }
-        val observed = PluginPreferencesStore.getObservedScopes(pluginId)
-        val observedFw = PluginPreferencesStore.getObservedFramework(pluginId).ifBlank { "LSPosed" }
-        return when {
-            // LIVE_LSPOSED is authoritative: never union stale observed scopes that user unchecked.
-            cached != null && cached.statusSource == RuntimeStatusSource.LIVE_LSPOSED -> cached
-            observed.isNotEmpty() -> PluginRuntimeStatus(
-                lsposedActive = true,
-                frameworkName = observedFw,
-                activeScopes = observed,
-                reachable = true,
-                statusSource = RuntimeStatusSource.HOOK_HEARTBEAT
-            )
-            else -> cached ?: PluginRuntimeStatus()
-        }
-    }
-
-    fun recordObservedScope(pluginId: String, targetPackage: String, frameworkName: String? = null) {
-        if (pluginId.isBlank() || targetPackage.isBlank()) return
-        val changed = PluginPreferencesStore.recordObservedScope(pluginId, targetPackage, frameworkName)
-        synchronized(stateLock) {
-            val existing = _plugins.value.firstOrNull { it.pluginId == pluginId }
-            val updated = resolveRuntimeStatus(
-                pluginId = pluginId,
-                isNativeHostApp = existing?.isNativeHostApp == true,
-                declaredTargets = existing?.manifest?.allTargetPackages()?.toSet().orEmpty()
-            )
-            val prev = runtimeStatuses.put(pluginId, updated)
-            if (changed || prev != updated) {
-                _plugins.update { list ->
-                    list.map { plugin ->
-                        if (plugin.pluginId == pluginId) plugin.copy(runtimeStatus = updated) else plugin
-                    }
-                }
-                DynamicPlatformRegistry.update(_plugins.value)
-            }
-        }
+        return cached ?: PluginRuntimeStatus()
     }
 
     suspend fun refreshRuntimeStatuses() {
         val ctx = appContext ?: return
         val currentList = _plugins.value
-        var anyUnreachableXposed = false
-        for (plugin in currentList) {
-            if (!plugin.protocolCompatible) continue
-            val live = PluginParserClient.queryRuntimeStatus(ctx, plugin)
+        val rootEnabled = RecordSettings.rootModeEnabled.value
+        val xposedPlugins = currentList.filter { it.protocolCompatible && !it.isNativeHostApp }
+        val nativePlugins = currentList.filter { it.protocolCompatible && it.isNativeHostApp }
+
+        val dbSnapshot = if (rootEnabled && xposedPlugins.isNotEmpty()) {
+            runCatching { LsposedDbReader.readViaRoot(ctx) }.getOrNull()
+        } else {
+            null
+        }
+
+        for (plugin in nativePlugins) {
+            val live = PluginParserClient.queryNativeStatus(ctx, plugin)
             if (live.reachable) {
                 runtimeStatuses[plugin.pluginId] = live
-                if (!plugin.isNativeHostApp) {
-                    // Reconcile persisted observed scopes with authoritative live LSPosed state.
-                    PluginPreferencesStore.replaceObservedScopes(
-                        plugin.pluginId,
-                        if (live.lsposedActive) live.activeScopes else emptySet(),
-                        live.frameworkName
-                    )
-                }
-            } else if (!plugin.isNativeHostApp) {
-                anyUnreachableXposed = true
             }
         }
-        if (anyUnreachableXposed && RecordSettings.rootModeEnabled.value) {
-            val probed = runCatching { RootQueueSyncer.probeObservedHookDirs(ctx) }.getOrDefault(emptyMap())
-            for ((pluginId, pkgs) in probed) {
-                for (pkg in pkgs) {
-                    PluginPreferencesStore.recordObservedScope(pluginId, pkg)
-                }
-            }
-        }
+
         synchronized(stateLock) {
+            for (plugin in xposedPlugins) {
+                if (dbSnapshot != null) {
+                    val entry = dbSnapshot.modules[plugin.packageName]
+                    val active = entry?.enabled == true
+                    runtimeStatuses[plugin.pluginId] = PluginRuntimeStatus(
+                        lsposedActive = active,
+                        frameworkName = dbSnapshot.frameworkName,
+                        frameworkVersion = dbSnapshot.frameworkVersion,
+                        activeScopes = if (active) entry.scopes else emptySet(),
+                        reachable = true,
+                        statusSource = RuntimeStatusSource.ROOT_LSPOSED_DB
+                    )
+                } else {
+                    runtimeStatuses.remove(plugin.pluginId)
+                }
+            }
             val refreshed = _plugins.value.map { plugin ->
                 val resolved = resolveRuntimeStatus(
                     pluginId = plugin.pluginId,
                     isNativeHostApp = plugin.isNativeHostApp,
                     declaredTargets = plugin.manifest.allTargetPackages().toSet()
                 )
-                runtimeStatuses[plugin.pluginId] = resolved
                 plugin.copy(runtimeStatus = resolved)
             }
             _plugins.value = refreshed

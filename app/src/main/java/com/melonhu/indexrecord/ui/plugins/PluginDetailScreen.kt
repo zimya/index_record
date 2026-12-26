@@ -38,6 +38,7 @@ import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -47,6 +48,8 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.pullToRefresh
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,14 +68,19 @@ import com.melonhu.indexrecord.plugin.InstalledPlugin
 import com.melonhu.indexrecord.plugin.PluginPreferencesStore
 import com.melonhu.indexrecord.plugin.PluginTrustLevel
 import com.melonhu.indexrecord.plugin.RuntimeStatusSource
+import com.melonhu.indexrecord.settings.RecordSettings
 import com.melonhu.indexrecord.ui.components.DetailTopAppBar
+import com.melonhu.indexrecord.ui.home.HomePullRefreshBar
 import com.melonhu.indexrecord.ui.settings.SettingsDropdownRow
 import com.melonhu.indexrecord.ui.settings.SettingsSwitchRow
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PluginDetailScreen(
     plugin: InstalledPlugin,
     installedTargetPackages: Set<String>,
+    isRefreshing: Boolean,
+    onRefresh: () -> Unit,
     onBack: () -> Unit,
     onConfirmTrust: () -> Unit,
     onToggleRootPull: (Boolean) -> Unit,
@@ -83,6 +91,7 @@ fun PluginDetailScreen(
     onUninstall: () -> Unit
 ) {
     var confirmUninstall by remember { mutableStateOf(false) }
+    val pullState = rememberPullToRefreshState()
     val context = LocalContext.current
 
     val copyWithToast: (String, String) -> Unit = { label, value ->
@@ -115,14 +124,23 @@ fun PluginDetailScreen(
             )
         }
     ) { padding ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .pullToRefresh(
+                    isRefreshing = isRefreshing,
+                    state = pullState,
+                    onRefresh = onRefresh
+                )
         ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
             // 1. Expressive Hero Header Card
             Surface(
                 shape = RoundedCornerShape(28.dp),
@@ -329,24 +347,19 @@ fun PluginDetailScreen(
                         "未开启",
                         MaterialTheme.colorScheme.error
                     )
-                    statusSource == RuntimeStatusSource.LIVE_LSPOSED && plugin.runtimeStatus.lsposedActive -> Triple(
+                    statusSource == RuntimeStatusSource.ROOT_LSPOSED_DB && plugin.runtimeStatus.lsposedActive -> Triple(
                         Icons.Outlined.CheckCircle,
                         "已激活",
                         MaterialTheme.colorScheme.primary
                     )
-                    statusSource == RuntimeStatusSource.LIVE_LSPOSED -> Triple(
+                    statusSource == RuntimeStatusSource.ROOT_LSPOSED_DB -> Triple(
                         Icons.Outlined.WarningAmber,
                         "未激活",
                         MaterialTheme.colorScheme.error
                     )
-                    statusSource == RuntimeStatusSource.HOOK_HEARTBEAT -> Triple(
-                        Icons.Outlined.CheckCircle,
-                        "已生效",
-                        MaterialTheme.colorScheme.primary
-                    )
                     else -> Triple(
                         Icons.Outlined.HourglassEmpty,
-                        "待检测",
+                        "未检测",
                         MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -385,7 +398,11 @@ fun PluginDetailScreen(
                                 )
                             } else if (!plugin.isNativeHostApp && statusSource == RuntimeStatusSource.UNREACHABLE) {
                                 Text(
-                                    text = "打开目标应用或允许插件自启动后更新",
+                                    text = if (RecordSettings.rootModeEnabled.value) {
+                                        "未能读取 LSPosed 配置数据库"
+                                    } else {
+                                        "开启 Root 模式后可直接读取 LSPosed 配置"
+                                    },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -426,28 +443,18 @@ fun PluginDetailScreen(
                                 MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        scoped && statusSource == RuntimeStatusSource.HOOK_HEARTBEAT -> Triple(
-                            "已生效",
-                            MaterialTheme.colorScheme.primaryContainer,
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        scoped -> Triple(
+                        statusSource == RuntimeStatusSource.ROOT_LSPOSED_DB && scoped -> Triple(
                             "已勾选",
                             MaterialTheme.colorScheme.primaryContainer,
                             MaterialTheme.colorScheme.onPrimaryContainer
                         )
-                        statusSource == RuntimeStatusSource.LIVE_LSPOSED -> Triple(
+                        statusSource == RuntimeStatusSource.ROOT_LSPOSED_DB -> Triple(
                             "未勾选",
                             MaterialTheme.colorScheme.surfaceContainerHighest,
                             MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        statusSource == RuntimeStatusSource.HOOK_HEARTBEAT -> Triple(
-                            "待触发",
-                            MaterialTheme.colorScheme.surfaceContainerHighest,
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                         else -> Triple(
-                            "待检测",
+                            "已安装",
                             MaterialTheme.colorScheme.surfaceContainerHighest,
                             MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -617,6 +624,15 @@ fun PluginDetailScreen(
             }
 
             Spacer(Modifier.height(16.dp))
+            }
+
+            HomePullRefreshBar(
+                state = pullState,
+                isRefreshing = isRefreshing,
+                loading = isRefreshing,
+                syncFraction = null,
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
     }
 

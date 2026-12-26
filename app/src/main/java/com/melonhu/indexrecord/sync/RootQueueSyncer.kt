@@ -6,7 +6,6 @@ import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.diagnostics.DiagnosticProtocol
 import com.melonhu.indexrecord.logic.DiagnosticsRecorder
 import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
-import com.melonhu.indexrecord.plugin.PluginDiscoveryManager
 import com.melonhu.indexrecord.plugin.PluginProtocol
 import io.objectbox.BoxStore
 import kotlinx.coroutines.sync.Mutex
@@ -166,9 +165,6 @@ object RootQueueSyncer {
                     }
                     val hostApp = item.meta.hostApp.ifBlank { item.pkg }
                     val resolvedPluginId = item.pluginId.ifBlank { item.meta.pluginId }
-                    if (resolvedPluginId.isNotBlank() && hostApp.isNotBlank()) {
-                        PluginDiscoveryManager.recordObservedScope(resolvedPluginId, hostApp)
-                    }
                     val encoded = RawPayloadCodec.encodeWithMetadata(
                         bytes = item.payloadBytes,
                         contentType = item.meta.contentType,
@@ -241,60 +237,6 @@ object RootQueueSyncer {
                 if (parts.isNotEmpty() && parts[0].isNotBlank()) {
                     val uid = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it >= 0 }
                     result[parts[0]] = uid
-                }
-            }
-            result
-        } catch (_: Exception) {
-            emptyMap()
-        } finally {
-            timer.cancel(false)
-            process.destroyForcibly()
-        }
-    }
-
-    fun probeObservedHookDirs(context: Context): Map<String, Set<String>> {
-        val dataRoot = File(context.applicationInfo.dataDir).parentFile ?: return emptyMap()
-        val targets = collectAuthorizedTargets(context).filter(::isSafeTarget)
-        if (targets.isEmpty()) return emptyMap()
-
-        val minActiveEpochMs = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000L
-        val specs = targets.joinToString(" ") { "${it.pkg}:${it.pluginId}" }
-        val script = """
-            DATA_ROOT=${shellQuote(dataRoot.absolutePath.trimEnd('/'))}
-            QDIR='$QUEUE_DIR'
-            for spec in $specs; do
-              pkg="${'$'}{spec%%:*}"
-              pid="${'$'}{spec#*:}"
-              cdir="${'$'}DATA_ROOT/${'$'}pkg/cache"
-              qroot="${'$'}cdir/${'$'}QDIR"
-              d="${'$'}qroot/${'$'}pid"
-              hb="${'$'}d/.hook_active"
-              if [ -d "${'$'}d" ] && [ ! -L "${'$'}cdir" ] && [ ! -L "${'$'}qroot" ] && [ ! -L "${'$'}d" ] && [ -f "${'$'}hb" ] && [ ! -L "${'$'}hb" ]; then
-                ts=${'$'}(cat "${'$'}hb" 2>/dev/null | tr -dc '0-9' | head -c 16)
-                if [ -n "${'$'}ts" ]; then
-                  echo "${'$'}pid ${'$'}pkg ${'$'}ts"
-                fi
-              fi
-            done
-        """.trimIndent()
-
-        val process = try {
-            ProcessBuilder("su", "-M", "-c", script).redirectErrorStream(true).start()
-        } catch (_: Exception) {
-            return emptyMap()
-        }
-        val timer = watchdog.schedule({ process.destroyForcibly() }, 8_000L, TimeUnit.MILLISECONDS)
-        return try {
-            val out = process.inputStream.use { it.readBytes().toString(StandardCharsets.UTF_8) }
-            process.waitFor(8_000L, TimeUnit.MILLISECONDS)
-            val result = HashMap<String, MutableSet<String>>()
-            for (line in out.lineSequence()) {
-                val parts = line.trim().split(' ')
-                if (parts.size == 3 && parts[0].isNotBlank() && parts[1].isNotBlank()) {
-                    val ts = parts[2].toLongOrNull() ?: continue
-                    if (ts >= minActiveEpochMs) {
-                        result.getOrPut(parts[0]) { LinkedHashSet() }.add(parts[1])
-                    }
                 }
             }
             result

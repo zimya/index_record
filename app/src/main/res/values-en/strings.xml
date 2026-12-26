@@ -220,7 +220,7 @@
     <string name="settings_section_plugins_desc">Browse, install and manage LSPosed collector plugins</string>
     <string name="settings_section_record">Recording</string>
     <string name="settings_root_mode">Root mode</string>
-    <string name="settings_root_mode_desc">Pull data faster when enabled</string>
+    <string name="settings_root_mode_desc">Pull data faster and view plugin LSPosed status when enabled.</string>
     <string name="settings_root_mode_denied_title">Cannot enable Root mode</string>
     <string name="settings_root_mode_denied_message">Root permission was not granted. Authorize this app in Magisk, KernelSU, or APatch and try again.</string>
     <string name="settings_tweet_record_mode">Tweet recording mode</string>
@@ -276,25 +276,6 @@
     >Remembers selected platforms, types, and search sources on the Search screen.</string>
     <string name="settings_search_result_limit">Max results per search</string>
     <string name="settings_search_result_limit_value">%1$d items</string>
-
-    <!-- LSPosed Card -->
-    <string name="lsposed_active">%1$s Active</string>
-    <string name="lsposed_inactive">LSPosed module inactive</string>
-    <string name="lsposed_checking">Checking module status...</string>
-    <string name="lsposed_active_scopes">%1$d active scopes%2$s</string>
-    <string
-        name="lsposed_inactive_tip"
-    >Please enable module and select target apps in LSPosed Manager</string>
-    <string
-        name="lsposed_connecting"
-    >Connecting to framework service...</string>
-    <string name="lsposed_expand_scopes">Expand scopes</string>
-    <string name="lsposed_collapse_scopes">Collapse scopes</string>
-    <string name="lsposed_status_activated">Active</string>
-    <string name="lsposed_status_unactivated">Inactive</string>
-    <string name="native_integration_inactive">Native integration disabled</string>
-    <string name="native_integration_inactive_tip">Enable Index Record sync inside the integrated app</string>
-    <string name="native_integration_activated">Native Active</string>
 
     <!-- Stats -->
     <string name="stats_title">Statistics</string>

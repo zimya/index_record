@@ -234,9 +234,8 @@ data class PluginManifest(
 
 enum class RuntimeStatusSource {
     UNREACHABLE,
-    LIVE_LSPOSED,
-    NATIVE_INTEGRATION,
-    HOOK_HEARTBEAT
+    ROOT_LSPOSED_DB,
+    NATIVE_INTEGRATION
 }
 
 data class PluginRuntimeStatus(

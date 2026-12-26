@@ -312,8 +312,9 @@ object PluginDiscoveryManager {
         val currentList = _plugins.value
         var anyUnreachableXposed = false
         for (plugin in currentList) {
-            if (!plugin.protocolCompatible) continue
+            if (!plugin.protocolCompatible || !plugin.enabled || !plugin.trustConfirmed) continue
             val live = PluginParserClient.queryRuntimeStatus(ctx, plugin)
+            if (_plugins.value.none { it.pluginId == plugin.pluginId }) continue
             if (live.reachable) {
                 runtimeStatuses[plugin.pluginId] = live
                 if (!plugin.isNativeHostApp) {

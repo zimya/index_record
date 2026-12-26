@@ -70,10 +70,8 @@ internal class CaptureProcessing(
 
         for (raw in chunk) {
             val plugin = resolvePlugin(raw)
-            if (PluginProtocol.isCanonicalContentType(raw.contentType) &&
-                (raw.pluginId.isNullOrBlank() || plugin != null)
-            ) {
-                val capture = parseCanonical(raw, plugin?.manifest)
+            if (PluginProtocol.isCanonicalContentType(raw.contentType) && plugin != null) {
+                val capture = parseCanonical(raw, plugin.manifest)
                 byRawId[raw.id] = complete(capture, persistence)
                 continue
             }

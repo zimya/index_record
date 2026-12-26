@@ -156,13 +156,19 @@ object RecordSyncBridge : Binder() {
             val isPluginSelf = plugin.packageName in callerPkgs
             val isTarget = callerPkgs.any { it in targetPkgs }
             if (!isPluginSelf && !isTarget) return false
+            if (isPluginSelf && hostApp.isNotBlank() && hostApp !in callerPkgs && hostApp !in targetPkgs) return false
             if (!isPluginSelf && hostApp.isNotBlank() && hostApp !in callerPkgs) return false
             return true
         }
         val allowed = DynamicPlatformRegistry.allowedCallerPackages(ctx.packageName)
         if (callerPkgs.none { it in allowed }) return false
-        val isActivePlugin = DynamicPlatformRegistry.current.activePlugins.any { it.packageName in callerPkgs }
-        if (!isActivePlugin && hostApp.isNotBlank() && hostApp !in callerPkgs) return false
+        val callerPlugins = DynamicPlatformRegistry.current.activePlugins.filter { it.packageName in callerPkgs }
+        if (callerPlugins.isNotEmpty()) {
+            val callerTargets = callerPlugins.flatMap { it.manifest.allTargetPackages() }.toSet()
+            if (hostApp.isNotBlank() && hostApp !in callerPkgs && hostApp !in callerTargets) return false
+        } else if (hostApp.isNotBlank() && hostApp !in callerPkgs) {
+            return false
+        }
         return true
     }
 

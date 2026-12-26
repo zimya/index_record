@@ -119,4 +119,49 @@ class VectorRecoveryTest {
             }
         }
     }
+
+    @Test fun concurrentFilteredSearchesDoNotExhaustThreadSlots() {
+        val file = File(tmp.root, "concurrent.usearch")
+        VectorIndexStore(file, dimensions = 16L).use { index ->
+            val changes = (1L..64L).map { id ->
+                val vec = FloatArray(16).also { it[(id % 16).toInt()] = 1f }
+                val key = if (id % 2L == 0L) VectorIndexStore.imageKey(id) else id
+                VectorChange(key, vec)
+            }
+            index.applyChanges(changes)
+            val query = FloatArray(16).also { it[0] = 1f }
+            val errors = java.util.concurrent.CopyOnWriteArrayList<Throwable>()
+            val threads = (0 until 8).map { worker ->
+                Thread {
+                    runCatching {
+                        repeat(100) { iter ->
+                            if ((worker + iter) % 2 == 0) {
+                                assertTrue(index.searchTextTopK(query, limit = 5).isNotEmpty())
+                            } else {
+                                assertTrue(index.searchImageTopK(query, limit = 5).isNotEmpty())
+                            }
+                        }
+                    }.onFailure(errors::add)
+                }
+            }
+            threads.forEach { it.start() }
+            threads.forEach { it.join() }
+            assertTrue("Unexpected errors: $errors", errors.isEmpty())
+            assertFalse(index.applyChanges(listOf(VectorChange(99999L, null))) > 0)
+        }
+    }
+
+    @Test fun saveFailureThrowsJavaExceptionWithoutAbort() {
+        val dir = File(tmp.root, "readonly_dir").apply { mkdirs() }
+        // Saving directly over an existing directory path forces nativeSave to fail.
+        val indexFile = File(tmp.root, "save_ok.usearch")
+        VectorIndexStore(indexFile, dimensions = 16L).use { index ->
+            index.applyChanges(listOf(VectorChange(1L, FloatArray(16).also { it[0] = 1f })))
+            val field = VectorIndexStore::class.java.getDeclaredField("nativePtr").apply { isAccessible = true }
+            val ptr = field.getLong(index)
+            assertThrows(IllegalStateException::class.java) {
+                UsearchNative.nativeSave(ptr, dir.absolutePath)
+            }
+        }
+    }
 }

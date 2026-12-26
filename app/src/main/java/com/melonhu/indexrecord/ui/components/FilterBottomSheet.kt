@@ -1,6 +1,5 @@
 package com.melonhu.indexrecord.ui.components
 
-import android.app.TimePickerDialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.Icon
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -22,7 +22,9 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -31,7 +33,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.R
@@ -50,6 +51,7 @@ import com.melonhu.indexrecord.presentation.RecordContentPolicy
 import com.melonhu.indexrecord.viewmodel.HomeViewModel
 import java.text.SimpleDateFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
@@ -92,7 +94,6 @@ fun FilterBottomSheet(
     onApply: (startMillis: Long?, endMillis: Long?, platforms: Set<String>, types: Set<String>) -> Unit,
     onClear: () -> Unit
 ) {
-    val context = LocalContext.current
     val isDark = isAppInDarkTheme()
     val zone = remember { ZoneId.systemDefault() }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -114,6 +115,7 @@ fun FilterBottomSheet(
 
     var pickingStart by remember { mutableStateOf(true) }
     var showDatePicker by remember { mutableStateOf(false) }
+    var pendingLocalDate by remember { mutableStateOf<LocalDate?>(null) }
 
     val startText = remember(startMillis) { formatDateTime(startMillis) }
     val endText = remember(endMillis) { formatDateTime(endMillis) }
@@ -253,22 +255,7 @@ fun FilterBottomSheet(
                         val dateMillis = dateState.selectedDateMillis
                         showDatePicker = false
                         if (dateMillis == null) return@TextButton
-                        val localDate = pickerDate(dateMillis)
-                        val existing = if (pickingStart) startMillis else endMillis
-                        val existingTime =
-                            existing?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalTime() } ?: LocalTime.of(0, 0)
-
-                        TimePickerDialog(
-                            context,
-                            { _, hour, minute ->
-                                val ldt = LocalDateTime.of(localDate, LocalTime.of(hour, minute))
-                                val millis = ldt.atZone(zone).toInstant().toEpochMilli()
-                                if (pickingStart) startMillis = millis else endMillis = millis
-                            },
-                            existingTime.hour,
-                            existingTime.minute,
-                            true
-                        ).show()
+                        pendingLocalDate = pickerDate(dateMillis)
                     }
                 ) { Text(stringResource(R.string.common_next)) }
             },
@@ -278,6 +265,34 @@ fun FilterBottomSheet(
         ) {
             DatePicker(state = dateState)
         }
+    }
+
+    pendingLocalDate?.let { localDate ->
+        val existing = if (pickingStart) startMillis else endMillis
+        val existingTime =
+            existing?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalTime() } ?: LocalTime.of(0, 0)
+        val timeState = rememberTimePickerState(
+            initialHour = existingTime.hour,
+            initialMinute = existingTime.minute,
+            is24Hour = true
+        )
+        AlertDialog(
+            onDismissRequest = { pendingLocalDate = null },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val ldt = LocalDateTime.of(localDate, LocalTime.of(timeState.hour, timeState.minute))
+                        val millis = ldt.atZone(zone).toInstant().toEpochMilli()
+                        if (pickingStart) startMillis = millis else endMillis = millis
+                        pendingLocalDate = null
+                    }
+                ) { Text(stringResource(R.string.common_confirm)) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingLocalDate = null }) { Text(stringResource(R.string.common_cancel)) }
+            },
+            text = { TimePicker(state = timeState) }
+        )
     }
 }
 

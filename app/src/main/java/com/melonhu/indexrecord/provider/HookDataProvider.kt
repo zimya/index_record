@@ -179,6 +179,9 @@ class HookDataProvider : ContentProvider() {
             if (!isPluginSelf && !isAllowedTarget) {
                 throw SecurityException("caller not allowed for $pluginId")
             }
+            if (isPluginSelf && claimedHostApp != null && claimedHostApp !in pkgs && claimedHostApp !in targetPkgs) {
+                throw SecurityException("hostApp not declared by $pluginId: $claimedHostApp")
+            }
             if (!isPluginSelf && claimedHostApp != null && claimedHostApp !in pkgs) {
                 throw SecurityException("hostApp spoofed: $claimedHostApp")
             }
@@ -186,8 +189,13 @@ class HookDataProvider : ContentProvider() {
         }
         val allow = DynamicPlatformRegistry.allowedCallerPackages(ctx.packageName)
         if (pkgs.none { it in allow }) throw SecurityException("caller not allowed")
-        val isActivePlugin = DynamicPlatformRegistry.current.activePlugins.any { it.packageName in pkgs }
-        if (!isActivePlugin && claimedHostApp != null && claimedHostApp !in pkgs) {
+        val callerPlugins = DynamicPlatformRegistry.current.activePlugins.filter { it.packageName in pkgs }
+        if (callerPlugins.isNotEmpty()) {
+            val callerTargets = callerPlugins.flatMap { it.manifest.allTargetPackages() }.toSet()
+            if (claimedHostApp != null && claimedHostApp !in pkgs && claimedHostApp !in callerTargets) {
+                throw SecurityException("hostApp not allowed for plugin caller: $claimedHostApp")
+            }
+        } else if (claimedHostApp != null && claimedHostApp !in pkgs) {
             throw SecurityException("hostApp spoofed: $claimedHostApp")
         }
     }

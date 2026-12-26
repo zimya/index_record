@@ -81,9 +81,12 @@ Java_com_melonhu_indexrecord_search_UsearchNative_nativeCreate(
         return 0;
     }
 
-    if (capacity > 0 && !made.index.try_reserve(static_cast<std::size_t>(capacity))) {
-        throw_runtime_error(env, "Failed to reserve initial USearch capacity");
-        return 0;
+    if (capacity > 0) {
+        index_limits_t limits(static_cast<std::size_t>(capacity), 1);
+        if (!made.index.try_reserve(limits)) {
+            throw_runtime_error(env, "Failed to reserve initial USearch capacity");
+            return 0;
+        }
     }
 
     auto* heap_index = new index_dense_t(std::move(made.index));
@@ -122,7 +125,9 @@ Java_com_melonhu_indexrecord_search_UsearchNative_nativeOpen(
             metric_punned_t metric(dims, made.index.metric_kind(), made.index.scalar_kind());
             index_dense_config_t config(conn, exp_add, exp_search);
             auto rebuilt = index_dense_t::make(metric, config);
-            if (rebuilt && rebuilt.index.try_reserve(std::max<std::size_t>(n, 1024))) {
+            if (!rebuilt) {
+                rebuilt.error.release();
+            } else if (rebuilt.index.try_reserve(index_limits_t(std::max<std::size_t>(n, 1024), 1))) {
                 std::vector<index_dense_t::vector_key_t> keys(n);
                 made.index.export_keys(keys.data(), 0, n);
                 std::vector<float> vec_buf(dims);
@@ -131,6 +136,7 @@ Java_com_melonhu_indexrecord_search_UsearchNative_nativeOpen(
                     if (made.index.get(key, vec_buf.data()) > 0) {
                         auto add_res = rebuilt.index.add(key, vec_buf.data());
                         if (!add_res) {
+                            add_res.error.release();
                             ok = false;
                             break;
                         }
@@ -141,7 +147,10 @@ Java_com_melonhu_indexrecord_search_UsearchNative_nativeOpen(
                     std::string tmp_path = path + ".rebuild.tmp";
                     auto save_res = rebuilt.index.save(tmp_path.c_str());
                     // POSIX rename replaces the old snapshot atomically on the same volume.
-                    if (!save_res || std::rename(tmp_path.c_str(), path.c_str()) != 0) {
+                    if (!save_res) {
+                        save_res.error.release();
+                        std::remove(tmp_path.c_str());
+                    } else if (std::rename(tmp_path.c_str(), path.c_str()) != 0) {
                         std::remove(tmp_path.c_str());
                     }
                     made.index = std::move(rebuilt.index);
@@ -222,7 +231,11 @@ Java_com_melonhu_indexrecord_search_UsearchNative_nativeRemove(
     auto* idx = as_index(ptr);
     if (!idx) return JNI_FALSE;
     auto res = idx->remove(static_cast<index_dense_t::vector_key_t>(key));
-    return res ? JNI_TRUE : JNI_FALSE;
+    if (!res) {
+        res.error.release();
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL
@@ -249,12 +262,17 @@ Java_com_melonhu_indexrecord_search_UsearchNative_nativeAdd(
 
     auto ukey = static_cast<index_dense_t::vector_key_t>(key);
     if (idx->contains(ukey)) {
-        idx->remove(ukey);
+        auto rm = idx->remove(ukey);
+        if (!rm) {
+            env->ReleaseFloatArrayElements(vector_arr, vec, JNI_ABORT);
+            throw_runtime_error(env, rm.error.release());
+            return;
+        }
     }
 
     if (idx->size() >= idx->capacity()) {
         std::size_t next_cap = std::max<std::size_t>(idx->capacity() * 2, idx->size() + 128);
-        if (!idx->try_reserve(next_cap)) {
+        if (!idx->try_reserve(index_limits_t(next_cap, 1))) {
             env->ReleaseFloatArrayElements(vector_arr, vec, JNI_ABORT);
             throw_runtime_error(env, "Failed to grow USearch capacity");
             return;
@@ -406,7 +424,12 @@ Java_com_melonhu_indexrecord_search_UsearchNative_nativeSearchInKeys(
     env->ReleaseLongArrayElements(candidate_keys_arr, cand_keys, JNI_ABORT);
     env->ReleaseFloatArrayElements(query_arr, query, JNI_ABORT);
 
-    jsize count = static_cast<jsize>(top_heap.size());
+    jsize max_out = std::min(env->GetArrayLength(out_keys), env->GetArrayLength(out_distances));
+    jsize count = std::min(static_cast<jsize>(top_heap.size()), max_out);
+    while (static_cast<jsize>(top_heap.size()) > count) {
+        top_heap.pop();
+    }
+    if (count <= 0) return 0;
     std::vector<ScoredItem> sorted_results(count);
     for (jsize i = count - 1; i >= 0; --i) {
         sorted_results[i] = top_heap.top();

@@ -32,6 +32,7 @@ internal class VectorIndexStore(
 ) : AutoCloseable {
 
     private val rwLock = ReentrantReadWriteLock()
+    private val searchLock = Any()
     private var nativePtr: Long = 0L
     private var dirty: Boolean = false
 
@@ -111,15 +112,17 @@ internal class VectorIndexStore(
             }
             val outKeys = LongArray(limit)
             val outDistances = FloatArray(limit)
-            val count = UsearchNative.nativeSearchFiltered(
-                ptr = nativePtr,
-                query = queryVector,
-                limit = limit,
-                keyMask = IMAGE_KEY_FLAG,
-                expectedValue = 0L,
-                outKeys = outKeys,
-                outDistances = outDistances
-            )
+            val count = synchronized(searchLock) {
+                UsearchNative.nativeSearchFiltered(
+                    ptr = nativePtr,
+                    query = queryVector,
+                    limit = limit,
+                    keyMask = IMAGE_KEY_FLAG,
+                    expectedValue = 0L,
+                    outKeys = outKeys,
+                    outDistances = outDistances
+                )
+            }
             collectTextHits(count, outKeys, outDistances)
         }
     }
@@ -204,15 +207,17 @@ internal class VectorIndexStore(
             }
             val outKeys = LongArray(limit)
             val outDistances = FloatArray(limit)
-            val count = UsearchNative.nativeSearchFiltered(
-                ptr = nativePtr,
-                query = queryVector,
-                limit = limit,
-                keyMask = IMAGE_KEY_FLAG,
-                expectedValue = expectedFlag,
-                outKeys = outKeys,
-                outDistances = outDistances
-            )
+            val count = synchronized(searchLock) {
+                UsearchNative.nativeSearchFiltered(
+                    ptr = nativePtr,
+                    query = queryVector,
+                    limit = limit,
+                    keyMask = IMAGE_KEY_FLAG,
+                    expectedValue = expectedFlag,
+                    outKeys = outKeys,
+                    outDistances = outDistances
+                )
+            }
             val hits = ArrayList<VectorHit>(count)
             for (i in 0 until count) {
                 val id = extractId(outKeys[i])

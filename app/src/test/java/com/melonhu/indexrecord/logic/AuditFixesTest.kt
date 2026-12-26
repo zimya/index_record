@@ -343,4 +343,74 @@ class AuditFixesTest {
         json.addProperty("captureTime", 123.45)
         assertThrows(IllegalArgumentException::class.java) { BackupArchiveFormat.validateSnapshotRecordJson(json.toString()) }
     }
+
+    @Test fun anonymousCanonicalCaptureIsRejectedWithoutActivePlugin() {
+        val raw = RawData(
+            id = 401,
+            pluginId = null,
+            hostApp = "",
+            contentType = "application/vnd.indexrecord.canonical+json;version=1",
+            json = """{"status":"SUCCESS","records":[{"platform":"zhihu","recordType":"answer","platformId":"zhihu_answer_1","contentFormat":"plain_text","content":"injected"}]}"""
+        )
+        val repo = MemoryRecordRepository()
+        val processor = CaptureProcessing({ null })
+        val parsed = processor.parseChunk(listOf(raw), RecordPersistence(repo)) { _, error -> throw error }.single()
+        assertTrue(parsed.records.isEmpty())
+        assertTrue(repo.rows.isEmpty())
+    }
+
+    @Test fun activePluginCannotInjectCanonicalPayloadForForeignPlatform() {
+        val manifest = com.melonhu.indexrecord.plugin.PluginManifest(
+            pluginId = "org.example.rawonly",
+            name = "RawOnly",
+            protocolVersion = 1,
+            capabilities = com.melonhu.indexrecord.plugin.PluginCapabilities(pipelineMode = "CANONICAL_DIRECT"),
+            platforms = listOf(
+                com.melonhu.indexrecord.plugin.PlatformDescriptor(
+                    platformId = "rawdemo",
+                    displayName = "RawDemo",
+                    targetPackages = listOf(com.melonhu.indexrecord.plugin.TargetPackageDescriptor("com.example.rawdemo")),
+                    recordTypes = listOf(com.melonhu.indexrecord.plugin.RecordTypeDescriptor("post"))
+                )
+            )
+        )
+        val plugin = com.melonhu.indexrecord.plugin.InstalledPlugin(
+            pluginId = "org.example.rawonly",
+            packageName = "org.example.rawonly",
+            serviceClassName = "org.example.rawonly.Svc",
+            versionName = "1.0",
+            versionCode = 1L,
+            signingCertSha256 = "AA:BB",
+            trustLevel = com.melonhu.indexrecord.plugin.PluginTrustLevel.VERIFIED,
+            manifest = manifest,
+            declaredPermissions = emptyList(),
+            hasInternetPermission = false,
+            enabled = true,
+            rootPullAuthorized = false,
+            trustConfirmed = true,
+            protocolCompatible = true,
+            circuitOpen = false,
+            consecutiveFailures = 0,
+            lastError = null
+        )
+        val previous = com.melonhu.indexrecord.plugin.DynamicPlatformRegistry.current
+        try {
+            com.melonhu.indexrecord.plugin.DynamicPlatformRegistry.update(listOf(plugin), emptyMap())
+            val raw = RawData(
+                id = 402,
+                pluginId = "org.example.rawonly",
+                hostApp = "com.example.rawdemo",
+                contentType = "application/vnd.indexrecord.canonical+json;version=1",
+                json = """{"status":"SUCCESS","records":[{"platform":"zhihu","recordType":"answer","platformId":"zhihu_answer_1","contentFormat":"plain_text","content":"blocked"}]}"""
+            )
+            val repo = MemoryRecordRepository()
+            val processor = CaptureProcessing({ null })
+            val parsed = processor.parseChunk(listOf(raw), RecordPersistence(repo)) { _, error -> throw error }.single()
+            assertFalse(parsed.result.consumeRaw)
+            assertTrue(parsed.records.isEmpty())
+            assertTrue(repo.rows.isEmpty())
+        } finally {
+            com.melonhu.indexrecord.plugin.DynamicPlatformRegistry.update(previous.activePlugins, previous.cachedPlatformsById)
+        }
+    }
 }

@@ -260,10 +260,20 @@ object PluginParserClient {
     @Suppress("DEPRECATION")
     private fun loadInProcessParser(context: Context, plugin: InstalledPlugin): LoadedInProcessParser {
         val pm = context.packageManager
-        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            pm.getPackageInfo(plugin.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(0L))
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
         } else {
-            pm.getPackageInfo(plugin.packageName, 0)
+            android.content.pm.PackageManager.GET_SIGNATURES
+        }
+        val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(plugin.packageName, android.content.pm.PackageManager.PackageInfoFlags.of(flags.toLong()))
+        } else {
+            pm.getPackageInfo(plugin.packageName, flags)
+        }
+        val actualCert = PluginDiscoveryManager.extractSigningCertSha256(pkgInfo).orEmpty()
+        if (plugin.signingCertSha256.isBlank() || !actualCert.equals(plugin.signingCertSha256, ignoreCase = true)) {
+            evictPlugin(plugin.pluginId)
+            throw SecurityException("Plugin signing certificate mismatch for ${plugin.pluginId}")
         }
         val appInfo = pkgInfo.applicationInfo ?: pm.getApplicationInfo(plugin.packageName, 0)
         val sourceDir = appInfo.sourceDir.orEmpty()

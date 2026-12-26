@@ -363,4 +363,36 @@ class PluginSystemTest {
         assertFalse(disabledNative.runtimeStatus.isActive)
         assertEquals(PluginHealthState.INACTIVE_NATIVE, disabledNative.healthState)
     }
+
+    @Test
+    fun manifestSanitizesDangerousSchemesAndInvalidImageRules() {
+        val json = """
+            {
+              "schemaVersion": 1,
+              "pluginId": "com.example.indexrecord.plugin.rules",
+              "name": "Rules Test",
+              "protocolVersion": 1,
+              "platforms": [
+                {
+                  "platformId": "rulesdemo",
+                  "displayName": "Rules",
+                  "targetPackages": [{ "packageName": "com.example.rules" }],
+                  "recordTypes": [{ "type": "post", "label": "Post" }],
+                  "deepLinkSchemes": ["file", "content", "intent", "javascript", "data", "rulesapp"],
+                  "imageRules": [
+                    { "hostSuffix": "com", "headers": { "Referer": "https://evil.example/" } },
+                    { "hostSuffix": "cdn.example.com", "headers": { "Referer": "https://ok.example/\r\nX-Injected: 1", "User-Agent": "SafeAgent/1.0" } }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val decoded = PluginManifestCodec.decodeAndValidate(json) as PluginManifestCodec.DecodeResult.Valid
+        val platform = decoded.manifest.platforms.single()
+        assertEquals(listOf("rulesapp"), platform.deepLinkSchemes)
+        assertEquals(1, platform.imageRules.size)
+        val rule = platform.imageRules.single()
+        assertEquals("cdn.example.com", rule.hostSuffix)
+        assertEquals(mapOf("User-Agent" to "SafeAgent/1.0"), rule.headers)
+    }
 }

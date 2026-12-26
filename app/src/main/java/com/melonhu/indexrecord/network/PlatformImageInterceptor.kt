@@ -32,8 +32,7 @@ object PlatformImageInterceptor : Interceptor {
         if (matchedRule != null && matchedRule.upgradeHttps && !workingUrl.isHttps && workingUrl.port == 80) {
             workingUrl = workingUrl.newBuilder().scheme("https").port(443).build()
         }
-        val url = workingUrl.toString()
-        val host = workingUrl.host
+        val host = workingUrl.host.lowercase()
         val builder = if (workingUrl == request.url) {
             request.newBuilder()
         } else {
@@ -41,22 +40,24 @@ object PlatformImageInterceptor : Interceptor {
         }
         if (matchedRule != null) {
             builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
-            matchedRule.headers.forEach { (k, v) -> builder.header(k, v) }
+            matchedRule.headers.forEach { (k, v) ->
+                if (v.all { ch -> ch in ' '..'~' }) builder.header(k, v)
+            }
             return builder.build()
         }
         when {
-            url.contains("doubanio.com") || url.contains("douban.com") -> {
+            matchesHost(host, "doubanio.com") || matchesHost(host, "douban.com") -> {
                 builder.header("User-Agent", DOUBAN_USER_AGENT)
                 builder.header("Referer", "https://frodo.douban.com/")
             }
-            url.contains("coolapk.com") -> {
+            matchesHost(host, "coolapk.com") -> {
                 builder.header("User-Agent", COOLAPK_USER_AGENT)
             }
-            url.contains("zhimg.com") || url.contains("zhihu.com") -> {
+            matchesHost(host, "zhimg.com") || matchesHost(host, "zhihu.com") -> {
                 builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
                 builder.header("Referer", "https://www.zhihu.com/")
             }
-            host == "sinaimg.cn" || host.endsWith(".sinaimg.cn") -> {
+            matchesHost(host, "sinaimg.cn") -> {
                 builder.header("User-Agent", DEFAULT_BROWSER_USER_AGENT)
                 builder.header("Referer", "https://weibo.com/")
             }
@@ -66,6 +67,9 @@ object PlatformImageInterceptor : Interceptor {
         }
         return builder.build()
     }
+
+    private fun matchesHost(host: String, domain: String): Boolean =
+        host == domain || host.endsWith(".$domain")
 }
 
 // Bilibili still supplies HTTP CDN URLs in some captures. Upgrade at load time for old records too.

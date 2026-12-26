@@ -49,5 +49,20 @@ class PlatformImageInterceptorTest {
             Request.Builder().url("https://example.invalid/image?ref=sinaimg.cn").build()
         )
         assertNull(nonWeiboReq.header("Referer"))
+
+        val spoofedDouban = PlatformImageInterceptor.rewrite(
+            Request.Builder().url("https://evil.example/a.jpg?x=douban.com").build()
+        )
+        assertNull(spoofedDouban.header("Referer"))
+
+        val spoofedZhihu = PlatformImageInterceptor.rewrite(
+            Request.Builder().url("https://notzhihu.com/a.jpg").build()
+        )
+        assertNull(spoofedZhihu.header("Referer"))
+
+        val spoofedCoolapk = PlatformImageInterceptor.rewrite(
+            Request.Builder().url("https://evil.example/a.jpg?host=coolapk.com").build()
+        )
+        assertTrue(spoofedCoolapk.header("User-Agent")?.contains("#CoolMarket#") != true)
     }
 }

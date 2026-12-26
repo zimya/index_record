@@ -124,6 +124,7 @@ class HomeSyncCoordinator(
                         val fallbackPkgs = broadcastFallbackPackagesUnderRoot()
                         if (fallbackPkgs.isEmpty()) {
                             drainPending(true)
+                            lastMaxId = latestActiveRawId()
                             return@withContext
                         }
                         sendSyncBroadcast(fallbackPkgs)

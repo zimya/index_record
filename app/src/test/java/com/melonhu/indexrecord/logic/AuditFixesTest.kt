@@ -413,4 +413,25 @@ class AuditFixesTest {
             com.melonhu.indexrecord.plugin.DynamicPlatformRegistry.update(previous.activePlugins, previous.cachedPlatformsById)
         }
     }
+
+    @Test fun diagnosticsJournalEnforcesByteBudgetAndRedactsUserinfo() {
+        assertEquals(
+            "https://example.com/path/#",
+            com.melonhu.indexrecord.diagnostics.DiagnosticsRedaction.url("https://alice:secret@example.com/path/123456")
+        )
+        val dir = kotlin.io.path.createTempDirectory("diag_journal_test").toFile()
+        try {
+            val file = File(dir, "capture_journal.jsonl")
+            val journal = com.melonhu.indexrecord.diagnostics.DiagnosticsJournal(file, maxBytes = 1024L, maxLines = 4000)
+            // Oversized single line (> 16 KiB) is dropped before hitting disk.
+            journal.append("""{"v":1,"k":"frame","t":1,"h":"a","c":{"hit":1},"pad":"${"x".repeat(20_000)}"}""")
+            assertEquals(0L, journal.sizeBytes())
+            repeat(40) { i ->
+                journal.append("""{"v":1,"k":"frame","t":${i + 1},"h":"com.example.app","c":{"hit":$i,"enq":$i,"ct":0,"emp":0,"fail":0}}""")
+            }
+            assertTrue("Expected file <= 1024 bytes, got ${journal.sizeBytes()}", journal.sizeBytes() <= 1024L)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

@@ -24,6 +24,7 @@ internal class DiagnosticsJournal(
     companion object {
         const val DEFAULT_MAX_BYTES = 1_048_576L
         const val DEFAULT_MAX_LINES = 4_000
+        const val MAX_LINE_BYTES = 16 * 1024
         const val FILE_NAME = "capture_journal.jsonl"
     }
 
@@ -35,11 +36,13 @@ internal class DiagnosticsJournal(
     fun append(line: String) {
         if (line.isBlank()) return
         val single = line.replace('\n', ' ').replace('\r', ' ')
+        val encoded = (single + "\n").toByteArray(StandardCharsets.UTF_8)
+        if (encoded.size > MAX_LINE_BYTES) return
         synchronized(lock) {
             try {
                 file.parentFile?.mkdirs()
                 FileOutputStream(file, true).use { out ->
-                    out.write((single + "\n").toByteArray(StandardCharsets.UTF_8))
+                    out.write(encoded)
                 }
             } catch (_: IOException) {
                 return
@@ -79,11 +82,25 @@ internal class DiagnosticsJournal(
 
     private fun rotateIfNeeded() {
         if (file.length() <= maxBytes) return
-        val kept = readRawLinesLocked().takeLast(maxLines / 2)
+        val lines = readRawLinesLocked()
+        val lineLimit = (maxLines / 2).coerceAtLeast(1)
+        val byteLimit = (maxBytes / 2).coerceAtLeast(1L)
+        val kept = ArrayDeque<String>()
+        var keptBytes = 0L
+        for (i in lines.lastIndex downTo 0) {
+            if (kept.size >= lineLimit) break
+            val line = lines[i]
+            val lineBytes = line.toByteArray(StandardCharsets.UTF_8).size + 1L
+            if (kept.isNotEmpty() && keptBytes + lineBytes > byteLimit) break
+            if (lineBytes > maxBytes) continue
+            kept.addFirst(line)
+            keptBytes += lineBytes
+        }
         val temp = File(file.parentFile, file.name + ".tmp")
         try {
             file.parentFile?.mkdirs()
-            temp.writeText(kept.joinToString("\n", postfix = "\n"), StandardCharsets.UTF_8)
+            val text = if (kept.isEmpty()) "" else kept.joinToString("\n", postfix = "\n")
+            temp.writeText(text, StandardCharsets.UTF_8)
             Files.move(
                 temp.toPath(),
                 file.toPath(),

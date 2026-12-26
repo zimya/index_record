@@ -110,9 +110,39 @@ class AppUpdateViewModel(application: Application) : AndroidViewModel(applicatio
                         _updateCheckState.value = UpdateCheckState.Available(info, downloadProgress = percent)
                     }
                     val app = getApplication<Application>()
+                    val flags = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES
+                    } else {
+                        @Suppress("DEPRECATION")
+                        android.content.pm.PackageManager.GET_SIGNATURES
+                    }
+                    val archive = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                        app.packageManager.getPackageArchiveInfo(
+                            file.path,
+                            android.content.pm.PackageManager.PackageInfoFlags.of(flags.toLong())
+                        )
+                    } else {
+                        @Suppress("DEPRECATION")
+                        app.packageManager.getPackageArchiveInfo(file.path, flags)
+                    }
+                    val archiveCert = archive?.let {
+                        com.melonhu.indexrecord.plugin.PluginDiscoveryManager.extractSigningCertSha256(it)
+                    }
+                    val hostCert = com.melonhu.indexrecord.plugin.PluginDiscoveryManager.readSigningCertSha256(
+                        app.packageManager,
+                        app.packageName
+                    )
                     @Suppress("DEPRECATION")
-                    val archive = app.packageManager.getPackageArchiveInfo(file.path, 0)
-                    if (archive?.packageName != app.packageName || !hasCompatibleNativeCode(file)) {
+                    val archiveVersionCode = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        archive?.longVersionCode ?: 0L
+                    } else {
+                        archive?.versionCode?.toLong() ?: 0L
+                    }
+                    if (archive?.packageName != app.packageName ||
+                        !hasCompatibleNativeCode(file) ||
+                        archiveVersionCode < com.melonhu.indexrecord.BuildConfig.VERSION_CODE.toLong() ||
+                        (hostCert != null && !hostCert.equals(archiveCert, ignoreCase = true))
+                    ) {
                         file.delete()
                         throw java.io.IOException("Invalid update package")
                     }

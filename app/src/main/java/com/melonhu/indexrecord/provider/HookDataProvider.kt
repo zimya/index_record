@@ -80,24 +80,28 @@ class HookDataProvider : ContentProvider() {
             }
             val url = values.getAsString("url") ?: ""
             val contentType = values.getAsString("contentType") ?: ""
-            if (DiagnosticProtocol.isDiagnosticUrl(url)) {
-                DiagnosticsRecorder.recordFrame(url, values.getAsString("json") ?: "")
-                return Uri.withAppendedPath(uri, "diagnostic")
-            }
-            DiagnosticsRecorder.recordReceived(host)
             val timestamp = (values.getAsLong("timestamp")
                 ?: values.getAsString("timestamp")?.toLongOrNull())
                 ?: System.currentTimeMillis()
             val payloadToken = values.getAsString("payloadToken")
-            val encoded = if (!payloadToken.isNullOrBlank()) {
+            val tokenBytes = if (!payloadToken.isNullOrBlank()) {
                 val file = resolvePayloadFile(ctx, Binder.getCallingUid(), payloadToken)
                 if (!file.exists() || !file.isFile) return null
-                val bytes = try {
+                try {
                     readBoundedBytes(file, PluginProtocol.MAX_SINGLE_PAYLOAD_BYTES)
                 } finally {
                     file.delete()
                 }
-                RawPayloadCodec.encodeWithMetadata(bytes, contentType, host)
+            } else {
+                null
+            }
+            if (DiagnosticProtocol.isDiagnosticUrl(url)) {
+                val frame = if (tokenBytes != null) String(tokenBytes, Charsets.UTF_8) else values.getAsString("json") ?: ""
+                DiagnosticsRecorder.recordFrame(url, frame)
+                return Uri.withAppendedPath(uri, "diagnostic")
+            }
+            val encoded = if (tokenBytes != null) {
+                RawPayloadCodec.encodeWithMetadata(tokenBytes, contentType, host)
             } else {
                 val inlineText = values.getAsString("json") ?: ""
                 if (inlineText.toByteArray(Charsets.UTF_8).size > PluginProtocol.MAX_SINGLE_PAYLOAD_BYTES) {
@@ -120,6 +124,7 @@ class HookDataProvider : ContentProvider() {
                 payloadEncoding = encoded.encoding
             )
             val id = rawDataBox.put(entity)
+            DiagnosticsRecorder.recordReceived(host)
             return Uri.withAppendedPath(uri, id.toString())
         } catch (e: Exception) {
             e.printStackTrace()

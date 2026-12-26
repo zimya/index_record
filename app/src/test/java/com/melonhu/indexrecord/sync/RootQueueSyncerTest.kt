@@ -323,4 +323,38 @@ class RootQueueSyncerTest {
         assertEquals(25, result.pulled)
         assertEquals((0..24).map { "${it}_item" }, result.committed.map { it.token })
     }
+
+    @Test fun streamAbortAfterFirstBatchPreservesCommittedCountAndReturnsTransferFailure() {
+        val dataRoot = temporary.newFolder("data_root_abort")
+        val pkg = "com.zhihu.android"
+        val queue = File(dataRoot, "$pkg/cache/index_record_queue").apply { mkdirs() }
+        repeat(30) { n ->
+            File(queue, "${n}_item.bin").writeText("{\"n\":$n}")
+            File(queue, "${n}_item.meta").writeText("https://zhihu.com/$n\n$pkg\napplication/json\n${100 + n}\n")
+        }
+        // Truncate stream after batch 1 (25 items) without IR_DONE sentinel.
+        val prefix = "$pkg/cache/index_record_queue"
+        val out = ByteArrayOutputStream()
+        repeat(27) { n ->
+            out.write(tarEntry("$prefix/${n}_item.meta", "u\n$pkg\napplication/json\n100\n".toByteArray(), '0'))
+            out.write(tarEntry("$prefix/${n}_item.bin", "{}".toByteArray(), '0'))
+        }
+        out.write(ByteArray(1024))
+        // Deliberately omit IR_DONE to simulate stream interruption.
+        val committed = ArrayList<RootQueueSyncer.QueueEntryRef>()
+        var progressCount = 0
+        assertThrows(IOException::class.java) {
+            RootQueueSyncer.consumeTarStream(
+                input = BufferedInputStream(ByteArrayInputStream(out.toByteArray())),
+                allowedTargetKeys = setOf(pkg),
+                logger = { _, _ -> },
+                committedOut = committed,
+                onCommittedProgress = { progressCount = it }
+            ) { items ->
+                items.map { RootQueueSyncer.QueueEntryRef(it.pkg, it.token) }
+            }
+        }
+        assertEquals(27, progressCount)
+        assertEquals(27, committed.size)
+    }
 }

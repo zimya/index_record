@@ -28,9 +28,9 @@ internal object DiagnosticsRedaction {
             val rest = base.substring(schemeEnd + 3)
             val slash = rest.indexOf('/')
             if (slash < 0) {
-                "$scheme://${maskSegment(rest)}"
+                "$scheme://${maskSegment(rest.substringAfterLast('@'))}"
             } else {
-                val host = rest.substring(0, slash)
+                val host = rest.substring(0, slash).substringAfterLast('@')
                 val segments = rest.substring(slash + 1)
                     .split('/')
                     .filter { it.isNotEmpty() }

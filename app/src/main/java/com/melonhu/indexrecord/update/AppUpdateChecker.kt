@@ -76,23 +76,36 @@ object AppUpdateChecker {
         }
 
         val assetName = selectApkAsset(remote.assets, supportedAbis)
-        val directUrl = if (assetName != null && remote.downloadBaseUrl.isNotBlank()) {
+        val candidateUrl = if (assetName != null && remote.downloadBaseUrl.isNotBlank()) {
             "${remote.downloadBaseUrl.trimEnd('/')}/$assetName"
         } else {
             RELEASES_FALLBACK_URL
         }
-
+        val directUrl = if (candidateUrl.startsWith("https://", ignoreCase = true)) {
+            candidateUrl
+        } else {
+            RELEASES_FALLBACK_URL
+        }
         val resolvedVersion = remote.versionName.ifBlank { remote.tag.removePrefix("v") }
         return AppUpdateInfo(
             versionName = resolvedVersion,
             versionCode = remote.versionCode,
             changelog = remote.changelog,
             assetFileName = assetName ?: "index-record-$resolvedVersion.apk",
-            proxyDownloadUrl = "$PROXY_PREFIX$directUrl",
+            proxyDownloadUrl = proxyUrlFor(directUrl),
             directDownloadUrl = directUrl,
             canDownload = directUrl != RELEASES_FALLBACK_URL
         )
     }
+
+    internal fun proxyUrlFor(directUrl: String): String =
+        if (directUrl.startsWith("https://github.com/", ignoreCase = true) ||
+            directUrl.startsWith("https://objects.githubusercontent.com/", ignoreCase = true)
+        ) {
+            "$PROXY_PREFIX$directUrl"
+        } else {
+            directUrl
+        }
 
     fun downloadApk(
         url: String,
@@ -104,41 +117,46 @@ object AppUpdateChecker {
         tempFile.delete()
 
         val request = Request.Builder().url(url).build()
-        downloadClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) {
-                throw IOException("HTTP ${response.code}")
-            }
-            val body = response.body ?: throw IOException("Empty response body")
-            val totalBytes = body.contentLength()
-            var downloadedBytes = 0L
-            var lastReported = -1
+        try {
+            downloadClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IOException("HTTP ${response.code}")
+                }
+                val body = response.body ?: throw IOException("Empty response body")
+                val totalBytes = body.contentLength()
+                var downloadedBytes = 0L
+                var lastReported = -1
 
-            onProgress(if (totalBytes > 0) 0 else -1)
-            body.byteStream().use { input ->
-                tempFile.outputStream().use { output ->
-                    val buffer = ByteArray(16 * 1024)
-                    while (true) {
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        downloadedBytes += read
-                        if (totalBytes > 0) {
-                            val percent = ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
-                            if (percent != lastReported) {
-                                lastReported = percent
-                                onProgress(percent)
+                onProgress(if (totalBytes > 0) 0 else -1)
+                body.byteStream().use { input ->
+                    tempFile.outputStream().use { output ->
+                        val buffer = ByteArray(16 * 1024)
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloadedBytes += read
+                            if (totalBytes > 0) {
+                                val percent = ((downloadedBytes * 100) / totalBytes).toInt().coerceIn(0, 100)
+                                if (percent != lastReported) {
+                                    lastReported = percent
+                                    onProgress(percent)
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        if (targetFile.exists()) targetFile.delete()
-        if (!tempFile.renameTo(targetFile)) {
-            throw IOException("Failed to save APK")
+            if (targetFile.exists()) targetFile.delete()
+            if (!tempFile.renameTo(targetFile)) {
+                throw IOException("Failed to save APK")
+            }
+            return targetFile
+        } catch (e: Exception) {
+            tempFile.delete()
+            throw e
         }
-        return targetFile
     }
 
     internal fun isNewerVersion(

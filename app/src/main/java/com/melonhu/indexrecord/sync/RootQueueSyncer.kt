@@ -181,7 +181,7 @@ object RootQueueSyncer {
                         committedRefs.add(ref)
                         continue
                     }
-                    val hostApp = item.meta.hostApp.ifBlank { item.pkg }
+                    val hostApp = if (item.pluginId.isNotBlank()) item.pkg else item.meta.hostApp.ifBlank { item.pkg }
                     val resolvedPluginId = item.pluginId.ifBlank { item.meta.pluginId }
                     if (resolvedPluginId.isNotBlank() && hostApp.isNotBlank()) {
                         PluginDiscoveryManager.recordObservedScope(resolvedPluginId, hostApp)
@@ -556,12 +556,15 @@ object RootQueueSyncer {
                     input = input,
                     allowedTargetKeys = targetsByKey.keys,
                     logger = logger,
-                    onCommitBatch = onCommitBatch
+                    onCommitBatch = onCommitBatch,
+                    committedOut = committed,
+                    onCommittedProgress = { count ->
+                        pulled = count
+                    }
                 )
                 failure = transfer.failure
                 uncommitted = transfer.uncommitted
                 pulled = transfer.pulled
-                committed.addAll(transfer.committed)
             } else if (transferMarker != "IR_NO_FILES") {
                 throw IOException("Unexpected phase 2 marker: $transferMarker")
             }
@@ -665,10 +668,12 @@ object RootQueueSyncer {
         input: BufferedInputStream,
         allowedTargetKeys: Set<String>,
         logger: (String, Throwable?) -> Unit = ::defaultLog,
+        committedOut: MutableList<QueueEntryRef> = ArrayList(),
+        onCommittedProgress: (Int) -> Unit = {},
         onCommitBatch: (List<CapturedItem>) -> List<QueueEntryRef>
     ): TransferResult {
         val reader = TarStreamReader(input, maxEntryBytes = MAX_BIN_BYTES)
-        val committed = ArrayList<QueueEntryRef>()
+        val committed = committedOut
         val pendingBatch = ArrayList<CapturedItem>(BATCH_SIZE)
         var pendingPayloadBytes = 0
         var pendingMeta: PendingMeta? = null
@@ -682,6 +687,7 @@ object RootQueueSyncer {
                 val refs = onCommitBatch(pendingBatch)
                 committed.addAll(refs)
                 pulled += refs.size
+                onCommittedProgress(pulled)
             } catch (e: Exception) {
                 logger("Failed to commit pulled RawData batch; host files retained", e)
                 commitFailed = true

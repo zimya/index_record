@@ -45,7 +45,13 @@ object PluginParserClient {
 
     private val gson = Gson()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val blockingExecutor = Executors.newCachedThreadPool { r ->
+    private val blockingExecutor = java.util.concurrent.ThreadPoolExecutor(
+        0,
+        4,
+        30L,
+        TimeUnit.SECONDS,
+        java.util.concurrent.LinkedBlockingQueue(32)
+    ) { r ->
         Thread(r, "plugin-parser-worker").apply { isDaemon = true }
     }
     private val connections = ConcurrentHashMap<String, ActiveConnection>()
@@ -333,8 +339,8 @@ object PluginParserClient {
             } else {
                 val key = "p_${index}_${meta.rawId}_${UUID.randomUUID()}"
                 val file = File(ipcDir, "$key.bin")
-                file.writeBytes(bytes)
                 tempFiles.add(file)
+                file.writeBytes(bytes)
                 val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
                 pfds.add(pfd)
                 pfdBundle.putParcelable(key, pfd)
@@ -358,12 +364,18 @@ object PluginParserClient {
 
     @Suppress("DEPRECATION")
     private fun readResponseJson(bundle: Bundle, deadline: Long): String? {
-        bundle.getString(PluginProtocol.KEY_RESPONSE_JSON)?.let { if (it.isNotBlank()) return it }
         val pfd = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             bundle.getParcelable(PluginProtocol.KEY_RESPONSE_PFD, ParcelFileDescriptor::class.java)
         } else {
             bundle.getParcelable(PluginProtocol.KEY_RESPONSE_PFD)
-        } ?: return null
+        }
+        bundle.getString(PluginProtocol.KEY_RESPONSE_JSON)?.let {
+            if (it.isNotBlank()) {
+                runCatching { pfd?.close() }
+                return it
+            }
+        }
+        pfd ?: return null
         return pfd.use {
             val out = ByteArrayOutputStream()
             val poll = android.system.StructPollfd().apply {
@@ -412,11 +424,13 @@ object PluginParserClient {
                 }
 
                 override fun onServiceDisconnected(name: ComponentName?) {
-                    connections.remove(plugin.pluginId)
+                    val cur = connections[plugin.pluginId]
+                    if (cur?.connection === this) connections.remove(plugin.pluginId, cur)
                 }
 
                 override fun onBindingDied(name: ComponentName?) {
-                    connections.remove(plugin.pluginId)
+                    val cur = connections[plugin.pluginId]
+                    if (cur?.connection === this) connections.remove(plugin.pluginId, cur)
                     if (!deferred.isCompleted) deferred.complete(null)
                 }
             }
@@ -434,6 +448,9 @@ object PluginParserClient {
 
             val service = try {
                 withTimeout(5_000L) { deferred.await() }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                runCatching { context.applicationContext.unbindService(conn) }
+                throw e
             } catch (_: Exception) {
                 runCatching { context.applicationContext.unbindService(conn) }
                 null
@@ -450,18 +467,24 @@ object PluginParserClient {
             active.idleJob?.cancel()
             active.idleJob = scope.launch {
                 delay(PluginProtocol.IDLE_UNBIND_MS)
-                unbind(context, pluginId)
+                unbindNow(context, pluginId, active)
             }
+        }
+    }
+
+    private suspend fun unbindNow(context: Context, pluginId: String, expected: ActiveConnection? = null) {
+        mutexFor(pluginId).withLock {
+            val cur = connections[pluginId] ?: return@withLock
+            if (expected != null && cur !== expected) return@withLock
+            connections.remove(pluginId, cur)
+            cur.idleJob?.cancel()
+            runCatching { context.applicationContext.unbindService(cur.connection) }
         }
     }
 
     fun unbind(context: Context, pluginId: String) {
         scope.launch {
-            mutexFor(pluginId).withLock {
-                val active = connections.remove(pluginId) ?: return@withLock
-                active.idleJob?.cancel()
-                runCatching { context.applicationContext.unbindService(active.connection) }
-            }
+            unbindNow(context, pluginId)
         }
     }
 }

@@ -14,6 +14,7 @@ import com.melonhu.indexrecord.diagnostics.DiagnosticsJournal
 import com.melonhu.indexrecord.diagnostics.DiagnosticsReport
 import com.melonhu.indexrecord.diagnostics.FunnelAggregator
 import com.melonhu.indexrecord.diagnostics.FunnelSnapshot
+import com.melonhu.indexrecord.diagnostics.JournalEntry
 import com.melonhu.indexrecord.diagnostics.PlatformHealth
 import com.melonhu.indexrecord.diagnostics.PlatformHealthEvaluator
 import java.io.File
@@ -107,9 +108,8 @@ internal object DiagnosticsRecorder {
     fun recordFrame(url: String, payload: String): Boolean {
         if (!DiagnosticProtocol.isDiagnosticUrl(url)) return false
         val active = session() ?: return true
-        // 坏帧直接丢弃，不能污染漏斗。
-        if (DiagnosticsCodec.decode(payload) == null) return true
-        append(active.second, payload)
+        val entry = DiagnosticsCodec.decode(payload) as? JournalEntry.Frame ?: return true
+        append(active.second, DiagnosticsCodec.encodeFrame(entry.frame))
         return true
     }
 
@@ -186,7 +186,7 @@ internal object DiagnosticsRecorder {
         val json = buildJson(context, snapshot, health)
         val tail = journal?.rawLines()?.takeLast(MAX_TAIL_LINES).orEmpty()
         // 先写临时文件再整体拷贝，避免 SAF 流写一半失败留下半个 zip。
-        val temp = File(context.cacheDir, "diagnostics_bundle.zip")
+        val temp = File.createTempFile("diagnostics_bundle_", ".zip", context.cacheDir)
         DiagnosticsReport.writeBundle(temp, markdown, json, tail)
         try {
             temp.inputStream().use { input ->

@@ -10,6 +10,16 @@ object PluginManifestCodec {
     private val VALID_HOME_GROUP_KINDS = setOf("", "ANSWERS", "COLLECTION_ITEMS", "INTERESTS")
     private val VALID_PIPELINE_MODES = setOf("RAW_AND_PARSER", "CANONICAL_DIRECT", "HYBRID")
     private val VALID_INTEGRATION_MODES = setOf("XPOSED_MODULE", "NATIVE_HOST_APP")
+    internal val BLOCKED_DEEP_LINK_SCHEMES = setOf(
+        "file", "content", "intent", "javascript", "data", "vbscript", "android-app"
+    )
+    private val IMAGE_HOST_SUFFIX_REGEX = Regex("^[a-z0-9-]+(\\.[a-z0-9-]+)+$")
+
+    private fun isValidImageHostSuffix(suffix: String): Boolean =
+        suffix.length <= 253 && IMAGE_HOST_SUFFIX_REGEX.matches(suffix)
+
+    private fun isSafeHttpHeaderValue(value: String): Boolean =
+        value.isNotEmpty() && value.all { ch -> ch in ' '..'~' }
 
     sealed interface DecodeResult {
         data class Valid(val manifest: PluginManifest) : DecodeResult
@@ -157,15 +167,17 @@ object PluginManifestCodec {
             val cleanRules = (p.imageRules ?: emptyList()).mapNotNull { rule ->
                 if (rule == null) return@mapNotNull null
                 val suffix = (rule.hostSuffix ?: "").trim().lowercase().removePrefix(".")
-                if (suffix.isEmpty()) return@mapNotNull null
-                val safeHeaders = (rule.headers ?: emptyMap()).filterKeys { key ->
-                    key != null && PluginProtocol.ALLOWED_IMAGE_HEADER_KEYS.any { it.equals(key, ignoreCase = true) }
+                if (!isValidImageHostSuffix(suffix)) return@mapNotNull null
+                val safeHeaders = (rule.headers ?: emptyMap()).filter { (key, value) ->
+                    key != null && value != null &&
+                        PluginProtocol.ALLOWED_IMAGE_HEADER_KEYS.any { it.equals(key, ignoreCase = true) } &&
+                        isSafeHttpHeaderValue(value)
                 }
                 rule.copy(hostSuffix = suffix, headers = safeHeaders)
             }
             val cleanSchemes = (p.deepLinkSchemes ?: emptyList())
                 .mapNotNull { it?.trim()?.lowercase() }
-                .filter { it.matches(Regex("^[a-z][a-z0-9+.-]*$")) }
+                .filter { it.matches(Regex("^[a-z][a-z0-9+.-]*$")) && it !in BLOCKED_DEEP_LINK_SCHEMES }
                 .ifEmpty { listOf("https", "http") }
             val cleanTargets = (p.targetPackages ?: emptyList()).filterNotNull()
             val cleanRecordTypes = (p.recordTypes ?: emptyList()).mapNotNull { rt ->

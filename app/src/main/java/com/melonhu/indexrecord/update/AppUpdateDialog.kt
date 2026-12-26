@@ -43,7 +43,10 @@ fun AppUpdateDialogHost(viewModel: AppUpdateViewModel = viewModel()) {
             Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
             Uri.parse("package:${context.packageName}")
         ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(permIntent)
+        runCatching { context.startActivity(permIntent) }
+            .onFailure {
+                Toast.makeText(context, it.message ?: it.javaClass.simpleName, Toast.LENGTH_SHORT).show()
+            }
     }
 
     LaunchedEffect(updateCheckState) {
@@ -124,7 +127,10 @@ fun AppUpdateDialogHost(viewModel: AppUpdateViewModel = viewModel()) {
                         val manualUrl = if (useGithubProxy && info.canDownload) info.proxyDownloadUrl else info.directDownloadUrl
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(manualUrl))
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        context.startActivity(intent)
+                        runCatching { context.startActivity(intent) }
+                            .onFailure {
+                                Toast.makeText(context, it.message ?: it.javaClass.simpleName, Toast.LENGTH_SHORT).show()
+                            }
                     }
                 ) {
                     Text(stringResource(R.string.update_manual))

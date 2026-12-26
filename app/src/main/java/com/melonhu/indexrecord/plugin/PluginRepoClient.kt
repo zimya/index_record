@@ -165,31 +165,36 @@ object PluginRepoClient {
 
         val request = Request.Builder().url(finalUrl).build()
         val digest = MessageDigest.getInstance("SHA-256")
-        downloadClient.newCall(request).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-            val body = resp.body ?: throw IOException("Empty APK body")
-            val total = body.contentLength().takeIf { it > 0 } ?: apk.sizeBytes
-            var downloaded = 0L
-            var lastPct = -1
-            body.byteStream().use { input ->
-                temp.outputStream().use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n == -1) break
-                        output.write(buf, 0, n)
-                        digest.update(buf, 0, n)
-                        downloaded += n
-                        if (total > 0) {
-                            val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
-                            if (pct != lastPct) {
-                                lastPct = pct
-                                onProgress(pct)
+        try {
+            downloadClient.newCall(request).execute().use { resp ->
+                if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+                val body = resp.body ?: throw IOException("Empty APK body")
+                val total = body.contentLength().takeIf { it > 0 } ?: apk.sizeBytes
+                var downloaded = 0L
+                var lastPct = -1
+                body.byteStream().use { input ->
+                    temp.outputStream().use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n == -1) break
+                            output.write(buf, 0, n)
+                            digest.update(buf, 0, n)
+                            downloaded += n
+                            if (total > 0) {
+                                val pct = ((downloaded * 100) / total).toInt().coerceIn(0, 100)
+                                if (pct != lastPct) {
+                                    lastPct = pct
+                                    onProgress(pct)
+                                }
                             }
                         }
                     }
                 }
             }
+        } catch (e: Exception) {
+            temp.delete()
+            throw e
         }
 
         onVerifying()
@@ -255,11 +260,16 @@ object PluginRepoClient {
         cleanupStaleSideloadApks(context)
         val dir = File(context.cacheDir, "plugin_sideload").apply { mkdirs() }
         val tempApk = File(dir, "sideload_${System.currentTimeMillis()}.apk")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            tempApk.outputStream().use { output -> input.copyTo(output) }
-        } ?: throw IOException("Cannot read selected APK file")
+        try {
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                tempApk.outputStream().use { output -> input.copyTo(output) }
+            } ?: throw IOException("Cannot read selected APK file")
 
-        if (!hasCompatibleNativeCode(tempApk)) throw IOException("Invalid or incompatible plugin APK")
+            if (!hasCompatibleNativeCode(tempApk)) throw IOException("Invalid or incompatible plugin APK")
+        } catch (e: Exception) {
+            tempApk.delete()
+            throw e
+        }
         val manifestJson = ZipFile(tempApk).use { zip ->
             val entry = zip.getEntry("assets/${PluginProtocol.DEFAULT_MANIFEST_ASSET}")
                 ?: throw IOException("APK does not contain assets/${PluginProtocol.DEFAULT_MANIFEST_ASSET}")

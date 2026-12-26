@@ -127,10 +127,20 @@ object RecordSyncBridge : Binder() {
 
     private fun readBoundedPfd(pfd: ParcelFileDescriptor, maxBytes: Int): ByteArray {
         val out = ByteArrayOutputStream()
+        val deadline = android.os.SystemClock.elapsedRealtime() + 10_000L
+        val poll = android.system.StructPollfd().apply {
+            fd = pfd.fileDescriptor
+            events = android.system.OsConstants.POLLIN.toShort()
+        }
+        val descriptors = arrayOf(poll)
         FileInputStream(pfd.fileDescriptor).use { input ->
             val buf = ByteArray(16 * 1024)
             var total = 0
             while (true) {
+                val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+                if (remaining <= 0 || android.system.Os.poll(descriptors, remaining.toInt()) == 0) {
+                    throw IOException("PFD read timed out")
+                }
                 val n = input.read(buf)
                 if (n == -1) break
                 total += n

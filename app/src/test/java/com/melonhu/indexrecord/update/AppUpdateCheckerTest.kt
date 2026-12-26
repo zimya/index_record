@@ -39,4 +39,12 @@ class AppUpdateCheckerTest {
         )
         assertNull(AppUpdateChecker.selectApkAsset(listOf("version.json"), arrayOf("arm64-v8a")))
     }
+
+    @Test
+    fun `proxyUrlFor only prefixes GitHub hosts`() {
+        val gh = "https://github.com/org/repo/releases/download/v1/app.apk"
+        assertTrue(AppUpdateChecker.proxyUrlFor(gh).startsWith("https://proxy.melonhu.cn/"))
+        val other = "https://cdn.example.com/app.apk"
+        assertEquals(other, AppUpdateChecker.proxyUrlFor(other))
+    }
 }

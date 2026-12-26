@@ -18,7 +18,7 @@ internal fun <T> observeRecordSnapshots(
     store: BoxStore = ObjectBox.store,
     snapshot: () -> T
 ): Flow<Result<T>> = callbackFlow {
-    val subscription = store.subscribe(UniversalRecord::class.java).observer { trySend(Unit) }
+    val subscription = store.subscribe(UniversalRecord::class.java).onlyChanges().observer { trySend(Unit) }
     trySend(Unit)
     awaitClose { subscription.cancel() }
 }.conflate().map {

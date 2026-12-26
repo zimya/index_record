@@ -463,14 +463,17 @@ internal class SearchIndexingCoordinator(
                 wakeWorkersIfAllowed()
             }
 
-            val specialIds = recordBox.query(
-                UniversalRecord_.recordType.equal("question")
-                    .or(UniversalRecord_.recordType.equal("subject"))
-            ).build().use { it.findIds() }
-            for (batch in specialIds.asSequence().filter { it in existingIds }.chunked(BACKFILL_CHUNK_SIZE)) {
-                awaitIfPaused()
-                vectorWriter.upsertRecords(recordBox.get(batch).map(::toTextInput))
-                wakeWorkersIfAllowed()
+            if (!ftsStore.isSpecialBackfillDone()) {
+                val specialIds = recordBox.query(
+                    UniversalRecord_.recordType.equal("question")
+                        .or(UniversalRecord_.recordType.equal("subject"))
+                ).build().use { it.findIds() }
+                for (batch in specialIds.asSequence().filter { it in existingIds }.chunked(BACKFILL_CHUNK_SIZE)) {
+                    awaitIfPaused()
+                    vectorWriter.upsertRecords(recordBox.get(batch).map(::toTextInput))
+                    wakeWorkersIfAllowed()
+                }
+                ftsStore.markSpecialBackfillDone()
             }
 
             if (!ftsStore.isTextChunkMigrationDone()) {

@@ -43,12 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.data.PlatformCatalog
-import com.melonhu.indexrecord.data.model.UniversalRecord
-import com.melonhu.indexrecord.presentation.StatisticsSurface
-import com.melonhu.indexrecord.presentation.displayAuthor
-import com.melonhu.indexrecord.presentation.displayCaptureTime
-import com.melonhu.indexrecord.presentation.recordPreviewText
-import com.melonhu.indexrecord.presentation.recordStatistics
+import com.melonhu.indexrecord.presentation.HomeRecordSummary
 import com.melonhu.indexrecord.settings.RecordSettings
 import com.melonhu.indexrecord.ui.components.HomeRecordCard
 import com.melonhu.indexrecord.ui.components.StatisticCount
@@ -65,10 +60,10 @@ internal fun RecordGroupCard(
     platform: String,
     badgeText: String,
     groupTitle: String,
-    members: List<UniversalRecord>,
+    members: List<HomeRecordSummary>,
     searchQuery: String,
     showStatistics: Boolean,
-    onOpenRecord: (UniversalRecord) -> Unit
+    onOpenRecord: (HomeRecordSummary) -> Unit
 ) {
     val isDark = isAppInDarkTheme()
     val resolvedPlatform = platform.ifBlank { members.firstOrNull()?.platform.orEmpty() }
@@ -147,20 +142,20 @@ internal fun RecordGroupCard(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = highlightText(displayAuthor(member.authorName), searchQuery),
+                                    text = highlightText(member.presentation.author, searchQuery),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = displayCaptureTime(member.captureTime),
+                                    text = member.presentation.capturedAt,
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.outline
                                 )
                             }
 
-                            val previewText = recordPreviewText(member)
+                            val previewText = member.presentation.preview
                             if (previewText.isNotBlank()) {
                                 Spacer(modifier = Modifier.height(6.dp))
                                 Text(
@@ -173,7 +168,7 @@ internal fun RecordGroupCard(
                             }
 
                             if (showStatistics) {
-                                val statistics = recordStatistics(member, StatisticsSurface.LIST)
+                                val statistics = member.presentation.statistics
                                 if (statistics.isNotEmpty()) {
                                     Spacer(modifier = Modifier.height(8.dp))
                                     FlowRow(

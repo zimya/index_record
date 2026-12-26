@@ -237,6 +237,7 @@ internal class SearchFtsStore(
         }
         if (!hasLegacyDone) {
             setMeta(META_TEXT_CHUNK_MIGRATION, META_DONE)
+            setMeta(META_SPECIAL_BACKFILL, META_DONE)
         }
     }
 
@@ -715,6 +716,14 @@ internal class SearchFtsStore(
 
     fun markTextChunkMigrationDone() = synchronized(lock) {
         setMeta(META_TEXT_CHUNK_MIGRATION, META_DONE)
+    }
+
+    fun isSpecialBackfillDone(): Boolean = synchronized(lock) {
+        queryMeta(META_SPECIAL_BACKFILL) == META_DONE
+    }
+
+    fun markSpecialBackfillDone() = synchronized(lock) {
+        setMeta(META_SPECIAL_BACKFILL, META_DONE)
     }
 
     fun nextLegacyDoneTextRecordIds(afterRecordId: Long, limit: Int): List<Long> = synchronized(lock) {
@@ -1306,6 +1315,7 @@ internal class SearchFtsStore(
             connection.exec("DELETE FROM text_chunk_index_state;")
             connection.exec("DELETE FROM image_index_state;")
             setMeta(META_TEXT_CHUNK_MIGRATION, META_DONE)
+            setMeta(META_SPECIAL_BACKFILL, META_DONE)
         }
     }
 
@@ -1434,6 +1444,7 @@ internal class SearchFtsStore(
 
     companion object {
         private const val META_TEXT_CHUNK_MIGRATION = "text_chunk_migration_v1"
+        private const val META_SPECIAL_BACKFILL = "special_backfill_v1"
         private const val META_DONE = "done"
     }
 }

@@ -1,6 +1,7 @@
 package com.melonhu.indexrecord.ui.home
 
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.presentation.toHomeRecordSummary
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -58,5 +59,19 @@ class HomeRecordGroupingTest {
         assertEquals(listOf(first, second), row.interests)
         assertEquals(1L, row.firstId)
         assertTrue(groupRecordsForHome(emptyList()).isEmpty())
+    }
+
+    @Test
+    fun summaryGroupingAndPreviewCapPreserveHomePresentation() {
+        val longBody = "正".repeat(800)
+        val first = toHomeRecordSummary(answer(1).copy(content = longBody))
+        val second = toHomeRecordSummary(answer(2).copy(content = "短内容"))
+        assertEquals(400, first.presentation.preview.length)
+        assertNull(first.presentation.snippet)
+        val rows = groupSummariesForHome(listOf(first, second))
+        val group = rows.single() as AnswerSummaryGroupListItem
+        assertEquals(listOf(first, second), group.answers)
+        assertEquals(1L, group.firstId)
+        assertEquals(first.captureTime, group.captureTime)
     }
 }

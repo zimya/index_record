@@ -9,52 +9,71 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.R
-import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.logic.DataProcessor
+import com.melonhu.indexrecord.presentation.HomeRecordSummary
 import com.melonhu.indexrecord.ui.components.RecordItem
 import com.melonhu.indexrecord.ui.components.SyncPullRefreshContainer
+import com.melonhu.indexrecord.viewmodel.HomeFeedState
 import com.melonhu.indexrecord.viewmodel.HomeViewModel
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+
+private const val LOAD_MORE_THRESHOLD = 12
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PullToRefreshListScreen(
-    records: List<UniversalRecord>,
-    recordsLoaded: Boolean,
+internal fun PullToRefreshListScreen(
+    feedState: HomeFeedState,
     filter: HomeViewModel.HomeFilter,
     onRefresh: suspend () -> Int,
     onOpenFilter: () -> Unit,
+    onLoadMore: () -> Unit,
     listState: LazyListState,
     rawPendingCount: Long,
     syncProgress: DataProcessor.SyncProgress,
     onDismissPending: () -> Unit,
-    onItemClick: (UniversalRecord) -> Unit
+    onItemClick: (HomeRecordSummary) -> Unit
 ) {
-    val listItems = remember(records) { groupRecordsForHome(records) }
-    val recordIds = remember(records) { records.map { it.id } }
+    val listItems = feedState.listItems
     val scope = rememberCoroutineScope()
     val isAtTop by remember {
         derivedStateOf {
             listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
         }
+    }
+
+    LaunchedEffect(listState, listItems.size, feedState.hasMore, feedState.isLoadingMore) {
+        if (!feedState.hasMore || feedState.isLoadingMore || listItems.isEmpty()) return@LaunchedEffect
+        snapshotFlow { listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1 }
+            .distinctUntilChanged()
+            .collect { lastVisible ->
+                if (lastVisible >= listItems.lastIndex - LOAD_MORE_THRESHOLD) {
+                    onLoadMore()
+                }
+            }
     }
 
     Scaffold(
@@ -73,8 +92,8 @@ fun PullToRefreshListScreen(
             onDismissPending = onDismissPending,
             modifier = Modifier.padding(padding),
             suppressSyncUi = false,
-            observedItemIds = recordIds,
-            observedItemsLoaded = recordsLoaded,
+            observedItemIds = feedState.headIds,
+            observedItemsLoaded = feedState.isInitialLoaded,
             isAtTop = isAtTop,
             onScrollToTop = {
                 scope.launch {
@@ -97,9 +116,9 @@ fun PullToRefreshListScreen(
                 }
             }
         ) {
-            if (records.isEmpty()) {
+            if (listItems.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    val emptyText = if (!recordsLoaded) {
+                    val emptyText = if (!feedState.isInitialLoaded) {
                         ""
                     } else {
                         stringResource(R.string.home_empty_prompt)
@@ -121,12 +140,12 @@ fun PullToRefreshListScreen(
                             exit = fadeOut() + shrinkVertically()
                         ) {
                             when (item) {
-                                is RecordListItem -> {
-                                    RecordItem(item.record, "") {
-                                        onItemClick(item.record)
+                                is RecordSummaryListItem -> {
+                                    RecordItem(item.summary) {
+                                        onItemClick(item.summary)
                                     }
                                 }
-                                is AnswerGroupListItem -> {
+                                is AnswerSummaryGroupListItem -> {
                                     RecordGroupCard(
                                         platform = item.platform,
                                         badgeText = item.badgeText,
@@ -137,7 +156,7 @@ fun PullToRefreshListScreen(
                                         onOpenRecord = onItemClick
                                     )
                                 }
-                                is InterestGroupListItem -> {
+                                is InterestSummaryGroupListItem -> {
                                     RecordGroupCard(
                                         platform = item.platform,
                                         badgeText = item.badgeText,
@@ -148,6 +167,21 @@ fun PullToRefreshListScreen(
                                         onOpenRecord = onItemClick
                                     )
                                 }
+                            }
+                        }
+                    }
+                    if (feedState.isLoadingMore) {
+                        item(key = "home_load_more_footer") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(22.dp),
+                                    strokeWidth = 2.dp
+                                )
                             }
                         }
                     }

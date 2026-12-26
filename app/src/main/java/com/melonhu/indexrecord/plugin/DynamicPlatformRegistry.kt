@@ -17,12 +17,38 @@ object DynamicPlatformRegistry {
         val packageToPlatformId: Map<String, String> = emptyMap(),
         val packageLabels: Map<String, String> = emptyMap(),
         val packageToPluginIds: Map<String, List<String>> = emptyMap(),
-        val imageRules: List<ImageRuleDescriptor> = emptyList()
+        val imageRules: List<ImageRuleDescriptor> = emptyList(),
+        val recordTypeIndex: Map<String, Map<String, RecordTypeDescriptor>> = buildRecordTypeIndex(
+            platformsById,
+            cachedPlatformsById
+        )
     ) {
         val activeTargetPackages: List<String> = packageToPluginIds.keys.toList()
 
         fun descriptor(platformId: String): PlatformDescriptor? =
             platformsById[platformId] ?: cachedPlatformsById[platformId]
+
+        fun recordTypeDescriptor(platformId: String, recordType: String): RecordTypeDescriptor? =
+            recordTypeIndex[platformId]?.get(recordType)
+    }
+
+    private fun buildRecordTypeIndex(
+        platformsById: Map<String, PlatformDescriptor>,
+        cachedPlatformsById: Map<String, PlatformDescriptor>
+    ): Map<String, Map<String, RecordTypeDescriptor>> {
+        val index = HashMap<String, Map<String, RecordTypeDescriptor>>(
+            platformsById.size + cachedPlatformsById.size
+        )
+        fun indexPlatform(id: String, desc: PlatformDescriptor) {
+            val map = LinkedHashMap<String, RecordTypeDescriptor>(desc.recordTypes.size)
+            for (rt in desc.recordTypes) {
+                map.putIfAbsent(rt.type, rt)
+            }
+            index[id] = map
+        }
+        for ((id, desc) in cachedPlatformsById) indexPlatform(id, desc)
+        for ((id, desc) in platformsById) indexPlatform(id, desc)
+        return index
     }
 
     private val _snapshot = MutableStateFlow(Snapshot())
@@ -110,7 +136,7 @@ object DynamicPlatformRegistry {
     }
 
     fun recordTypeDescriptor(platformId: String, recordType: String): RecordTypeDescriptor? =
-        current.descriptor(platformId)?.recordTypes?.firstOrNull { it.type == recordType }
+        current.recordTypeDescriptor(platformId, recordType)
 
     fun layoutTemplateFor(platformId: String, recordType: String): LayoutTemplate {
         val desc = recordTypeDescriptor(platformId, recordType)

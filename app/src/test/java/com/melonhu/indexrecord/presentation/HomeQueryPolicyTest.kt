@@ -1,6 +1,13 @@
 package com.melonhu.indexrecord.presentation
 
 import com.melonhu.indexrecord.data.model.UniversalRecord
+import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
+import com.melonhu.indexrecord.plugin.InstalledPlugin
+import com.melonhu.indexrecord.plugin.PlatformDescriptor
+import com.melonhu.indexrecord.plugin.PluginManifest
+import com.melonhu.indexrecord.plugin.PluginTrustLevel
+import com.melonhu.indexrecord.plugin.RecordTypeDescriptor
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -80,6 +87,85 @@ class HomeQueryPolicyTest {
             platforms = setOf("tieba"), types = setOf("tieba:floor", "reddit:comment"))
         assertEquals(listOf(record("tieba", "floor")), HomeQueryPolicy.apply(all, filter))
         assertEquals(primary, HomeQueryPolicy.apply(all, HomeQueryFilter()))
+    }
+
+    @After fun tearDown() {
+        DynamicPlatformRegistry.update(emptyList(), emptyMap())
+    }
+
+    @Test fun secondaryPlatformsByTypeHonorsDynamicOverridesAndCustomPlugins() {
+        val baseline = RecordContentPolicy.secondaryPlatformsByType()
+        assertTrue("zhihu" in baseline["comment"].orEmpty())
+        assertTrue("twitter" in baseline["comment"].orEmpty())
+        assertTrue("tieba" in baseline["floor"].orEmpty())
+
+        val plugin = InstalledPlugin(
+            pluginId = "com.example.custom",
+            packageName = "com.example.custom",
+            serviceClassName = "S",
+            versionName = "1.0",
+            versionCode = 1,
+            signingCertSha256 = "AA",
+            trustLevel = PluginTrustLevel.OFFICIAL,
+            manifest = PluginManifest(
+                pluginId = "com.example.custom",
+                name = "Custom",
+                platforms = listOf(
+                    PlatformDescriptor(
+                        platformId = "mastodon",
+                        displayName = "Mastodon",
+                        recordTypes = listOf(
+                            RecordTypeDescriptor("toot", "嘟文", role = "PRIMARY"),
+                            RecordTypeDescriptor("reply", "回复", role = "SECONDARY")
+                        )
+                    ),
+                    PlatformDescriptor(
+                        platformId = "tieba",
+                        displayName = "贴吧",
+                        recordTypes = listOf(
+                            RecordTypeDescriptor("floor", "楼层", role = "PRIMARY")
+                        )
+                    )
+                )
+            ),
+            declaredPermissions = emptyList(),
+            hasInternetPermission = false,
+            enabled = true,
+            rootPullAuthorized = true,
+            trustConfirmed = true,
+            protocolCompatible = true,
+            circuitOpen = false,
+            consecutiveFailures = 0,
+            lastError = null
+        )
+        DynamicPlatformRegistry.update(listOf(plugin), emptyMap())
+        val updated = RecordContentPolicy.secondaryPlatformsByType()
+        assertTrue("mastodon" in updated["reply"].orEmpty())
+        assertFalse("tieba" in updated["floor"].orEmpty())
+        assertEquals("PRIMARY", DynamicPlatformRegistry.recordTypeDescriptor("tieba", "floor")?.role)
+    }
+
+    @Test fun registryIndexPrefersActiveDescriptorAndKeepsFirstDuplicate() {
+        val cached = PlatformDescriptor(
+            platformId = "demo",
+            displayName = "Demo",
+            recordTypes = listOf(RecordTypeDescriptor("item", "旧标签", role = "SECONDARY"))
+        )
+        val active = PlatformDescriptor(
+            platformId = "demo",
+            displayName = "Demo",
+            recordTypes = listOf(
+                RecordTypeDescriptor("item", "新标签", role = "PRIMARY"),
+                RecordTypeDescriptor("item", "重复标签", role = "SECONDARY")
+            )
+        )
+        val snapshot = DynamicPlatformRegistry.Snapshot(
+            platformsById = mapOf("demo" to active),
+            cachedPlatformsById = mapOf("demo" to cached)
+        )
+        val resolved = snapshot.recordTypeDescriptor("demo", "item")
+        assertEquals("新标签", resolved?.label)
+        assertEquals("PRIMARY", resolved?.role)
     }
 
     @Test fun statsRecordTypesReflectScopeSettingForEveryKnownPlatform() {

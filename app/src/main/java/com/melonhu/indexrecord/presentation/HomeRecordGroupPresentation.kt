@@ -27,14 +27,16 @@ internal data class HomeRecordGroupPresentation(
  * Platform-agnostic consecutive grouping policy driven by manifest `homeGroupKind`
  * and explicit `RecordRelation` / `_std` metadata (with LegacyRecordCompat fallback).
  */
-internal fun homeRecordGroupPresentation(record: UniversalRecord): HomeRecordGroupPresentation? {
+internal fun homeRecordGroupPresentation(
+    record: UniversalRecord,
+    metadata: PlatformMetadataAdapters = PlatformMetadataAdapters(record.extraMetadata, record.platform)
+): HomeRecordGroupPresentation? {
     val declaredKind = DynamicPlatformRegistry.homeGroupKindFor(record.platform, record.recordType)
     val kind = when (declaredKind.uppercase()) {
         "ANSWERS" -> HomeRecordGroupKind.ANSWERS
         "COLLECTION_ITEMS", "INTERESTS" -> HomeRecordGroupKind.INTERESTS
         else -> return null
     }
-    val metadata = PlatformMetadataAdapters(record.extraMetadata, record.platform)
     val std = metadata.standard
     val platformName = PlatformCatalog.displayName(record.platform)
 

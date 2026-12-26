@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.RecordContent
+import com.melonhu.indexrecord.presentation.HomeRecordSummary
+import com.melonhu.indexrecord.presentation.RecordListPresentation
 import com.melonhu.indexrecord.presentation.recordListPresentation
 
 import com.melonhu.indexrecord.ui.theme.getPlatformBadgeColors
@@ -39,7 +41,16 @@ import java.util.Locale
 import java.util.TimeZone
 
 
-@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun RecordItem(summary: HomeRecordSummary, onClick: () -> Unit) {
+    RecordItemContent(
+        platform = summary.platform,
+        presentation = summary.presentation,
+        searchQuery = "",
+        onClick = onClick
+    )
+}
+
 @Composable
 fun RecordItem(record: UniversalRecord, searchQuery: String, onClick: () -> Unit) {
     val presentation = remember(
@@ -48,7 +59,22 @@ fun RecordItem(record: UniversalRecord, searchQuery: String, onClick: () -> Unit
     ) {
         recordListPresentation(record, searchQuery)
     }
+    RecordItemContent(
+        platform = record.platform,
+        presentation = presentation,
+        searchQuery = searchQuery,
+        onClick = onClick
+    )
+}
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RecordItemContent(
+    platform: String,
+    presentation: RecordListPresentation,
+    searchQuery: String,
+    onClick: () -> Unit
+) {
     HomeRecordCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -62,7 +88,7 @@ fun RecordItem(record: UniversalRecord, searchQuery: String, onClick: () -> Unit
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val isDark = isAppInDarkTheme()
-                val (badgeBg, badgeFg) = getPlatformBadgeColors(record.platform, isDark)
+                val (badgeBg, badgeFg) = getPlatformBadgeColors(platform, isDark)
                 Surface(
                     color = badgeBg,
                     shape = MaterialTheme.shapes.small

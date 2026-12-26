@@ -70,6 +70,41 @@ object RecordContentPolicy {
         return record.recordType in primaryTypesByPlatform[record.platform].orEmpty()
     }
 
+    /**
+     * Exact `(recordType -> platforms)` map guaranteed to be SECONDARY for the active registry
+     * snapshot, used to push default Home filtering down into ObjectBox without dropping
+     * self-describing `_std.record_role` records from uninstalled third-party plugins.
+     */
+    fun secondaryPlatformsByType(
+        snapshot: DynamicPlatformRegistry.Snapshot = DynamicPlatformRegistry.current
+    ): Map<String, Set<String>> {
+        val result = LinkedHashMap<String, LinkedHashSet<String>>()
+        for ((platform, types) in secondaryTypesByPlatform) {
+            for (type in types) {
+                val dynamic = snapshot.recordTypeDescriptor(platform, type)
+                if (dynamic == null || dynamic.resolvedRole == RecordRole.SECONDARY) {
+                    result.getOrPut(type) { LinkedHashSet() }.add(platform)
+                }
+            }
+        }
+        for ((platform, descriptor) in snapshot.platformsById) {
+            for (rt in descriptor.recordTypes) {
+                if (rt.resolvedRole == RecordRole.SECONDARY) {
+                    result.getOrPut(rt.type) { LinkedHashSet() }.add(platform)
+                }
+            }
+        }
+        for ((platform, descriptor) in snapshot.cachedPlatformsById) {
+            if (platform in snapshot.platformsById) continue
+            for (rt in descriptor.recordTypes) {
+                if (rt.resolvedRole == RecordRole.SECONDARY) {
+                    result.getOrPut(rt.type) { LinkedHashSet() }.add(platform)
+                }
+            }
+        }
+        return result
+    }
+
     /** Returns the platform entry types included in statistics for the current scope setting. */
     fun statsRecordTypes(platform: String, includeRepliesAndComments: Boolean): List<String> {
         val dynamic = DynamicPlatformRegistry.current.descriptor(platform)

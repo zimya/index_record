@@ -23,17 +23,9 @@ import com.melonhu.indexrecord.presentation.displayTime
 import kotlin.math.max
 import kotlin.math.roundToInt
 
-private fun homeItemTimeMillis(item: HomeListItem): Long {
-    return when (item) {
-        is RecordListItem -> item.record.captureTime
-        is AnswerGroupListItem -> item.answers.firstOrNull()?.captureTime ?: 0L
-        is InterestGroupListItem -> item.interests.firstOrNull()?.captureTime ?: 0L
-    }
-}
-
 @Composable
 internal fun DateFastScroller(
-    items: List<HomeListItem>,
+    items: List<HomeSummaryListItem>,
     listState: LazyListState,
     modifier: Modifier = Modifier
 ) {
@@ -115,7 +107,7 @@ internal fun DateFastScroller(
         }
 
         if (isDragging) {
-            val ts = homeItemTimeMillis(items[hoverIndex])
+            val ts = items[hoverIndex].captureTime
             val label = displayTime(ts, "yyyy年M月d日")
 
             if (label.isNotBlank()) {

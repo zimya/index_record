@@ -27,6 +27,7 @@ import com.melonhu.indexrecord.markdown.RenderMarkdownText
 @Composable
 fun AppUpdateDialogHost(viewModel: AppUpdateViewModel = viewModel()) {
     val context = LocalContext.current
+    val resources = androidx.compose.ui.platform.LocalResources.current
     val updateCheckState by viewModel.updateCheckState.collectAsState()
     val pendingInstallApk by viewModel.pendingInstallApk.collectAsState()
     val downloadError by viewModel.downloadError.collectAsState()
@@ -35,7 +36,7 @@ fun AppUpdateDialogHost(viewModel: AppUpdateViewModel = viewModel()) {
     val requestInstallPermission = {
         Toast.makeText(
             context,
-            context.getString(R.string.update_install_permission_required),
+            resources.getString(R.string.update_install_permission_required),
             Toast.LENGTH_LONG
         ).show()
         val permIntent = Intent(
@@ -48,13 +49,13 @@ fun AppUpdateDialogHost(viewModel: AppUpdateViewModel = viewModel()) {
     LaunchedEffect(updateCheckState) {
         when (val state = updateCheckState) {
             is UpdateCheckState.UpToDate -> {
-                Toast.makeText(context, context.getString(R.string.update_up_to_date), Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, resources.getString(R.string.update_up_to_date), Toast.LENGTH_SHORT).show()
                 viewModel.dismissUpdateDialog()
             }
             is UpdateCheckState.Failed -> {
                 Toast.makeText(
                     context,
-                    context.getString(R.string.update_check_failed, state.message),
+                    resources.getString(R.string.update_check_failed, state.message),
                     Toast.LENGTH_SHORT
                 ).show()
                 viewModel.dismissUpdateDialog()
@@ -67,7 +68,7 @@ fun AppUpdateDialogHost(viewModel: AppUpdateViewModel = viewModel()) {
         val message = downloadError ?: return@LaunchedEffect
         Toast.makeText(
             context,
-            context.getString(R.string.update_download_failed, message),
+            resources.getString(R.string.update_download_failed, message),
             Toast.LENGTH_SHORT
         ).show()
         viewModel.consumeDownloadError()
@@ -120,7 +121,7 @@ fun AppUpdateDialogHost(viewModel: AppUpdateViewModel = viewModel()) {
                     enabled = !isDownloading,
                     onClick = {
                         viewModel.dismissUpdateDialog()
-                        val manualUrl = if (useGithubProxy) info.proxyDownloadUrl else info.directDownloadUrl
+                        val manualUrl = if (useGithubProxy && info.canDownload) info.proxyDownloadUrl else info.directDownloadUrl
                         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(manualUrl))
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                         context.startActivity(intent)
@@ -131,7 +132,7 @@ fun AppUpdateDialogHost(viewModel: AppUpdateViewModel = viewModel()) {
             }
         },
         confirmButton = {
-            TextButton(
+            if (info.canDownload) TextButton(
                 enabled = !isDownloading,
                 onClick = {
                     if (!context.packageManager.canRequestPackageInstalls()) {

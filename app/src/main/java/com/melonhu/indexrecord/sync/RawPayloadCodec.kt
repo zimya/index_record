@@ -30,7 +30,7 @@ object RawPayloadCodec {
         val isExplicitText = ct.startsWith("application/json") ||
             ct.startsWith("text/") ||
             com.melonhu.indexrecord.plugin.PluginProtocol.isCanonicalContentType(contentType)
-        val binary = !isExplicitText && (isBinaryContentType(contentType) || !isValidUtf8(bytes))
+        val binary = (!isExplicitText && isBinaryContentType(contentType)) || !isValidUtf8(bytes)
         return if (binary) {
             if (PlatformCatalog.platformForPackage(hostApp) == "tieba" && contentType.isBlank()) {
                 // Preserve legacy Tieba JSON envelope compatibility when contentType is omitted on binary protobuf.

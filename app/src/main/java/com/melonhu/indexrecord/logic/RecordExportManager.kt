@@ -20,10 +20,23 @@ import java.io.OutputStream
  */
 internal class RecordExportManager(
     context: Context,
-    private val source: ExportSource = ObjectBoxExportSource()
+    private val source: ExportSource = ObjectBoxExportSource(),
+    private val automatic: Boolean = false
 ) {
     private val appContext = context.applicationContext
-    private val cursorStore = BackupCursorStore(File(root(), CURSOR_FILE))
+    private val cursorStore by lazy { BackupCursorStore.forChain(root(), automatic) }
+
+    fun resetChains() = synchronized(backupLock) {
+        listOf(true, false).forEach { BackupCursorStore.forChain(root(), it).clear() }
+        appContext.getSharedPreferences("imported_archives", Context.MODE_PRIVATE).edit().clear().apply()
+    }
+
+    fun confirmImport(result: DatabaseImportResult): Boolean {
+        val prefs = appContext.getSharedPreferences("imported_archives", Context.MODE_PRIVATE)
+        val missing = result.previousArchiveId?.let { !prefs.getBoolean(it, false) } ?: false
+        if (!missing) result.archiveId?.let { prefs.edit().putBoolean(it, true).apply() }
+        return missing
+    }
 
     /** 应用专属外部目录，用于自动备份等无需交互的增量存档。 */
     fun exportRoot(): File = root().also { it.mkdirs() }
@@ -38,11 +51,14 @@ internal class RecordExportManager(
         outputStream: OutputStream,
         incremental: Boolean,
         includeRawData: Boolean,
-        saveCursor: Boolean = true,
         onProgress: (processed: Int, total: Int) -> Unit = { _, _ -> }
-    ): ArchiveExportResult {
-        val base = if (incremental) cursorStore.load() else null
-        val result = IncrementalArchiveWriter(source).write(
+    ): ArchiveExportResult = synchronized(backupLock) {
+        val base = when {
+            !incremental -> null
+            automatic -> cursorStore.automaticBase(root())
+            else -> cursorStore.load()
+        }
+        IncrementalArchiveWriter(source).write(
             outputStream = outputStream,
             base = base,
             includeRawData = includeRawData,
@@ -50,27 +66,38 @@ internal class RecordExportManager(
             appVersionCode = BuildConfig.VERSION_CODE,
             onProgress = onProgress
         )
-        if (saveCursor) {
-            cursorStore.save(result.cursor)
-        }
-        return result
     }
 
-    fun commitArchiveCursor(cursor: BackupCursor) {
+    fun commitArchiveCursor(cursor: BackupCursor) = synchronized(backupLock) {
         cursorStore.save(cursor)
     }
 
-    fun lastExportAt(): Long = cursorStore.load()?.lastExportAt ?: 0L
-
-    fun autoBackupFile(now: Long = System.currentTimeMillis()): File =
-        File(root(), AutoBackupPolicy.archiveFileName(now, incremental = true))
+    fun backupIfDue(config: AutoBackupConfig) = synchronized(backupLock) {
+        val now = System.currentTimeMillis()
+        val base = cursorStore.load()
+        if (!AutoBackupPolicy.isDue(config, now, base?.lastExportAt ?: 0L)) return@synchronized
+        val dir = exportRoot()
+        check(automatic)
+        val temp = File.createTempFile("backup", ".part", dir)
+        try {
+            val result = temp.outputStream().use {
+                exportArchive(it, incremental = config.incremental, includeRawData = config.includeRawData)
+            }
+            val name = AutoBackupPolicy.archiveFileName(now, incremental = result.incremental).removeSuffix(".zip")
+            val target = File(dir, "${name}_${result.cursor.archiveId}.zip")
+            java.nio.file.Files.move(temp.toPath(), target.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE)
+            commitArchiveCursor(result.cursor)
+        } finally {
+            temp.delete()
+        }
+    }
 
     private fun root(): File =
         File(appContext.getExternalFilesDir(null) ?: appContext.filesDir, ROOT_DIR)
 
     private companion object {
         const val ROOT_DIR = "index_record_export"
-        const val CURSOR_FILE = "backup-cursor.json"
+        val backupLock = Any()
     }
 }
 
@@ -108,16 +135,10 @@ internal object AutoBackupRunner {
         )
         if (!config.enabled) return
 
-        val manager = RecordExportManager(appContext)
-        if (!AutoBackupPolicy.isDue(config, System.currentTimeMillis(), manager.lastExportAt())) return
         Thread {
             runCatching {
-                val target = manager.autoBackupFile()
-                target.parentFile?.mkdirs()
-                target.outputStream().use { stream ->
-                    manager.exportArchive(stream, incremental = true, includeRawData = false)
-                }
-            }
+                RecordExportManager(appContext, automatic = true).backupIfDue(config)
+            }.onFailure { android.util.Log.w("AutoBackup", "Automatic backup failed", it) }
         }.apply {
             name = "index_record_auto_backup"
             priority = Thread.MIN_PRIORITY

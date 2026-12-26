@@ -62,6 +62,16 @@ private class ObjectBoxSnapshotStorage(private val box: Box<RecordSnapshot>) : R
     }
     override fun putPending(snapshot: PendingRecordSnapshot) { pendingBox.put(snapshot) }
     override fun pending(): List<PendingRecordSnapshot> = pendingBox.all
+    fun prune(now: Long) {
+        pendingBox.query(PendingRecordSnapshot_.createdAt.less(now - PENDING_HISTORY_TTL_MILLIS))
+            .build().use { it.remove() }
+        val excess = pendingBox.count() - MAX_PENDING_HISTORY
+        if (excess > 0) {
+            val oldest = pendingBox.query().order(PendingRecordSnapshot_.createdAt)
+                .order(PendingRecordSnapshot_.key).build().use { it.findIds(0, excess) }
+            pendingBox.remove(*oldest)
+        }
+    }
     override fun pendingFor(identity: RecordIdentity): List<PendingRecordSnapshot> {
         val query = pendingBox.query().`in`(PendingRecordSnapshot_.platformId,
             identity.storageIds().toTypedArray(), CASE_SENSITIVE).build()
@@ -111,6 +121,7 @@ internal const val MAX_PENDING_HISTORY = 5000
 
 /** Retrying a partial raw must not refresh the pending capture's original retention deadline. */
 internal fun prunePendingHistory(history: RecordSnapshotStorage, now: Long) {
+    if (history is ObjectBoxSnapshotStorage) return history.prune(now)
     val (expired, retained) = history.pending().partition { it.createdAt < now - PENDING_HISTORY_TTL_MILLIS }
     expired.forEach(history::removePending)
     retained.sortedWith(compareBy<PendingRecordSnapshot> { it.createdAt }.thenBy { it.key })
@@ -135,15 +146,39 @@ internal fun archiveLegacyIndexForIdentity(
     }
 }
 
-internal class ObjectBoxRecordRepository(private val box: Box<UniversalRecord>) : RecordRepository {
+internal class ObjectBoxRecordRepository(
+    private val box: Box<UniversalRecord>,
+    private val bulkImport: Boolean = false
+) : RecordRepository {
     override val history: RecordSnapshotStorage = ObjectBoxSnapshotStorage(box.store.boxFor(RecordSnapshot::class.java))
-    private val persistedBatch = LinkedHashMap<Long, UniversalRecord>()
+    private val persistedBatch = LinkedHashSet<Long>()
+    private var lastChange = 0L
+
+    // The callers own a serialized ObjectBox write transaction. Read the persisted high
+    // water mark once per transaction, including after rollback or process restart.
+    private fun stamp(record: UniversalRecord) {
+        if (lastChange == 0L) {
+            lastChange = box.query().orderDesc(UniversalRecord_.changeId).build().use {
+                it.findFirst()?.changeId ?: 0L
+            }
+        }
+        record.changeId = ++lastChange
+    }
+
+    fun discardBatch() {
+        lastChange = 0
+        persistedBatch.clear()
+    }
+
+    fun publishBatch() {
+        if (lastChange > 0L) RecordStorageEvents.notifyImportCommitted()
+    }
 
     fun drainPersisted(): List<UniversalRecord> {
         if (persistedBatch.isEmpty()) return emptyList()
-        val copy = persistedBatch.values.toList()
-        persistedBatch.clear()
-        return copy
+        val ids = persistedBatch.toList()
+        discardBatch()
+        return box.get(ids)
     }
 
     override fun find(platformId: String): UniversalRecord? {
@@ -178,18 +213,22 @@ internal class ObjectBoxRecordRepository(private val box: Box<UniversalRecord>) 
     override fun put(record: UniversalRecord) {
         // afterPut can update an uncaptured legacy row too; freeze its old value before that write.
         archiveLegacyIndex(record, this, history)
+        record.modifiedAt = maxOf(System.currentTimeMillis(), record.modifiedAt)
+        stamp(record)
         box.put(record)
-        if (record.id > 0L) {
-            persistedBatch[record.id] = record.copy()
+        if (!bulkImport && record.id > 0L) {
+            persistedBatch.add(record.id)
         }
     }
 
     fun putRawBatch(records: List<UniversalRecord>) {
         if (records.isEmpty()) return
+        records.forEach(::stamp)
         box.put(records)
+        if (bulkImport) return
         for (record in records) {
             if (record.id > 0L) {
-                persistedBatch[record.id] = record.copy()
+                persistedBatch.add(record.id)
             }
         }
     }
@@ -253,13 +292,13 @@ internal class RecordPersistence(
         persistCompleted(record, captured)
     }
 
-    fun captureDeferredVisits(rawId: Long, records: List<UniversalRecord>, visits: List<DeferredReadVisit>, now: Long) {
+    fun captureDeferredVisits(rawId: Long, records: List<UniversalRecord>, visits: List<DeferredReadVisit>, now: Long, eventId: String? = null) {
         repository.history?.let { history ->
             DeferredVisitCorrelator(
                 history = history,
                 beforeAppend = { archiveLegacyIndex(it, repository, history) },
                 onAdmitted = { updateIndex(it.copy(id = 0L)) }
-            ).accept(rawId, records, visits, now)
+            ).accept(rawId, records, visits, now, eventId)
         }
     }
 
@@ -384,6 +423,7 @@ internal class RecordPersistence(
                 }
             }
             if (modified) {
+                existing.modifiedAt = maxOf(System.currentTimeMillis(), existing.modifiedAt + 1)
                 repository.put(existing)
             }
         }
@@ -421,6 +461,11 @@ internal class RecordPersistence(
         updateIndex(record)
     }
 
+    private fun compareCapture(a: UniversalRecord, b: UniversalRecord): Int {
+        val time = a.captureTime.compareTo(b.captureTime)
+        return if (time != 0) time else a.publishTime.compareTo(b.publishTime)
+    }
+
     fun mergeImportedRecord(incoming: UniversalRecord): ImportRecordOutcome {
         val platform = platforms[incoming.platform] ?: DefaultPersistence
         val existing = repository.find(incoming.platformId)
@@ -431,8 +476,8 @@ internal class RecordPersistence(
             platform.afterPut(candidate, repository)
             return ImportRecordOutcome.INSERTED
         }
-        val incomingIsNewer = incoming.captureTime > existing.captureTime ||
-            (incoming.captureTime == existing.captureTime && incoming.publishTime > existing.publishTime)
+        val order = compareCapture(incoming, existing)
+        val incomingIsNewer = order > 0 || (order == 0 && incoming.modifiedAt > existing.modifiedAt)
         val older = if (incomingIsNewer) existing else incoming
         val merged = (if (incomingIsNewer) incoming else existing).copy(id = existing.id)
         mergeFields(platform, older, merged)
@@ -447,7 +492,18 @@ internal class RecordPersistence(
         val existing = repository.find(record.platformId)
         if (existing != null) {
             record.id = existing.id
+            if (compareCapture(record, existing) < 0 && !isAuxiliaryNoSnapshot(existing)) {
+                val latest = existing.copy()
+                mergeFields(platform, record, latest)
+                if (latest != existing) {
+                    latest.modifiedAt = maxOf(System.currentTimeMillis(), existing.modifiedAt + 1)
+                    repository.put(latest)
+                    platform.afterPut(latest, repository)
+                }
+                return
+            }
             mergeFields(platform, existing, record)
+            record.modifiedAt = maxOf(System.currentTimeMillis(), existing.modifiedAt + 1)
         }
         repository.put(record)
         platform.afterPut(record, repository)

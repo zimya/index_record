@@ -18,6 +18,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** Use the last ID displayed to the user, even if another capture has arrived meanwhile. */
+internal fun clearConfirmedRaw(store: BoxStore, throughId: Long): Long = store.callInTx(java.util.concurrent.Callable {
+    store.boxFor(RawData::class.java).query(RawData_.id.lessOrEqual(throughId)).build().use { it.remove() }
+})
+
 object DataProcessor {
 
     private const val TAG = "DataProcessor"
@@ -65,7 +70,7 @@ object DataProcessor {
                 try {
                     processPendingData(retryRetained = retryRetained)
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to process pending raw data; queued data is retained", e)
+                    Log.e(TAG, "Raw data retained after processing failed: ${e.javaClass.simpleName}")
                 }
             }
         }
@@ -115,32 +120,30 @@ object DataProcessor {
     }
 
     @Synchronized
-    fun dismissPendingRawData(): Long {
+    fun dismissPendingRawData(throughId: Long): Long {
         val rawBox = ObjectBox.store.boxFor(RawData::class.java)
-        val query = rawBox.query(RawData_.isParsed.equal(false)).build()
-        val items = try {
-            query.find()
-        } finally {
-            query.close()
-        }
-        if (items.isNotEmpty()) {
-            items.forEach { it.isParsed = true }
-            ObjectBox.store.runInTx {
-                rawBox.put(items)
+        var count = 0L
+        ObjectBox.store.runInTx {
+            rawBox.query(RawData_.isParsed.equal(false).and(RawData_.id.lessOrEqual(throughId))).build().use { query ->
+                while (true) {
+                    val items = query.find(0, CHUNK_SIZE)
+                    if (items.isEmpty()) break
+                    items.forEach { it.isParsed = true }
+                    rawBox.put(items)
+                    count += items.size
+                }
             }
         }
         lastObservedMaxRawId = 0L
         lastCompletedScanMaxId = 0L
         pendingRetryRetained.set(false)
         _syncProgress.value = SyncProgress(isRunning = false, total = 0, processed = 0)
-        return items.size.toLong()
+        return count
     }
 
     @Synchronized
-    fun clearFailedRawData(): Long {
-        val rawBox = ObjectBox.store.boxFor(RawData::class.java)
-        val count = rawBox.count()
-        if (count > 0L) rawBox.removeAll()
+    fun clearFailedRawData(throughId: Long): Long {
+        val count = clearConfirmedRaw(ObjectBox.store, throughId)
         lastObservedMaxRawId = 0L
         lastCompletedScanMaxId = 0L
         pendingRetryRetained.set(false)
@@ -154,6 +157,7 @@ object DataProcessor {
     @Synchronized
     fun processPendingData(retryRetained: Boolean) {
         val rawBox = ObjectBox.store.boxFor(RawData::class.java)
+        com.melonhu.indexrecord.plugin.PluginDiscoveryManager.awaitDiscovery()
         val recordBox = ObjectBox.store.boxFor(UniversalRecord::class.java)
 
         val queryBuilder = rawBox.query(
@@ -195,7 +199,7 @@ object DataProcessor {
                 if (chunkMaxId > lastObservedMaxRawId) lastObservedMaxRawId = chunkMaxId
 
                 val parsedItems = processing.parseChunk(chunk, persistence) { raw, e ->
-                    Log.e(TAG, "Failed to process raw ID: ${raw.id}", e)
+                    Log.e(TAG, "Failed to process raw ID ${raw.id} (${e.javaClass.simpleName})")
                 }
                 if (databaseGeneration != startGen) {
                     Log.i(TAG, "Database cleared during parseChunk; aborting stale persist")
@@ -223,7 +227,8 @@ object DataProcessor {
                 retainedOffset += parsedItems.count { !it.result.consumeRaw }
                 parsedItems.filter { !it.result.consumeRaw }.forEach { item ->
                     val raw = chunk.firstOrNull { it.id == item.rawId }
-                    Log.w(TAG, "Retained raw ID ${item.rawId}: ${item.result.javaClass.simpleName}; diagnostics=${item.result.diagnostics.map { "${it.stage}: ${it.message}" }}; url=${raw?.url}")
+                    Log.w(TAG, "Retained raw ID ${item.rawId} (${item.result.javaClass.simpleName}) " +
+                        com.melonhu.indexrecord.diagnostics.DiagnosticsRedaction.url(raw?.url.orEmpty()))
                 }
 
                 processed += chunk.size

@@ -678,4 +678,12 @@
     <string name="fast_image_download">Download to search images by description (~%1$s). Text semantics and OCR work without it.</string>
     <string name="fast_image_required">Download Gemma for image search or select another source such as semantic text.</string>
     <string name="fast_image_queued">Image embeddings queued behind text and OCR</string>
+    <string name="data_missing_base">The preceding backup was not found in the import history. Restore earlier archives in order to recover missing data.</string>
+    <string name="gemma_unsupported">Gemma requires a 64-bit process. Text and OCR search remain available.</string>
+    <string name="filter_empty_hint">Active filters may limit your results</string>
+    <string name="type_feed">Post</string>
+    <string name="type_rating">Review</string>
+    <string name="type_feed_article">Article</string>
+    <string name="sync_commit_failed">Write failed. Saved %1$d. Retry to save the remaining %2$d.</string>
+    <string name="sync_incomplete">Sync incomplete. Unsaved items were kept for retry.</string>
 </resources>

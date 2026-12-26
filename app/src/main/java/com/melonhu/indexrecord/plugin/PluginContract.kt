@@ -479,7 +479,7 @@ data class PluginDiagnosticDto(
 @Keep
 data class PluginItemResultDto(
     val rawId: Long = 0L,
-    val status: String = "SUCCESS", // SUCCESS, PARTIAL, IGNORED, FAILURE
+    val status: String = "", // SUCCESS, PARTIAL, IGNORED, FAILURE
     val reason: String? = null,
     val diagnostics: List<PluginDiagnosticDto> = emptyList(),
     val records: List<PluginRecordDto> = emptyList(),

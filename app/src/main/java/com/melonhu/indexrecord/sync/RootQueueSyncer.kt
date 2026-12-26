@@ -6,6 +6,7 @@ import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.diagnostics.DiagnosticProtocol
 import com.melonhu.indexrecord.logic.DiagnosticsRecorder
 import com.melonhu.indexrecord.plugin.DynamicPlatformRegistry
+import com.melonhu.indexrecord.plugin.InstalledPlugin
 import com.melonhu.indexrecord.plugin.PluginDiscoveryManager
 import com.melonhu.indexrecord.plugin.PluginProtocol
 import io.objectbox.BoxStore
@@ -48,12 +49,24 @@ object RootQueueSyncer {
         Thread(runnable, "root-queue-watchdog").apply { isDaemon = true }
     }
 
+    enum class SyncFailure { COMMIT, TRANSFER }
+
     sealed interface SyncResult {
         data class Success(
             val pulled: Int,
             val deleted: Int,
-            val skippedLocked: Int
-        ) : SyncResult
+            val skippedLocked: Int,
+            val failure: SyncFailure? = null,
+            val uncommitted: Int = 0
+        ) : SyncResult {
+            val incomplete: Boolean get() = failure != null
+
+            fun retryMessage(context: Context): String = if (failure == SyncFailure.COMMIT) {
+                context.getString(com.melonhu.indexrecord.R.string.sync_commit_failed, pulled, uncommitted)
+            } else {
+                context.getString(com.melonhu.indexrecord.R.string.sync_incomplete)
+            }
+        }
 
         data class RootUnavailable(val reason: String) : SyncResult
     }
@@ -111,14 +124,18 @@ object RootQueueSyncer {
         }
     }
 
-    fun collectAuthorizedTargets(context: Context): List<ScanTarget> {
+    internal fun authorizedPlugins(active: List<InstalledPlugin>, onlyPluginId: String?): List<InstalledPlugin> =
+        active.filter {
+            (onlyPluginId == null || it.pluginId == onlyPluginId) &&
+                it.manifest.capabilities.rootPullSupported && it.rootPullAuthorized
+        }
+
+    fun collectAuthorizedTargets(context: Context, onlyPluginId: String? = null): List<ScanTarget> {
         val pm = context.packageManager
         val targets = ArrayList<ScanTarget>()
         val missingUidPkgs = LinkedHashSet<String>()
         val pending = ArrayList<Pair<String, String>>()
-        for (plugin in DynamicPlatformRegistry.current.activePlugins) {
-            if (!plugin.manifest.capabilities.rootPullSupported) continue
-            if (!plugin.rootPullAuthorized) continue
+        for (plugin in authorizedPlugins(DynamicPlatformRegistry.current.activePlugins, onlyPluginId)) {
             for (pkg in plugin.manifest.allTargetPackages()) {
                 if (!PluginProtocol.SAFE_PACKAGE_REGEX.matches(pkg)) continue
                 if (PluginProtocol.isBlockedTargetPackage(pkg)) continue
@@ -142,10 +159,10 @@ object RootQueueSyncer {
         return targets.distinctBy { it.key }
     }
 
-    suspend fun syncAll(context: Context, store: BoxStore): SyncResult {
+    suspend fun syncAll(context: Context, store: BoxStore, onlyPluginId: String? = null): SyncResult {
         val dataRoot = File(context.applicationInfo.dataDir).parentFile
             ?: return SyncResult.RootUnavailable("Missing app data parent directory")
-        val targets = collectAuthorizedTargets(context)
+        val targets = collectAuthorizedTargets(context, onlyPluginId)
         val rawBox = store.boxFor(RawData::class.java)
         return syncTargets(
             dataRootPath = dataRoot.absolutePath,
@@ -177,6 +194,7 @@ object RootQueueSyncer {
                     if (encoded.text.isNotBlank()) {
                         toStore.add(
                             RawData(
+                                eventId = java.util.UUID.randomUUID().toString(),
                                 url = item.meta.url,
                                 json = encoded.text,
                                 hostApp = hostApp,
@@ -379,6 +397,8 @@ object RootQueueSyncer {
         val startMs = System.nanoTime() / 1_000_000L
         var pulled = 0
         var deleted = 0
+        var failure: SyncFailure? = null
+        var uncommitted = 0
         var skippedLocked = 0
 
         try {
@@ -532,14 +552,16 @@ object RootQueueSyncer {
             val committed = ArrayList<QueueEntryRef>()
             val transferMarker = readAsciiLine(input)
             if (transferMarker == "IR_TAR") {
-                val (batchPulled, committedRefs) = consumeTarStream(
+                val transfer = consumeTarStream(
                     input = input,
                     allowedTargetKeys = targetsByKey.keys,
                     logger = logger,
                     onCommitBatch = onCommitBatch
                 )
-                pulled = batchPulled
-                committed.addAll(committedRefs)
+                failure = transfer.failure
+                uncommitted = transfer.uncommitted
+                pulled = transfer.pulled
+                committed.addAll(transfer.committed)
             } else if (transferMarker != "IR_NO_FILES") {
                 throw IOException("Unexpected phase 2 marker: $transferMarker")
             }
@@ -616,11 +638,11 @@ object RootQueueSyncer {
             waitForExit(process)
             val elapsedMs = System.nanoTime() / 1_000_000L - startMs
             logger("Root sync complete: pulled=$pulled deleted=$deleted skippedLocked=$skippedLocked elapsedMs=$elapsedMs", null)
-            return SyncResult.Success(pulled = pulled, deleted = deleted, skippedLocked = skippedLocked)
+            return SyncResult.Success(pulled, deleted, skippedLocked, failure, uncommitted)
         } catch (e: Exception) {
             logger("Root queue sync aborted (timedOut=${timedOut.get()}, stderr=${stderr.text()})", e)
             return if (pulled > 0) {
-                SyncResult.Success(pulled = pulled, deleted = deleted, skippedLocked = skippedLocked)
+                SyncResult.Success(pulled, deleted, skippedLocked, failure ?: SyncFailure.TRANSFER, uncommitted)
             } else {
                 SyncResult.RootUnavailable(e.message ?: "Root queue sync failed")
             }
@@ -632,12 +654,19 @@ object RootQueueSyncer {
         }
     }
 
+    internal data class TransferResult(
+        val pulled: Int,
+        val committed: List<QueueEntryRef>,
+        val failure: SyncFailure?,
+        val uncommitted: Int
+    )
+
     internal fun consumeTarStream(
         input: BufferedInputStream,
         allowedTargetKeys: Set<String>,
         logger: (String, Throwable?) -> Unit = ::defaultLog,
         onCommitBatch: (List<CapturedItem>) -> List<QueueEntryRef>
-    ): Pair<Int, List<QueueEntryRef>> {
+    ): TransferResult {
         val reader = TarStreamReader(input, maxEntryBytes = MAX_BIN_BYTES)
         val committed = ArrayList<QueueEntryRef>()
         val pendingBatch = ArrayList<CapturedItem>(BATCH_SIZE)
@@ -645,6 +674,7 @@ object RootQueueSyncer {
         var pendingMeta: PendingMeta? = null
         var pulled = 0
         var commitFailed = false
+        var received = 0
 
         fun flushBatch() {
             if (pendingBatch.isEmpty()) return
@@ -663,7 +693,6 @@ object RootQueueSyncer {
 
         while (true) {
             val tarEntry = reader.nextEntry() ?: break
-            if (commitFailed) continue
             val parsedPath = parseQueuePath(tarEntry.name, allowedTargetKeys) ?: continue
             if (parsedPath.isMeta) {
                 pendingMeta = if (tarEntry.bytes.size <= MAX_META_BYTES) {
@@ -693,6 +722,9 @@ object RootQueueSyncer {
                 continue
             }
 
+            // Drain and count valid pairs after a failure without acknowledging any more files.
+            received++
+            if (commitFailed) continue
             pendingBatch.add(CapturedItem(meta.pkg, meta.token, metadata, tarEntry.bytes, meta.pluginId))
             pendingPayloadBytes += tarEntry.bytes.size
             if (pendingBatch.size >= BATCH_SIZE || pendingPayloadBytes >= BATCH_FLUSH_BYTES) {
@@ -711,7 +743,12 @@ object RootQueueSyncer {
         if (tarRc != null && tarRc != 0) {
             logger("tar reported concurrent changes (rc=$tarRc); committed=${committed.size}", null)
         }
-        return pulled to committed
+        val failure = when {
+            commitFailed -> SyncFailure.COMMIT
+            tarRc != 0 -> SyncFailure.TRANSFER
+            else -> null
+        }
+        return TransferResult(pulled, committed, failure, received - pulled)
     }
 
     internal fun parseQueuePath(path: String, allowedTargetKeys: Set<String>): ParsedQueuePath? {

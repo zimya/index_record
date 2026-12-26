@@ -48,15 +48,18 @@ object RecordContentPolicy {
         return recordType in primaryTypesByPlatform[platform].orEmpty()
     }
 
-    fun isPrimaryContent(record: UniversalRecord): Boolean {
-        DynamicPlatformRegistry.recordTypeDescriptor(record.platform, record.recordType)?.let {
+    fun isPrimaryContent(record: UniversalRecord): Boolean =
+        isPrimaryContent(record.platform, record.recordType, record.extraMetadata)
+
+    fun isPrimaryContent(platform: String, recordType: String, extraMetadata: String): Boolean {
+        DynamicPlatformRegistry.recordTypeDescriptor(platform, recordType)?.let {
             return it.resolvedRole == RecordRole.PRIMARY
         }
         // Honor self-describing `_std.record_role` persisted by plugins so imported or uninstalled
         // third-party plugin records remain visible on Home even without their manifest cached.
-        if (record.extraMetadata.contains("\"record_role\"")) {
+        if (extraMetadata.contains("\"record_role\"")) {
             val declared = runCatching {
-                com.google.gson.JsonParser.parseString(record.extraMetadata).asJsonObject
+                com.google.gson.JsonParser.parseString(extraMetadata).asJsonObject
                     .getAsJsonObject("_std")
                     ?.get("record_role")
                     ?.takeIf { it.isJsonPrimitive }
@@ -67,7 +70,7 @@ object RecordContentPolicy {
             if (declared == RecordRole.PRIMARY.name) return true
             if (declared == RecordRole.SECONDARY.name) return false
         }
-        return record.recordType in primaryTypesByPlatform[record.platform].orEmpty()
+        return recordType in primaryTypesByPlatform[platform].orEmpty()
     }
 
     /** Returns the platform entry types included in statistics for the current scope setting. */

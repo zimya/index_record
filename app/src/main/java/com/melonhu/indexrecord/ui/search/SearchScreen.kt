@@ -1100,6 +1100,10 @@ private fun ModelDownloadCard(
 ) {
     val context = LocalContext.current
     val dl = state.modelDownloadState
+    if (!dl.supported) {
+        Text(stringResource(R.string.gemma_unsupported))
+        return
+    }
     val downloadedText = Formatter.formatShortFileSize(context, dl.downloadedBytes)
     val totalText = Formatter.formatShortFileSize(context, dl.totalBytes)
 

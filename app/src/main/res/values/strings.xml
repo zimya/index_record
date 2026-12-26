@@ -604,4 +604,8 @@
     <string name="fast_image_download">下载后可用文字搜索图片内容（约 %1$s）。文本语义和 OCR 已可独立使用。</string>
     <string name="fast_image_required">请先下载 Gemma 图片模型，或选择文本语义等其他搜索来源。</string>
     <string name="fast_image_queued">优先处理文本和 OCR，随后生成图片向量</string>
+    <string name="data_missing_base">未找到前一份备份的导入记录。请按顺序导入之前的备份，以补齐数据。</string>
+    <string name="gemma_unsupported">Gemma 需要 64 位进程，仍可使用文字和 OCR 搜索。</string>
+    <string name="sync_commit_failed">写入失败。本次已提交 %1$d 条，另有 %2$d 条未提交，请重试。</string>
+    <string name="sync_incomplete">同步未完成，已保留未提交的数据，请重试。</string>
 </resources>

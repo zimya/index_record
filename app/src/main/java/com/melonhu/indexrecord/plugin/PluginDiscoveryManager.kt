@@ -46,6 +46,7 @@ object PluginDiscoveryManager {
     private val initialized = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val stateLock = Any()
+    private val initialDiscovery = java.util.concurrent.CountDownLatch(1)
 
     @Volatile
     private var appContext: Context? = null
@@ -70,8 +71,22 @@ object PluginDiscoveryManager {
         PluginPreferencesStore.init(app)
         hostSigningCertSha256 = readSigningCertSha256(app.packageManager, app.packageName).orEmpty()
         registerPackageReceiver(app)
-        refreshSync(app)
-        scope.launch { refreshRuntimeStatuses() }
+        scope.launch {
+            try {
+                refreshSync(app)
+            } catch (failure: Exception) {
+                Log.w(TAG, "Initial plugin discovery failed: ${failure.javaClass.simpleName}")
+                return@launch
+            } finally {
+                initialDiscovery.countDown()
+            }
+            refreshRuntimeStatuses()
+        }
+    }
+
+    /** Called by IO or Binder workers before the first request that needs the registry. */
+    internal fun awaitDiscovery() {
+        if (initialized.get()) initialDiscovery.await()
     }
 
     fun refresh() {

@@ -1,12 +1,12 @@
 package com.melonhu.indexrecord.data.repository
 
-import io.objectbox.Box
+import com.melonhu.indexrecord.logic.streamById
+import com.melonhu.indexrecord.data.model.SnapshotStatsEntry
+import kotlinx.coroutines.flow.emitAll
 import io.objectbox.BoxStore
 import io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.async
-import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
-import kotlinx.coroutines.runBlocking
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.DetailRecord
 import com.melonhu.indexrecord.data.model.RecordIdentity
@@ -37,7 +36,6 @@ import com.melonhu.indexrecord.logic.ZhihuQuestionHelpers
 import java.time.ZoneId
 import java.util.concurrent.Callable
 
-private const val STATS_CHUNK_SIZE = 256
 
 internal data class HistoricalRecord(val key: String, val record: DetailRecord, val legacy: Boolean)
 
@@ -59,64 +57,18 @@ internal class RecordHistoryRepository(private val store: BoxStore = ObjectBox.s
         assembleAllHistoricalRecords(snapshots(), indexes())
     }
 
-    /** Stream snapshots and uncovered legacy indexes in bounded chunks without retaining payloads in heap. */
+    /** Each collector owns its cache. Persisted snapshots are append-only, current rows use changeId. */
     fun observeStatsResult(
         zone: ZoneId = ZoneId.systemDefault(),
         weeks: Int = 52,
         weekStart: StatsWeekStart = StatsWeekStart.SUNDAY
-    ): Flow<Result<ComputedStatsBundle>> = observeHistory {
-        val builder = HistoricalStatsBuilder(weeks = weeks, zone = zone, weekStart = weekStart)
-        val snapshotBox = store.boxFor(RecordSnapshot::class.java)
-        val snapshotIds = snapshotBox.query().build().use { it.findIds() }
-
-        if (snapshotIds.size <= STATS_CHUNK_SIZE) {
-            if (snapshotIds.isNotEmpty()) {
-                for (snapshot in snapshotBox.get(snapshotIds)) {
-                    builder.addSnapshot(snapshot)
-                }
-            }
-        } else {
-            val workerCount = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-            runBlocking {
-                val channel = Channel<List<RecordSnapshot>>(capacity = workerCount)
-                val workers = List(workerCount) {
-                    async(Dispatchers.Default) {
-                        val local = HistoricalStatsBuilder(weeks = weeks, zone = zone, weekStart = weekStart)
-                        for (chunk in channel) {
-                            for (snapshot in chunk) {
-                                local.addSnapshot(snapshot)
-                            }
-                        }
-                        local
-                    }
-                }
-                var sendError: Throwable? = null
-                try {
-                    var offset = 0
-                    while (offset < snapshotIds.size) {
-                        val count = minOf(STATS_CHUNK_SIZE, snapshotIds.size - offset)
-                        val slice = snapshotIds.copyOfRange(offset, offset + count)
-                        channel.send(snapshotBox.get(slice))
-                        offset += count
-                    }
-                    channel.close()
-                } catch (t: Throwable) {
-                    sendError = t
-                    channel.close(t)
-                }
-                val partials = workers.map { it.await() }
-                sendError?.let { throw it }
-                for (partial in partials) {
-                    builder.merge(partial)
-                }
-            }
-        }
-
-        val indexBox = store.boxFor(UniversalRecord::class.java)
-        forEachByIdChunks(indexBox) { record ->
-            builder.addLegacyIndexIfUncovered(record)
-        }
-        builder.build()
+    ): Flow<Result<ComputedStatsBundle>> = kotlinx.coroutines.flow.flow {
+        var cache: StatsCache? = null
+        emitAll(observeHistory {
+            val active = cache?.takeIf { it.isCurrent(store) } ?: StatsCache(zone, weeks, weekStart)
+            cache = null // a failed read must never leave a partially accumulated result
+            active.read(store).also { cache = active }
+        })
     }
 
     private fun snapshots() = store.boxFor(RecordSnapshot::class.java).all
@@ -142,6 +94,7 @@ internal class RecordHistoryRepository(private val store: BoxStore = ObjectBox.s
         trySend(Unit)
         awaitClose { captures.cancel(); current.cancel() }
     }.conflate().readHistorySnapshots {
+        com.melonhu.indexrecord.plugin.PluginDiscoveryManager.awaitDiscovery()
         store.callInReadTx(Callable { read() })
     }.flowOn(Dispatchers.IO)
 }
@@ -170,20 +123,58 @@ internal fun assembleAllHistoricalRecords(
     .sortedWith(compareByDescending<HistoricalRecord> { it.record.captureTime }.thenBy { it.key })
     .map { it.record.toEntity() })
 
-private inline fun <T> forEachByIdChunks(
-    box: Box<T>,
-    consumer: (T) -> Unit
-) {
-    val ids = box.query().build().use { it.findIds() }
-    if (ids.isEmpty()) return
-    var offset = 0
-    while (offset < ids.size) {
-        val count = minOf(STATS_CHUNK_SIZE, ids.size - offset)
-        val slice = ids.copyOfRange(offset, offset + count)
-        for (item in box.get(slice)) {
-            consumer(item)
+private class StatsCache(private val zone: ZoneId, private val weeks: Int, private val weekStart: StatsWeekStart) {
+    private val today = java.time.LocalDate.now(zone)
+    private val registry = com.melonhu.indexrecord.plugin.DynamicPlatformRegistry.current
+    private val captures = HistoricalStatsBuilder(weeks, zone, weekStart)
+    private val legacy = HashMap<Long, Pair<RecordIdentity, SnapshotStatsEntry>>()
+    private var lastSnapshot = 0L
+    private var lastChange = 0L
+    private var lastRecord = 0L
+    private var initialized = false
+
+    fun isCurrent(store: BoxStore): Boolean =
+        today == java.time.LocalDate.now(zone) &&
+            registry === com.melonhu.indexrecord.plugin.DynamicPlatformRegistry.current &&
+            (lastSnapshot == 0L || store.boxFor(RecordSnapshot::class.java).contains(lastSnapshot)) &&
+            (lastRecord == 0L || store.boxFor(UniversalRecord::class.java).contains(lastRecord))
+
+    fun read(store: BoxStore): ComputedStatsBundle {
+        store.boxFor(RecordSnapshot::class.java).streamById(RecordSnapshot_.id, { it.id }, lastSnapshot) {
+            captures.addSnapshot(it)
+            lastSnapshot = it.id
         }
-        offset += count
+        val records = store.boxFor(UniversalRecord::class.java)
+        if (initialized) {
+            records.streamById(UniversalRecord_.changeId, { it.changeId }, lastChange, ::update)
+        } else {
+            records.streamById(UniversalRecord_.id, { it.id }, consumer = ::update)
+            initialized = true
+        }
+        // Do not share mutable aggregate maps with previously published UI states.
+        val total = DualStatsAccumulator(weeks, zone, weekStart)
+        captures.mergeInto(total)
+        val iterator = legacy.values.iterator()
+        while (iterator.hasNext()) {
+            val (identity, entry) = iterator.next()
+            if (captures.covers(identity)) iterator.remove()
+            else total.addPrecounted(entry.platform, entry.recordType, entry.sourceApp,
+                entry.captureTime, entry.wordCount, entry.primary)
+        }
+        return total.build()
+    }
+
+    private fun update(record: UniversalRecord) {
+        lastRecord = maxOf(lastRecord, record.id)
+        lastChange = maxOf(lastChange, record.changeId)
+        val identity = record.identity
+        legacy.remove(record.id)
+        if (captures.covers(identity) || com.melonhu.indexrecord.data.model.isAuxiliaryNoSnapshot(record)) return
+        legacy[record.id] = identity to SnapshotStatsEntry(
+            record.platform, record.recordType, record.sourceApp, record.captureTime,
+            WordCountUtils.countWords(record.title, record.content),
+            com.melonhu.indexrecord.presentation.RecordContentPolicy.isPrimaryContent(record)
+        )
     }
 }
 
@@ -204,6 +195,7 @@ private class HistoricalStatsBuilder(weeks: Int, zone: ZoneId, weekStart: StatsW
             recordType = entry.recordType,
             sourceApp = entry.sourceApp,
             captureTime = entry.captureTime,
+            primary = entry.primary,
             wordCount = entry.wordCount
         )
     }
@@ -212,21 +204,12 @@ private class HistoricalStatsBuilder(weeks: Int, zone: ZoneId, weekStart: StatsW
         val contentId = record.identity.contentId
         if (coveredByPlatform[record.platform]?.contains(contentId) == true) return
         if (com.melonhu.indexrecord.data.model.isAuxiliaryNoSnapshot(record)) return
-        accumulator.addPrecounted(
-            platform = record.platform,
-            recordType = record.recordType,
-            sourceApp = record.sourceApp,
-            captureTime = record.captureTime,
-            wordCount = WordCountUtils.countWords(record.title, record.content)
-        )
+        accumulator.add(record)
     }
 
-    fun merge(other: HistoricalStatsBuilder) {
-        accumulator.merge(other.accumulator)
-        for ((platform, ids) in other.coveredByPlatform) {
-            coveredByPlatform.getOrPut(canonicalPlatform(platform)) { HashSet() }.addAll(ids)
-        }
-    }
+    fun mergeInto(target: DualStatsAccumulator) = target.merge(accumulator)
+
+    fun covers(identity: RecordIdentity) = coveredByPlatform[identity.platform]?.contains(identity.contentId) == true
 
     fun build(): ComputedStatsBundle = accumulator.build()
 }

@@ -576,7 +576,8 @@ internal class DualStatsAccumulator(
         recordType: String,
         sourceApp: String?,
         captureTime: Long,
-        wordCount: Long
+        wordCount: Long,
+        primary: Boolean = RecordContentPolicy.isPrimaryContent(platform, recordType)
     ) {
         val rawPkg = StatsCalculator.resolveSourceApp(platform, sourceApp)
         val pkg = pkgCache.getOrPut(rawPkg) { rawPkg }
@@ -585,7 +586,7 @@ internal class DualStatsAccumulator(
         val ym = timeCache.yearMonth
 
         withReplies.add(pkg, date, hour, ym, wordCount)
-        if (RecordContentPolicy.isPrimaryContent(platform, recordType)) {
+        if (primary) {
             primaryOnly.add(pkg, date, hour, ym, wordCount)
         }
     }
@@ -596,6 +597,7 @@ internal class DualStatsAccumulator(
             recordType = record.recordType,
             sourceApp = record.sourceApp,
             captureTime = record.captureTime,
+            primary = RecordContentPolicy.isPrimaryContent(record),
             wordCount = WordCountUtils.countWords(record.title, record.content)
         )
     }

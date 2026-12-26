@@ -35,6 +35,7 @@ private fun homeItemTimeMillis(item: HomeListItem): Long {
 internal fun DateFastScroller(
     items: List<HomeListItem>,
     listState: LazyListState,
+    onSeek: (Float) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
@@ -42,9 +43,10 @@ internal fun DateFastScroller(
     val density = LocalDensity.current
 
     var heightPx by remember { mutableStateOf(1) }
-    var isDragging by remember { mutableStateOf(false) }
+    val seek = androidx.compose.runtime.rememberUpdatedState(onSeek)
+    var isDragging by remember(items.size) { mutableStateOf(false) }
     var dragYPx by remember { mutableStateOf(0f) }
-    var hoverIndex by remember { mutableStateOf(0) }
+    var hoverIndex by remember(items.size) { mutableStateOf(0) }
 
     val currentIndex = listState.firstVisibleItemIndex.coerceIn(0, items.lastIndex)
     val thumbFraction = if (items.size <= 1) 0f else currentIndex.toFloat() / (items.size - 1).toFloat()
@@ -85,7 +87,10 @@ internal fun DateFastScroller(
                             change.consume()
                             scrollToY(change.position.y)
                         },
-                        onDragEnd = { isDragging = false },
+                        onDragEnd = {
+                            isDragging = false
+                            seek.value((dragYPx / heightPx.coerceAtLeast(1)).coerceIn(0f, 1f))
+                        },
                         onDragCancel = { isDragging = false }
                     )
                 }
@@ -115,7 +120,7 @@ internal fun DateFastScroller(
         }
 
         if (isDragging) {
-            val ts = homeItemTimeMillis(items[hoverIndex])
+            val ts = homeItemTimeMillis(items[hoverIndex.coerceIn(items.indices)])
             val label = displayTime(ts, "yyyy年M月d日")
 
             if (label.isNotBlank()) {

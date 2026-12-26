@@ -57,7 +57,18 @@ internal class FastTextEncoder(
     }
 
     suspend fun embedDocuments(inputs: List<DocumentInput>): List<FloatArray?>? = withContext(Dispatchers.Default) {
-        val tokens = inputs.map(tokenizer::document)
+        val tokenizer = tokenizer // fail the session, not every document, if assets cannot open
+        val valid = ArrayList<Int>(inputs.size)
+        val tokens = inputs.mapIndexedNotNull { index, input ->
+            try {
+                tokenizer.document(input).also { valid.add(index) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "BGE tokenization failed for one chunk", e)
+                null
+            }
+        }
         val result = arrayOfNulls<FloatArray>(inputs.size)
         for (indices in bgeBatches(tokens)) {
             val vectors = mutex.withLock {
@@ -85,7 +96,7 @@ internal class FastTextEncoder(
                     }
                 }
             } ?: return@withContext null
-            indices.forEachIndexed { n, i -> result[i] = vectors[n] }
+            indices.forEachIndexed { n, i -> result[valid[i]] = vectors[n] }
         }
         result.asList()
     }

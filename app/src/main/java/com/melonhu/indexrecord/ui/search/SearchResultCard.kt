@@ -74,7 +74,7 @@ internal fun SearchResultCard(
         record.extraMetadata,
         record.captureTime,
         highlightTerms,
-        Locale.getDefault(),
+        androidx.compose.ui.platform.LocalConfiguration.current.locales[0],
         TimeZone.getDefault()
     ) {
         val base = recordListPresentation(record, primaryTerm)

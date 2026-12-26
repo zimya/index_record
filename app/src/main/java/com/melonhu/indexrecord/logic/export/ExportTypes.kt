@@ -37,7 +37,9 @@ internal data class ExportRecord(
     val contentFormat: String,
     val canonicalId: String? = null,
     val rootId: String? = null,
-    val relationKind: String? = null
+    val relationKind: String? = null,
+    val changeId: Long = 0,
+    val modifiedAt: Long = 0
 ) {
     /** 跨设备稳定的内容身份，用于生成可复现的文件名与增量索引键。 */
     val identityKey: String get() = "$platform:$recordType:$platformId"
@@ -62,7 +64,8 @@ internal data class ExportRawData(
     val isParsed: Boolean,
     val pluginId: String? = null,
     val contentType: String? = null,
-    val payloadEncoding: String? = null
+    val payloadEncoding: String? = null,
+    val eventId: String? = null
 )
 
 /** 导出层唯一的数据入口。Android 侧由 ObjectBox 实现，桌面端可由 SQLite 实现。 */
@@ -71,6 +74,9 @@ internal interface ExportSource {
     fun forEachRecord(consumer: (ExportRecord) -> Unit)
     fun forEachSnapshot(consumer: (ExportSnapshot) -> Unit)
     fun forEachRawData(consumer: (ExportRawData) -> Unit)
+    fun forEachChangedRecord(base: BackupCursor?, consumer: (ExportRecord) -> Unit) = forEachRecord(consumer)
+    fun forEachNewSnapshot(after: Long, consumer: (ExportSnapshot) -> Unit) = forEachSnapshot(consumer)
+    fun forEachNewRaw(after: Long, consumer: (ExportRawData) -> Unit) = forEachRawData(consumer)
     fun countRecords(): Long
     fun countSnapshots(): Long = 0L
     fun countRawData(): Long = 0L

@@ -66,12 +66,12 @@ internal class DeferredVisitCorrelator(
     private fun contentPrefixFor(platform: String): String =
         if (platform == "reddit") "reddit-content:" else "visit-content:$platform:"
 
-    fun accept(rawId: Long, records: List<UniversalRecord>, visits: List<DeferredReadVisit>, now: Long) {
+    fun accept(rawId: Long, records: List<UniversalRecord>, visits: List<DeferredReadVisit>, now: Long, eventId: String? = null) {
         prunePendingHistory(history, now)
         val candidates = records.filter { isDeferredCandidate(it) }
         for ((index, record) in candidates.withIndex()) {
             if (!hasCompleteDeferredBody(record) || record.captureTime < now - PENDING_HISTORY_TTL_MILLIS) continue
-            val key = "${contentPrefixFor(record.platform)}$rawId:${record.platformId}:$index"
+            val key = "${contentPrefixFor(record.platform)}${eventId ?: rawId}:${record.platformId}:$index"
             val identity = RecordIdentity.of(record.platform, record.platformId, record.canonicalId)
             if (!history.hasDeferredVisitSource(identity, key) && history.findPending(key) == null) {
                 history.putPending(

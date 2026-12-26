@@ -181,24 +181,26 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         _browseFilter.value = filter
     }
 
+    private val pluginChanges = Dispatchers.IO.limitedParallelism(1)
+
     fun setPluginEnabled(pluginId: String, enabled: Boolean) {
-        PluginDiscoveryManager.setPluginEnabled(pluginId, enabled)
+        viewModelScope.launch(pluginChanges) { PluginDiscoveryManager.setPluginEnabled(pluginId, enabled) }
     }
 
     fun confirmPluginTrust(pluginId: String, allowRootPull: Boolean) {
-        PluginDiscoveryManager.confirmPluginTrust(pluginId, allowRootPull)
+        viewModelScope.launch(pluginChanges) { PluginDiscoveryManager.confirmPluginTrust(pluginId, allowRootPull) }
     }
 
     fun setRootPullAuthorized(pluginId: String, authorized: Boolean) {
-        PluginDiscoveryManager.setRootPullAuthorized(pluginId, authorized)
+        viewModelScope.launch(pluginChanges) { PluginDiscoveryManager.setRootPullAuthorized(pluginId, authorized) }
     }
 
     fun setPluginSetting(pluginId: String, key: String, value: String) {
-        PluginDiscoveryManager.setPluginSetting(pluginId, key, value)
+        viewModelScope.launch(pluginChanges) { PluginDiscoveryManager.setPluginSetting(pluginId, key, value) }
     }
 
     fun resetCircuitBreaker(pluginId: String) {
-        PluginDiscoveryManager.resetCircuitBreaker(pluginId)
+        viewModelScope.launch(pluginChanges) { PluginDiscoveryManager.resetCircuitBreaker(pluginId) }
     }
 
     fun syncSinglePlugin(plugin: InstalledPlugin) {
@@ -206,10 +208,12 @@ class PluginManagerViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch(Dispatchers.IO) {
             val targets = plugin.manifest.allTargetPackages()
             if (RecordSettings.rootModeEnabled.value && plugin.rootPullAuthorized && plugin.manifest.capabilities.rootPullSupported) {
-                val rootResult = RootQueueSyncer.syncAll(app, ObjectBox.store)
+                val rootResult = RootQueueSyncer.syncAll(app, ObjectBox.store, onlyPluginId = plugin.pluginId)
                 DataProcessor.requestProcessing(retryRetained = true)
                 _message.value = when (rootResult) {
-                    is RootQueueSyncer.SyncResult.Success ->
+                    is RootQueueSyncer.SyncResult.Success -> if (rootResult.incomplete) {
+                        "「${plugin.manifest.name}」${rootResult.retryMessage(app)}"
+                    } else
                         "已完成「${plugin.manifest.name}」Root 同步（拉取 ${rootResult.pulled} 条）"
                     is RootQueueSyncer.SyncResult.RootUnavailable -> {
                         if (targets.isNotEmpty()) HomeSyncCoordinator(app, viewModelScope).sendSyncBroadcast(targets)

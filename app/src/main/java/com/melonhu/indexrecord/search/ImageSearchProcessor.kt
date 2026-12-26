@@ -1,5 +1,6 @@
 package com.melonhu.indexrecord.search
 
+import com.melonhu.indexrecord.diagnostics.DiagnosticsRedaction
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -114,14 +115,14 @@ internal class ImageSearchProcessor(
                 val request = Request.Builder().url(cleanUrl).get().build()
                 httpClient.newCall(request).execute().use { response ->
                     if (!response.isSuccessful) {
-                        Log.w(TAG, "Image download HTTP ${response.code} (attempt $attempt) for $cleanUrl")
+                        Log.w(TAG, "Image download HTTP ${response.code} (attempt $attempt) for ${DiagnosticsRedaction.url(cleanUrl)}")
                         shouldRetry = response.code == 429 || response.code >= 500
                         if (!shouldRetry) return@withContext null
                     } else {
                         val body = response.body ?: return@withContext null
                         val contentLength = body.contentLength()
                         if (contentLength > MAX_DOWNLOAD_BYTES) {
-                            Log.w(TAG, "Image too large ($contentLength bytes) for $cleanUrl")
+                            Log.w(TAG, "Image too large ($contentLength bytes) for ${DiagnosticsRedaction.url(cleanUrl)}")
                             return@withContext null
                         }
                         body.byteStream().use { input ->
@@ -155,11 +156,11 @@ internal class ImageSearchProcessor(
             } catch (e: IOException) {
                 runCatching { tmp.delete() }
                 shouldRetry = attempt < MAX_DOWNLOAD_ATTEMPTS
-                Log.w(TAG, "Failed to download image (attempt $attempt): $cleanUrl", e)
+                Log.w(TAG, "Failed to download image (attempt $attempt): ${DiagnosticsRedaction.url(cleanUrl)}")
                 if (!shouldRetry) return@withContext null
             } catch (t: Throwable) {
                 runCatching { tmp.delete() }
-                Log.w(TAG, "Failed to download image: $cleanUrl", t)
+                Log.w(TAG, "Failed to download image: ${DiagnosticsRedaction.url(cleanUrl)}")
                 return@withContext null
             }
             if (shouldRetry && attempt < MAX_DOWNLOAD_ATTEMPTS) {

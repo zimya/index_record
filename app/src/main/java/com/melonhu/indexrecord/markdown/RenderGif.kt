@@ -1,5 +1,6 @@
 package com.melonhu.indexrecord.markdown
 
+import com.melonhu.indexrecord.diagnostics.DiagnosticsRedaction
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -81,11 +82,11 @@ internal fun RenderGif(url: String, onLinkClick: (String) -> Unit) {
                 }
 
                 override fun onRenderedFirstFrame() {
-                    if (BuildConfig.DEBUG) Log.d("RecordGif", "Rendered first frame: $url")
+                    if (BuildConfig.DEBUG) Log.d("RecordGif", "Rendered first frame: ${DiagnosticsRedaction.url(url)}")
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
-                    Log.w("RecordGif", "GIF playback failed (${error.errorCodeName}): $url", error)
+                    Log.w("RecordGif", "GIF playback failed (${error.errorCodeName}): ${DiagnosticsRedaction.url(url)}")
                     failed = true
                     loading = false
                     player.pause()

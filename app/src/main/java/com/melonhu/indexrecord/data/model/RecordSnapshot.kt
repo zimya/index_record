@@ -56,12 +56,32 @@ internal fun encodeSnapshotRecord(record: UniversalRecord): String = JsonObject(
 
 internal fun RecordSnapshot.toRecord(): UniversalRecord = decodeSnapshotRecord(recordJson)
 
+// Gson's asString/asLong/asBoolean also coerce other JSON types. A malformed
+// snapshot must fail before import, including values the streaming stats reader rejects.
+internal fun JsonObject.requiredText(key: String): String {
+    val value = get(key)
+    require(value != null && value.isJsonPrimitive && value.asJsonPrimitive.isString) { "Invalid string field $key" }
+    return value.asString
+}
+
+internal fun JsonObject.requiredLong(key: String): Long {
+    val value = get(key)
+    require(value != null && value.isJsonPrimitive && value.asJsonPrimitive.isNumber) { "Invalid number field $key" }
+    return value.asString.toLong()
+}
+
+internal fun JsonObject.requiredBoolean(key: String): Boolean {
+    val value = get(key)
+    require(value != null && value.isJsonPrimitive && value.asJsonPrimitive.isBoolean) { "Invalid boolean field $key" }
+    return value.asBoolean
+}
+
 internal fun decodeSnapshotRecord(recordJson: String): UniversalRecord {
     val json = JsonParser.parseString(recordJson).asJsonObject
-    require(json.get("version")?.asInt == 1) { "Unsupported record snapshot version" }
-    fun text(name: String): String = json.get(name).asString
+    require(json.requiredLong("version") == 1L) { "Unsupported record snapshot version" }
+    fun text(name: String): String = json.requiredText(name)
     fun optText(name: String): String? =
-        json.get(name)?.takeUnless { it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+        json.get(name)?.takeUnless { it.isJsonNull }?.let { text(name) }?.takeIf { it.isNotBlank() }
     val extraMetadata = text("extraMetadata")
     var canonicalId = optText("canonicalId")
     var rootId = optText("rootId")
@@ -77,13 +97,14 @@ internal fun decodeSnapshotRecord(recordJson: String): UniversalRecord {
         }
     }
     return UniversalRecord(
-        id = json.get("id").asLong,
+        id = json.requiredLong("id"),
+        modifiedAt = json.get("modifiedAt")?.let { json.requiredLong("modifiedAt") }?.also { require(it in 0 until Long.MAX_VALUE) } ?: 0,
         platform = text("platform"), recordType = text("recordType"),
-        sourceApp = json.get("sourceApp")?.takeUnless { it.isJsonNull }?.asString,
+        sourceApp = json.get("sourceApp")?.takeUnless { it.isJsonNull }?.let { text("sourceApp") },
         platformId = text("platformId"), title = text("title"), content = text("content"),
         authorId = text("authorId"), authorName = text("authorName"), authorAvatar = text("authorAvatar"),
         sourceUrl = text("sourceUrl"), parentId = text("parentId"),
-        publishTime = json.get("publishTime").asLong, captureTime = json.get("captureTime").asLong,
+        publishTime = json.requiredLong("publishTime"), captureTime = json.requiredLong("captureTime"),
         extraMetadata = extraMetadata, contentFormat = text("contentFormat"),
         canonicalId = canonicalId, rootId = rootId, relationKind = relationKind
     )
@@ -137,7 +158,8 @@ internal data class SnapshotStatsEntry(
     val recordType: String,
     val sourceApp: String?,
     val captureTime: Long,
-    val wordCount: Long
+    val wordCount: Long,
+    val primary: Boolean = false
 )
 
 /**
@@ -182,7 +204,7 @@ internal fun decodeSnapshotStatsEntry(recordJson: String): SnapshotStatsEntry? {
                 "authorId" -> if (needsAuxiliaryFields()) authorId = reader.nextString() else reader.skipValue()
                 "authorName" -> if (needsAuxiliaryFields()) authorName = reader.nextString() else reader.skipValue()
                 "sourceUrl" -> if (needsAuxiliaryFields()) sourceUrl = reader.nextString() else reader.skipValue()
-                "extraMetadata" -> if (needsAuxiliaryFields()) extraMetadata = reader.nextString() else reader.skipValue()
+                "extraMetadata" -> if (needsAuxiliaryFields() || recordJson.contains("record_role")) extraMetadata = reader.nextString() else reader.skipValue()
                 else -> reader.skipValue()
             }
         }
@@ -214,6 +236,9 @@ internal fun decodeSnapshotStatsEntry(recordJson: String): SnapshotStatsEntry? {
         recordType = resolvedRecordType,
         sourceApp = sourceApp,
         captureTime = resolvedCaptureTime,
+        primary = com.melonhu.indexrecord.presentation.RecordContentPolicy.isPrimaryContent(
+            resolvedPlatform, resolvedRecordType, extraMetadata.orEmpty()
+        ),
         wordCount = WordCountUtils.countWords(resolvedTitle, resolvedContent)
     )
 }

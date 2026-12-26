@@ -11,11 +11,12 @@ internal const val OBJECTBOX_STREAM_CHUNK_SIZE = 500L
 internal inline fun <T> Box<T>.streamById(
     idProp: Property<T>,
     crossinline idOf: (T) -> Long,
+    after: Long = 0,
     crossinline consumer: (T) -> Unit
 ) {
     val query = query().greater(idProp, 0L).order(idProp).build()
     try {
-        var lastId = 0L
+        var lastId = after
         while (true) {
             query.setParameter(idProp, lastId)
             val chunk = query.find(0L, OBJECTBOX_STREAM_CHUNK_SIZE)

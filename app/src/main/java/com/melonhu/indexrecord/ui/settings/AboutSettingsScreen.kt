@@ -73,6 +73,7 @@ internal fun AboutSettingsScreen(
     val uriHandler = LocalUriHandler.current
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
+    val resources = androidx.compose.ui.platform.LocalResources.current
 
     val githubUrl = stringResource(R.string.about_github_url)
     val telegramUrl = stringResource(R.string.about_telegram_url)
@@ -82,13 +83,13 @@ internal fun AboutSettingsScreen(
             uriHandler.openUri(url)
         } catch (_: Exception) {
             clipboardManager.setText(AnnotatedString(url))
-            Toast.makeText(context, context.getString(R.string.about_link_copied), Toast.LENGTH_SHORT).show()
+            Toast.makeText(context, resources.getString(R.string.about_link_copied), Toast.LENGTH_SHORT).show()
         }
     }
 
     val copyUrl: (String) -> Unit = { url ->
         clipboardManager.setText(AnnotatedString(url))
-        Toast.makeText(context, context.getString(R.string.about_link_copied), Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, resources.getString(R.string.about_link_copied), Toast.LENGTH_SHORT).show()
     }
 
     BackHandler(enabled = showLicensesPage) {

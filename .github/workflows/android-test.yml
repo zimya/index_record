@@ -31,8 +31,11 @@ jobs:
             - name: Grant execute permission for gradlew
               run: chmod +x ./gradlew
 
+            - name: Install Android build dependencies
+              run: sdkmanager "platforms;android-36" "ndk;28.2.13676358" "cmake;3.22.1"
+
             - name: Run all unit tests (Debug and Release)
-              run: ./gradlew test --continue --stacktrace
+              run: ./gradlew clean test :app:lintDebug :app:assembleDebug :app:assembleRelease --continue --stacktrace
 
             - name: Upload unit test reports
               if: ${{ always() }}

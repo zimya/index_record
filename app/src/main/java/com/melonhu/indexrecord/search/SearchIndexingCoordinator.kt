@@ -31,6 +31,12 @@ import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
+// ObjectBox maps absent primitive columns to zero when reading an entity, but
+// its index distinguishes an absent value from an explicitly written zero.
+internal fun legacyIndexRows(before: Long) = UniversalRecord_.id.less(before).and(
+    UniversalRecord_.changeId.isNull().or(UniversalRecord_.changeId.equal(0L))
+)
+
 // Keep the two high-volume queues moving when Gemma also needs the CPU.
 // A GPU backend can process visual embeddings concurrently.
 internal fun deferCpuVision(
@@ -42,8 +48,14 @@ internal fun deferCpuVision(
 ) = mode.isFast && (textRunning || downloadRunning) &&
     (backendMode == SemanticBackendMode.CPU_ONLY || activeBackend == EmbeddingModelManager.BACKEND_CPU)
 
+// A visual worker may need to download an evicted file even after OCR has finished.
+internal fun IndexingCounts.needsImageAccess(visionEnabled: Boolean): Boolean =
+    pendingDownload > 0 || pendingOcr > 0 || (visionEnabled && pendingImageVec > 0)
+
 internal data class SearchIndexingState(
     val textMode: TextIndexMode = TextIndexMode.QUALITY,
+    val contentVersion: Long = 0,
+    val vectorAvailable: Boolean = true,
     val isPaused: Boolean = false,
     val autoIndexMode: SemanticAutoIndexMode = SemanticAutoIndexMode.OFF,
     val isCharging: Boolean = false,
@@ -88,7 +100,7 @@ internal data class SearchIndexingState(
     val isModelReady: Boolean
         get() = modelDownloadState.status == ModelDownloadStatus.READY
 
-    val isTextModelReady: Boolean get() = textMode.isFast || isModelReady
+    val isTextModelReady: Boolean get() = vectorAvailable && (textMode.isFast || isModelReady)
 
     val isModelDownloading: Boolean
         get() = modelDownloadState.status == ModelDownloadStatus.DOWNLOADING ||
@@ -193,6 +205,7 @@ internal class SearchIndexingCoordinator(
     internal val vectorWriter = SearchVectorWriter(
         ftsStore, vectorStore, File(context.filesDir, VectorIndexStore.FAST_INDEX_FILENAME)
     )
+    private val contentVersion = java.util.concurrent.atomic.AtomicLong()
     private val progressUpdates = Channel<Unit>(Channel.CONFLATED)
     private val ocrSemaphore = Semaphore(OCR_CONCURRENCY)
 
@@ -200,6 +213,7 @@ internal class SearchIndexingCoordinator(
         refreshCounts()
         scope.launch {
             for (signal in progressUpdates) {
+                flushPendingOcr()
                 refreshCounts()
                 delay(350)
             }
@@ -310,7 +324,7 @@ internal class SearchIndexingCoordinator(
     }
 
     private fun canRunSemanticIndexing(): Boolean {
-        if (_isPaused.value || (!textMode.isFast && !gemmaReady)) return false
+        if (!UsearchNative.available || _isPaused.value || (!textMode.isFast && !gemmaReady)) return false
         return autoIndexModeFlow.value.allowsAutoIndexing(isChargingFlow.value) ||
             _manualSemanticIndexing.value
     }
@@ -329,6 +343,10 @@ internal class SearchIndexingCoordinator(
         if (canRunImageDownloadAndOcr()) {
             downloadWakeChannel.trySend(Unit)
         }
+    }
+
+    fun scheduleBackfill() {
+        backfillChannel.trySend(Unit)
     }
 
     fun start() {
@@ -364,7 +382,7 @@ internal class SearchIndexingCoordinator(
             _manualSemanticIndexing.value = true
         }
         if (!imageAutoIndexModeFlow.value.allowsAutoIndexing(isWifiConnectedFlow.value) &&
-            (counts.pendingDownload > 0 || counts.pendingOcr > 0)
+            counts.needsImageAccess(visionEnabled = gemmaReady)
         ) {
             _manualImageIndexing.value = true
         }
@@ -414,30 +432,60 @@ internal class SearchIndexingCoordinator(
         }
     }
 
+    @Synchronized
     fun clearAllIndexes() {
-        _isPaused.value = true
+        // Called on the database worker after commit. Do not let a later import overtake the clear.
         _manualSemanticIndexing.value = false
         _manualImageIndexing.value = false
-        scope.launch {
-            vectorWriter.clear()
-            imageProcessor.clearCache()
-            _isPaused.value = false
-            refreshCounts()
+        vectorWriter.clear()
+        imageProcessor.clearCache()
+        contentVersion.incrementAndGet()
+        refreshCounts()
+        backfillChannel.trySend(Unit)
+    }
+
+    fun onRecordsPersisted(records: List<UniversalRecord>) {
+        if (records.isEmpty()) return
+        // The stored changeId is the durable queue. Notifications can be lost or reordered.
+        try {
+            if (indexChangePage()) backfillChannel.trySend(Unit)
+        } catch (failure: Exception) {
+            backfillChannel.trySend(Unit)
+            throw failure
         }
     }
 
-    /**
-     * Lightweight incremental write on the caller's ingestion path:
-     * writes FTS5 inverted index immediately and wakes async vector/download+OCR workers.
-     */
-    fun onRecordsPersisted(records: List<UniversalRecord>) {
-        if (records.isEmpty()) return
-        val inputs = records.mapNotNull { record ->
-            if (record.id <= 0L) return@mapNotNull null
-            toTextInput(record)
-        }
-        if (inputs.isEmpty()) return
-        vectorWriter.upsertRecords(inputs)
+    @Synchronized
+    private fun indexChangePage(): Boolean {
+        val after = ftsStore.watermark("recordChanges")
+        val records = store.boxFor(UniversalRecord::class.java)
+            .query(UniversalRecord_.changeId.greater(after)).order(UniversalRecord_.changeId)
+            .build().use { it.find(0L, BACKFILL_CHUNK_SIZE.toLong()) }
+        if (records.isEmpty()) return false
+        publish(records)
+        ftsStore.acknowledge("recordChanges", records.last().changeId)
+        return records.size == BACKFILL_CHUNK_SIZE
+    }
+
+    // One resumable pass upgrades existing rows (including stale OCR URLs). All subsequent
+    // mutations use the indexed change cursor. No full ID set or body scan on resume.
+    @Synchronized
+    private fun indexLegacyPage(): Boolean {
+        val before = ftsStore.watermark("legacyBefore")
+        if (before == -1L) return false
+        val bound = if (before == 0L) Long.MAX_VALUE else before
+        val records = store.boxFor(UniversalRecord::class.java)
+            .query(legacyIndexRows(bound))
+            .orderDesc(UniversalRecord_.id).build().use { it.find(0L, BACKFILL_CHUNK_SIZE.toLong()) }
+        if (records.isNotEmpty()) publish(records)
+        val more = records.size == BACKFILL_CHUNK_SIZE
+        ftsStore.acknowledge("legacyBefore", if (more) records.last().id else -1L)
+        return more
+    }
+
+    private fun publish(records: List<UniversalRecord>) {
+        vectorWriter.upsertRecords(records.map(::toTextInput))
+        contentVersion.incrementAndGet()
         progressUpdates.trySend(Unit)
         wakeWorkersIfAllowed()
     }
@@ -485,27 +533,12 @@ internal class SearchIndexingCoordinator(
                 ftsStore.updateRecordMetadataBatch(updates)
             }
 
-            // On resume most records already have FTS rows. Compare ids before
-            // materializing full bodies and metadata from ObjectBox.
-            val existingIds = ftsStore.getAllIndexedRecordIds()
-            val ids = recordBox.query().orderDesc(UniversalRecord_.id).build().use { it.findIds() }
-            val missing = ids.asSequence().filterNot { it in existingIds }
-            for (batch in missing.chunked(BACKFILL_CHUNK_SIZE)) {
+            do {
                 awaitIfPaused()
-                vectorWriter.upsertRecords(recordBox.get(batch).map(::toTextInput))
-                progressUpdates.trySend(Unit)
-                wakeWorkersIfAllowed()
-            }
-
-            val specialIds = recordBox.query(
-                UniversalRecord_.recordType.equal("question")
-                    .or(UniversalRecord_.recordType.equal("subject"))
-            ).build().use { it.findIds() }
-            for (batch in specialIds.asSequence().filter { it in existingIds }.chunked(BACKFILL_CHUNK_SIZE)) {
+            } while (indexChangePage())
+            do {
                 awaitIfPaused()
-                vectorWriter.upsertRecords(recordBox.get(batch).map(::toTextInput))
-                wakeWorkersIfAllowed()
-            }
+            } while (indexLegacyPage())
 
             if (!ftsStore.isTextChunkMigrationDone()) {
                 migrateLegacyLongTextRecords(recordBox)
@@ -546,9 +579,13 @@ internal class SearchIndexingCoordinator(
     }
 
     private fun finishManualIfDrained() {
-        if (!_manualSemanticIndexing.value || isBackfillingFlag.get()) return
+        if (isBackfillingFlag.get()) return
         val remaining = ftsStore.getIndexingCounts(textMode)
-        if (remaining.pendingText == 0 && (!gemmaReady || remaining.pendingImageVec == 0)) {
+        val visionEnabled = gemmaReady && canRunSemanticIndexing()
+        if (!remaining.needsImageAccess(visionEnabled)) {
+            _manualImageIndexing.value = false
+        }
+        if (remaining.pendingText == 0 && (!visionEnabled || remaining.pendingImageVec == 0)) {
             _manualSemanticIndexing.value = false
         }
     }
@@ -730,12 +767,8 @@ internal class SearchIndexingCoordinator(
                         if (!canRunImageDownloadAndOcr()) return@withImage
                         imageProcessor.extractOcrText(file)
                     }
-                    for (task in ocrTasks) {
-                        ftsStore.markImageOcrResult(
-                            task.imageId, task.recordId, text,
-                            if (text == null) IndexStatus.FAILED else IndexStatus.DONE
-                        )
-                    }
+                    val status = if (text == null) IndexStatus.FAILED else IndexStatus.DONE
+                    ftsStore.commitOcr(ocrTasks.map { OcrUpdate(it.imageId, it.recordId, text, status) }, deferRefresh = true)
                     progressUpdates.trySend(Unit)
                 }
             }
@@ -746,15 +779,16 @@ internal class SearchIndexingCoordinator(
             }
         } finally {
             isDownloadRunningFlag.set(false)
+            flushPendingOcr()
             wakeVisionIfAllowed()
             flushVectorsIfIdle()
-            val counts = ftsStore.getIndexingCounts(textMode)
-            if (_manualImageIndexing.value && counts.pendingDownload == 0 && counts.pendingOcr == 0) {
-                _manualImageIndexing.value = false
-            }
             finishManualIfDrained()
             refreshCounts()
         }
+    }
+
+    private fun flushPendingOcr() {
+        if (ftsStore.flushOcr() > 0) contentVersion.incrementAndGet()
     }
 
     @Synchronized
@@ -766,6 +800,8 @@ internal class SearchIndexingCoordinator(
         _state.update {
             it.copy(
                 textMode = mode,
+                contentVersion = contentVersion.get(),
+                vectorAvailable = UsearchNative.available,
                 isPaused = _isPaused.value,
                 autoIndexMode = autoIndexModeFlow.value,
                 isCharging = isChargingFlow.value,

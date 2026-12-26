@@ -17,12 +17,10 @@ import com.melonhu.indexrecord.viewmodel.HomeViewModel
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
-    val records by viewModel.recordsFlow.collectAsState()
+    val page by viewModel.homePage.collectAsState()
     val isInitialLoaded by viewModel.isInitialLoaded.collectAsState()
     val filter by viewModel.filter.collectAsState()
-    val availablePlatforms by viewModel.availablePlatformsFlow.collectAsState(initial = emptyList())
-    val availableTypes by viewModel.availableTypesFlow.collectAsState(initial = emptyList())
-    val rawPendingCount by viewModel.rawPendingCountFlow.collectAsState(initial = 0L)
+    val pending by viewModel.rawPending.collectAsState(initial = com.melonhu.indexrecord.data.repository.HomeRecordRepository.Pending(0, 0))
     val syncProgress by viewModel.syncProgress.collectAsState()
 
     val navigation: DetailNavigationViewModel = viewModel(key = "home_detail_nav")
@@ -31,20 +29,23 @@ fun HomeScreen(viewModel: HomeViewModel = viewModel()) {
 
     DetailOverlayHost(navigation = navigation) {
         PullToRefreshListScreen(
-            records = records,
+            page = page,
+            loadMore = viewModel::loadMore,
             recordsLoaded = isInitialLoaded,
             filter = filter,
             onRefresh = { viewModel.refreshData() },
             onOpenFilter = { showFilterSheet = true },
             listState = homeListState,
-            rawPendingCount = rawPendingCount,
+            rawPendingCount = pending.count,
             syncProgress = syncProgress,
-            onDismissPending = viewModel::dismissPendingRawData,
+            onDismissPending = { viewModel.dismissPendingRawData(pending.throughId) },
             onItemClick = { navigation.push(it) }
         )
     }
 
     if (showFilterSheet) {
+        val availablePlatforms by viewModel.availablePlatformsFlow.collectAsState(initial = emptyList())
+        val availableTypes by viewModel.availableTypesFlow.collectAsState(initial = emptyList())
         FilterBottomSheet(
             filter = filter,
             availablePlatforms = availablePlatforms,

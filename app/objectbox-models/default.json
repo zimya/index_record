@@ -5,7 +5,7 @@
   "entities": [
     {
       "id": "2:4131280258147828829",
-      "lastPropertyId": "9:5385943467025294335",
+      "lastPropertyId": "10:4944824436137364058",
       "name": "RawData",
       "properties": [
         {
@@ -53,13 +53,18 @@
           "id": "9:5385943467025294335",
           "name": "payloadEncoding",
           "type": 9
+        },
+        {
+          "id": "10:4944824436137364058",
+          "name": "eventId",
+          "type": 9
         }
       ],
       "relations": []
     },
     {
       "id": "3:367225781728979501",
-      "lastPropertyId": "19:5950490055834627121",
+      "lastPropertyId": "21:7856124865834885875",
       "name": "UniversalRecord",
       "properties": [
         {
@@ -124,7 +129,9 @@
         {
           "id": "11:3353160086025737011",
           "name": "parentId",
-          "type": 9
+          "indexId": "17:4218017535798247775",
+          "type": 9,
+          "flags": 2048
         },
         {
           "id": "12:2030312944158732088",
@@ -134,7 +141,9 @@
         {
           "id": "13:4401967993198705173",
           "name": "captureTime",
-          "type": 6
+          "indexId": "18:7882550724431027526",
+          "type": 6,
+          "flags": 8
         },
         {
           "id": "14:2996248193774028585",
@@ -171,6 +180,18 @@
           "id": "19:5950490055834627121",
           "name": "relationKind",
           "type": 9
+        },
+        {
+          "id": "20:2944870547162913067",
+          "name": "changeId",
+          "indexId": "19:2376572623364189074",
+          "type": 6,
+          "flags": 8
+        },
+        {
+          "id": "21:7856124865834885875",
+          "name": "modifiedAt",
+          "type": 6
         }
       ],
       "relations": []
@@ -315,7 +336,7 @@
     }
   ],
   "lastEntityId": "7:1374177952352717867",
-  "lastIndexId": "16:6323328226382882197",
+  "lastIndexId": "19:2376572623364189074",
   "lastRelationId": "0:0",
   "lastSequenceId": "0:0",
   "modelVersion": 5,

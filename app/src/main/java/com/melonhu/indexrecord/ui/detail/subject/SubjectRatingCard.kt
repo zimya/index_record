@@ -76,7 +76,7 @@ internal fun SubjectRatingCard(subject: CollectionDetailMetadata, isDark: Boolea
                                 val countText = if (isChineseLocale()) {
                                     if (ratingCount >= 10000) {
                                         String.format(
-                                            Locale.getDefault(),
+                                            androidx.compose.ui.platform.LocalConfiguration.current.locales[0],
                                             "%.1f%s人评价",
                                             ratingCount / 10000f,
                                             if (isTraditionalChinese()) "萬" else "万"

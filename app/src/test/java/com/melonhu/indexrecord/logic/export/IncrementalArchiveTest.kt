@@ -241,4 +241,34 @@ class IncrementalArchiveTest {
         assertEquals(0 to 4, events.first())
         assertEquals(4 to 4, events.last())
     }
+
+    @Test
+    fun manualExportsAndCancelledSavesNeverMoveTheAutomaticChain() {
+        val dir = Files.createTempDirectory("backup-chains").toFile()
+        try {
+            val automatic = BackupCursorStore.forChain(dir, automatic = true)
+            val manual = BackupCursorStore.forChain(dir, automatic = false)
+            val data = source()
+            val writer = IncrementalArchiveWriter(data)
+            val full = File(dir, "auto.zip")
+            val first = writer.write(full.outputStream(), null, false, "1", 1, baseNow)
+            val committed = File(dir, "full_${first.cursor.archiveId}.zip")
+            assertTrue(full.renameTo(committed))
+            automatic.save(first.cursor)
+            assertNull(manual.load())
+            data.records += testRecord(id = 3, platformId = "old", captureTime = 1)
+            val elsewhere = writer.write(File(dir, "manual.zip").outputStream(), manual.load(), false, "1", 1)
+            assertFalse(elsewhere.incremental)
+            manual.save(elsewhere.cursor)
+            val next = File(dir, "second.zip")
+            val delta = writer.write(next.outputStream(), automatic.automaticBase(dir), false, "1", 1)
+            assertEquals(1, delta.recordsWritten)
+            assertEquals(first.cursor.archiveId, readArchive(next).manifest.get("previousArchiveId").asString)
+            // Cancelled before committing the staged delta.
+            assertEquals(first.cursor, automatic.load())
+            assertEquals(elsewhere.cursor, manual.load())
+            assertTrue(committed.delete())
+            assertNull(automatic.automaticBase(dir))
+        } finally { dir.deleteRecursively() }
+    }
 }

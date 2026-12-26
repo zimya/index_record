@@ -7,6 +7,7 @@ internal class BgeTokenizer(private val vocab: Map<String, Int>) {
     private val single = IntArray(65536) { UNK }.apply {
         vocab.forEach { (word, id) -> if (word.length == 1) this[word[0].code] = id }
     }
+    private val maxPieceLength = vocab.keys.maxOf { it.length }
     private val instruction = tokens("为这个句子生成表示以用于检索相关文章：")
 
     fun query(text: String) = wrap(instruction, tokens(text.trim().take(300)))
@@ -31,8 +32,13 @@ internal class BgeTokenizer(private val vocab: Map<String, Int>) {
     }
 
     internal fun tokens(text: String): IntArray {
-        val ids = IntArray(text.length)
+        var ids = IntArray(text.length)
         var count = 0
+        // NFD can expand one UTF-16 unit into multiple WordPieces.
+        fun add(id: Int) {
+            if (count == ids.size) ids = ids.copyOf(maxOf(8, count * 2))
+            ids[count++] = id
+        }
         val word = StringBuilder()
         fun finishWord() {
             if (word.isEmpty()) return
@@ -40,24 +46,25 @@ internal class BgeTokenizer(private val vocab: Map<String, Int>) {
             val token = word.toString()
             word.setLength(0)
             if (token.codePointCount(0, token.length) > 100) {
-                ids[count++] = UNK
+                add(UNK)
                 return
             }
             var pos = 0
             while (pos < token.length) {
-                var end = token.length
+                var end = minOf(token.length, pos + maxPieceLength)
+                if (end < token.length && token[end].isLowSurrogate()) end--
                 while (end > pos) {
                     val part = if (pos == 0) token.substring(0, end) else "##" + token.substring(pos, end)
                     val id = vocab[part]
                     if (id != null) {
-                        ids[count++] = id
+                        add(id)
                         break
                     }
                     end -= Character.charCount(token.codePointBefore(end))
                 }
                 if (pos == end) {
                     count = start
-                    ids[count++] = UNK
+                    add(UNK)
                     return
                 }
                 pos = end
@@ -72,7 +79,7 @@ internal class BgeTokenizer(private val vocab: Map<String, Int>) {
                     cp in 0x20000..0x2A6DF || cp in 0x2A700..0x2EBEF || cp in 0x2F800..0x2FA1F ||
                     isPunctuation(cp) || isVocabSymbol(cp) -> {
                     finishWord()
-                    ids[count++] = if (cp < single.size) single[cp] else vocab[String(Character.toChars(cp))] ?: UNK
+                    add(if (cp < single.size) single[cp] else vocab[String(Character.toChars(cp))] ?: UNK)
                 }
                 Character.isWhitespace(cp) || Character.isSpaceChar(cp) -> finishWord()
                 cp == 0xFFFD || Character.isISOControl(cp) || Character.getType(cp) == Character.FORMAT.toInt() -> Unit
@@ -82,7 +89,7 @@ internal class BgeTokenizer(private val vocab: Map<String, Int>) {
             }
         }
         finishWord()
-        return ids.copyOf(count)
+        return if (count == ids.size) ids else ids.copyOf(count)
     }
 
     private fun appendNormalized(word: StringBuilder, cp: Int) {

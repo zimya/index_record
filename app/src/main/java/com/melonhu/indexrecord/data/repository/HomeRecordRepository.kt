@@ -5,10 +5,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import com.melonhu.indexrecord.ObjectBox
-import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.model.RawData
 import com.melonhu.indexrecord.data.model.RawData_
 import com.melonhu.indexrecord.data.model.UniversalRecord
@@ -21,21 +21,38 @@ class HomeRecordRepository(private val store: BoxStore = ObjectBox.store) {
     private val recordBox = store.boxFor(UniversalRecord::class.java)
     private val rawBox = store.boxFor(RawData::class.java)
 
-    private fun observeRecords(filter: HomeQueryFilter): Flow<List<UniversalRecord>> = callbackFlow {
+    internal data class Page(val records: List<UniversalRecord>, val more: Boolean)
+
+    internal fun page(filter: HomeQueryFilter, limit: Int): Flow<Page> =
+        observeRecordSnapshots(store) { readPage(filter, limit) }.map { it.getOrThrow() }
+
+    internal fun readPage(filter: HomeQueryFilter, limit: Int): Page {
+        require(limit > 0)
         val builder = recordBox.query()
         filter.startMillis?.let { builder.greaterOrEqual(UniversalRecord_.captureTime, it) }
         filter.endMillis?.let { builder.lessOrEqual(UniversalRecord_.captureTime, it) }
-        val query = builder.orderDesc(UniversalRecord_.captureTime).build()
-        val subscription = query.subscribe().observer { trySend(it) }
-        trySend(query.find())
-        awaitClose {
-            subscription.cancel()
-            query.close()
+        val exact = io.objectbox.query.QueryBuilder.StringOrder.CASE_SENSITIVE
+        if (filter.platforms.isNotEmpty()) builder.`in`(UniversalRecord_.platform, filter.platforms.toTypedArray(), exact)
+        if (filter.types.isNotEmpty() && filter.types.all { ':' in it }) {
+            val types = filter.types.map { it.substringAfter(':') }.distinct()
+            builder.`in`(UniversalRecord_.recordType, types.toTypedArray(), exact)
         }
-    }.flowOn(Dispatchers.IO)
-
-    fun records(filter: HomeQueryFilter): Flow<List<UniversalRecord>> =
-        observeRecords(filter).map { HomeQueryPolicy.apply(it, filter) }.flowOn(Dispatchers.IO)
+        val rows = ArrayList<UniversalRecord>()
+        builder.orderDesc(UniversalRecord_.captureTime).orderDesc(UniversalRecord_.id).build().use { query ->
+            // Preserve cross-platform type pairs and self-described roles after SQL filtering.
+            var offset = 0L
+            while (true) {
+                val batch = query.find(offset, 256L)
+                for (row in HomeQueryPolicy.apply(batch, filter)) {
+                    if (rows.size == limit) return Page(rows, true)
+                    rows.add(row)
+                }
+                if (batch.size < 256) break
+                offset += batch.size
+            }
+        }
+        return Page(rows, false)
+    }
 
     // Filter options project only indexed identity fields, not large content/metadata strings.
     private fun <T> observeOptions(snapshot: () -> T): Flow<T> = observeRecordSnapshots(store, snapshot)
@@ -72,18 +89,19 @@ class HomeRecordRepository(private val store: BoxStore = ObjectBox.store) {
         }.distinct().sortedBy(RecordContentPolicy::filterTypeLabel)
     }
 
-    private fun activeRawPendingCount(): Long {
-        val query = rawBox.query(RawData_.isParsed.equal(false)).build()
-        return try {
-            query.count()
-        } finally {
-            query.close()
-        }
-    }
-
-    val rawPendingCount: Flow<Long> = callbackFlow {
-        val subscription = store.subscribe(RawData::class.java).observer { trySend(activeRawPendingCount()) }
-        trySend(activeRawPendingCount())
+    internal data class Pending(val count: Long, val throughId: Long)
+    internal val rawPending: Flow<Pending> = callbackFlow {
+        val subscription = store.subscribe(RawData::class.java).onlyChanges().observer { trySend(Unit) }
+        trySend(Unit)
         awaitClose { subscription.cancel() }
+    }.conflate().map {
+        store.callInReadTx(java.util.concurrent.Callable {
+            rawBox.query(RawData_.isParsed.equal(false)).orderDesc(RawData_.id).build().use {
+                Pending(it.count(), it.findFirst()?.id ?: 0L)
+            }
+        })
     }.flowOn(Dispatchers.IO)
+
+    val rawPendingCount: Flow<Long> = rawPending.map { it.count }
+
 }

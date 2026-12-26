@@ -48,7 +48,8 @@ internal data class ModelDownloadState(
     val status: ModelDownloadStatus = ModelDownloadStatus.NOT_DOWNLOADED,
     val downloadedBytes: Long = 0L,
     val totalBytes: Long = EmbeddingModelManager.EXPECTED_MODEL_BYTES,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val supported: Boolean = true
 ) {
     val progress: Float
         get() = if (totalBytes <= 0L) 0f else (downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
@@ -87,6 +88,7 @@ internal class EmbeddingModelManager(
         }
     }
 
+    private val supported = android.os.Process.is64Bit() && UsearchNative.available
     private val _downloadState = MutableStateFlow(initialDownloadState())
     val downloadState: StateFlow<ModelDownloadState> = _downloadState.asStateFlow()
 
@@ -120,6 +122,7 @@ internal class EmbeddingModelManager(
     private fun partFile(): File = File(modelsDir(), "$MODEL_ASSET_NAME.part")
 
     private fun initialDownloadState(): ModelDownloadState {
+        if (!supported) return ModelDownloadState(supported = false)
         val target = modelFile()
         if (target.exists() && target.length() == EXPECTED_MODEL_BYTES) {
             return ModelDownloadState(
@@ -146,11 +149,13 @@ internal class EmbeddingModelManager(
     }
 
     fun isModelDownloaded(): Boolean {
+        if (!supported) return false
         val target = modelFile()
         return target.exists() && target.length() == EXPECTED_MODEL_BYTES
     }
 
     fun startDownload(onReady: (() -> Unit)? = null) {
+        if (!supported) return
         if (isModelDownloaded()) {
             _downloadState.value = ModelDownloadState(
                 status = ModelDownloadStatus.READY,

@@ -5,7 +5,6 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.melonhu.indexrecord.BuildConfig
 import com.melonhu.indexrecord.logic.AutoBackupRunner
 import com.melonhu.indexrecord.logic.BackupErrorReason
 import com.melonhu.indexrecord.logic.BackupException
@@ -46,7 +45,7 @@ internal enum class ExportKind {
 }
 
 internal sealed interface StagedExportPayload {
-    data class Database(val result: DatabaseExportResult) : StagedExportPayload
+    data class Database(val result: DatabaseExportResult, val cursor: com.melonhu.indexrecord.logic.export.BackupCursor) : StagedExportPayload
     data class Markdown(val result: MarkdownZipExportResult) : StagedExportPayload
     data class Archive(val result: ArchiveExportResult) : StagedExportPayload
 }
@@ -81,7 +80,7 @@ internal sealed interface DataBackupOperationState {
     ) : DataBackupOperationState
     object Clearing : DataBackupOperationState
     data class ExportSuccess(val result: DatabaseExportResult) : DataBackupOperationState
-    data class ImportSuccess(val result: DatabaseImportResult) : DataBackupOperationState
+    data class ImportSuccess(val result: DatabaseImportResult, val missingBase: Boolean = false) : DataBackupOperationState
     data class ClearSuccess(val result: DatabaseClearResult) : DataBackupOperationState
     data class FailedRawCleared(val count: Long) : DataBackupOperationState
     data class MarkdownExported(val result: MarkdownZipExportResult) : DataBackupOperationState
@@ -127,14 +126,11 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
             kind = ExportKind.DATABASE,
             fileNamePrefix = "index_record_backup"
         ) { stream, onProgress ->
-            val result = manager.exportZip(
-                outputStream = stream,
-                includeRawData = includeRaw,
-                appVersionName = BuildConfig.VERSION_NAME,
-                appVersionCode = BuildConfig.VERSION_CODE,
-                onProgress = onProgress
-            )
-            StagedExportPayload.Database(result)
+            val result = exportManager.exportArchive(stream, incremental = false, includeRawData = includeRaw,
+                onProgress = onProgress)
+            StagedExportPayload.Database(DatabaseExportResult(
+                result.recordsWritten.toLong(), result.snapshotsWritten.toLong(), result.rawDataWritten.toLong()
+            ), result.cursor)
         }
     }
 
@@ -158,7 +154,6 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
                 outputStream = stream,
                 incremental = true,
                 includeRawData = includeRaw,
-                saveCursor = false,
                 onProgress = onProgress
             )
             StagedExportPayload.Archive(result)
@@ -194,7 +189,9 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
                                 }
                             }
                         }
-                        if (staged.payload is StagedExportPayload.Archive) {
+                        if (staged.payload is StagedExportPayload.Database) {
+                            exportManager.commitArchiveCursor(staged.payload.cursor)
+                        } else if (staged.payload is StagedExportPayload.Archive) {
                             exportManager.commitArchiveCursor(staged.payload.result.cursor)
                         }
                         staged.payload
@@ -385,7 +382,8 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
                                 }
                             }
                         }
-                        manager.importZipFile(tempFile, onProgress = reporter)
+                        val result = manager.importZipFile(tempFile, onProgress = reporter)
+                        DataBackupOperationState.ImportSuccess(result, exportManager.confirmImport(result))
                     }
                 } finally {
                     runCatching { tempFile.delete() }
@@ -393,7 +391,7 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
             }
             outcome.fold(
                 onSuccess = { result ->
-                    _operationState.value = DataBackupOperationState.ImportSuccess(result)
+                    _operationState.value = result
                     refreshOverview()
                 },
                 onFailure = { error ->
@@ -403,12 +401,12 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
         }
     }
 
-    fun clearFailedRawData() {
+    fun clearFailedRawData(throughId: Long) {
         if (_operationState.value.isBusy) return
         _operationState.value = DataBackupOperationState.Clearing
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                runCatching { DataProcessor.clearFailedRawData() }
+                runCatching { DataProcessor.clearFailedRawData(throughId) }
             }
             outcome.fold(
                 onSuccess = { count ->
@@ -427,7 +425,7 @@ internal class DataBackupViewModel(application: Application) : AndroidViewModel(
         _operationState.value = DataBackupOperationState.Clearing
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
-                runCatching { manager.clearDatabase() }
+                runCatching { manager.clearDatabase().also { exportManager.resetChains() } }
             }
             outcome.fold(
                 onSuccess = { result ->

@@ -41,6 +41,7 @@ class HomeSyncCoordinator(
 
     fun start() {
         scope.launch(Dispatchers.IO) {
+            com.melonhu.indexrecord.plugin.PluginDiscoveryManager.awaitDiscovery()
             if (isRootModeEnabled()) {
                 val result = pullWithRoot()
                 if (result !is RootQueueSyncer.SyncResult.RootUnavailable) {
@@ -81,7 +82,8 @@ class HomeSyncCoordinator(
                     addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                     addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES)
                 }
-                application.sendBroadcast(intent, null, options)
+                if (Build.VERSION.SDK_INT >= 34) application.sendBroadcast(intent, null, options)
+                else application.sendBroadcast(intent)
             } catch (e: Exception) {
                 Log.w("HomeSyncCoordinator", "Failed to request sync from $pkg", e)
             }
@@ -110,11 +112,14 @@ class HomeSyncCoordinator(
         if (!refreshMutex.tryLock()) return false
         _isRefreshing.value = true
         var lastMaxId = 0L
+        var incomplete: RootQueueSyncer.SyncResult.Success? = null
         try {
             withContext(Dispatchers.IO) {
+                com.melonhu.indexrecord.plugin.PluginDiscoveryManager.awaitDiscovery()
                 var needBroadcastWait = false
                 if (isRootModeEnabled()) {
                     val result = pullWithRoot()
+                    if (result is RootQueueSyncer.SyncResult.Success && result.incomplete) incomplete = result
                     if (result !is RootQueueSyncer.SyncResult.RootUnavailable) {
                         val fallbackPkgs = broadcastFallbackPackagesUnderRoot()
                         if (fallbackPkgs.isEmpty()) {
@@ -166,7 +171,13 @@ class HomeSyncCoordinator(
                     drainPending(false)
                 }
             }
-            return true
+            incomplete?.let { result ->
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(application, result.retryMessage(application),
+                        android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+            return incomplete == null
         } finally {
             _isRefreshing.value = false
             refreshMutex.unlock()

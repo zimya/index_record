@@ -42,55 +42,71 @@ class HomeViewModel(application: Application) : AndroidViewModel(application) {
         syncCoordinator.start()
     }
 
-    fun dismissPendingRawData() {
+    fun dismissPendingRawData(throughId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
-            DataProcessor.dismissPendingRawData()
+            DataProcessor.dismissPendingRawData(throughId)
         }
     }
 
     private val _filter = MutableStateFlow(HomeFilter())
+    private val pageLimit = MutableStateFlow(FIRST_PAGE_SIZE)
+
+    private fun setFilter(next: HomeFilter) {
+        if (next == _filter.value) return
+        pageLimit.value = FIRST_PAGE_SIZE
+        _filter.value = next
+    }
     val filter: StateFlow<HomeFilter> = _filter.asStateFlow()
 
     fun updateTimeRange(startMillis: Long?, endMillis: Long?) {
-        _filter.value = _filter.value.copy(startMillis = startMillis, endMillis = endMillis)
+        setFilter(_filter.value.copy(startMillis = startMillis, endMillis = endMillis))
     }
 
     fun updatePlatforms(platforms: Set<String>) {
         val validTypes = if (platforms.isEmpty()) emptySet() else {
             _filter.value.types.filter { RecordContentPolicy.platformFromFilterTypeKey(it) in platforms }.toSet()
         }
-        _filter.value = _filter.value.copy(platforms = platforms, types = validTypes)
+        setFilter(_filter.value.copy(platforms = platforms, types = validTypes))
     }
 
     fun updateTypes(types: Set<String>) {
-        _filter.value = _filter.value.copy(types = types)
+        setFilter(_filter.value.copy(types = types))
     }
 
     fun clearFilters() {
-        _filter.value = HomeFilter()
+        setFilter(HomeFilter())
     }
 
     val isRefreshing = syncCoordinator.isRefreshing
     val availablePlatformsFlow = repository.availablePlatforms
     val availableTypesFlow = repository.availableTypes
-    val rawPendingCountFlow = repository.rawPendingCount
+    internal val rawPending = repository.rawPending
     val syncProgress = DataProcessor.syncProgress
 
 
     private val _isInitialLoaded = MutableStateFlow(false)
     val isInitialLoaded: StateFlow<Boolean> = _isInitialLoaded.asStateFlow()
 
+    internal data class HomePage(
+        val items: List<com.melonhu.indexrecord.ui.home.HomeListItem> = emptyList(),
+        val ids: List<Long> = emptyList(),
+        val more: Boolean = false
+    )
+    private companion object { const val FIRST_PAGE_SIZE = 200 }
+
+    fun loadMore(all: Boolean = false) {
+        pageLimit.update { if (all || it > Int.MAX_VALUE / 2) Int.MAX_VALUE else it * 2 }
+    }
+
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    val recordsFlow: StateFlow<List<UniversalRecord>> = _filter
-        .flatMapLatest { filterState ->
-            repository.records(filterState.queryFilter())
-        }
+    internal val homePage = combine(_filter, pageLimit) { current, limit -> current to limit }
+        .flatMapLatest { (current, limit) ->
+            repository.page(current.queryFilter(), limit)
+        }.map { page ->
+            HomePage(com.melonhu.indexrecord.ui.home.groupRecordsForHome(page.records), page.records.map { it.id }, page.more)
+        }.flowOn(Dispatchers.Default)
         .onEach { _isInitialLoaded.value = true }
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.Eagerly,
-            initialValue = emptyList()
-        )
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), HomePage())
 
     suspend fun refreshData(): Int = withContext(Dispatchers.IO) {
         val beforeCount = recordBox.count()

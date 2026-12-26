@@ -1,5 +1,7 @@
 package com.melonhu.indexrecord.plugin
 
+import com.melonhu.indexrecord.update.hasCompatibleNativeCode
+
 import android.Manifest
 import android.app.PendingIntent
 import android.content.BroadcastReceiver
@@ -123,7 +125,6 @@ object PluginRepoClient {
             apks.firstOrNull { it.abi.equals(abi, ignoreCase = true) }?.let { return it }
         }
         return apks.firstOrNull { it.abi.equals("universal", ignoreCase = true) }
-            ?: apks.first()
     }
 
     fun downloadAndVerifyApk(
@@ -198,7 +199,11 @@ object PluginRepoClient {
             throw IOException("SHA-256 mismatch: expected $expectedSha, got $actual")
         }
 
-        val actualCert = readArchiveSigningCertSha256(context, temp)
+        if (!hasCompatibleNativeCode(temp)) {
+            temp.delete()
+            throw IOException("Invalid or incompatible plugin APK")
+        }
+        val actualCert = readArchiveSigningCertSha256(context, temp, pluginId)
             ?: run {
                 temp.delete()
                 throw IOException("Cannot read APK signing certificate")
@@ -218,7 +223,7 @@ object PluginRepoClient {
     }
 
     @Suppress("DEPRECATION")
-    private fun readArchiveSigningCertSha256(context: Context, apkFile: File): String? = runCatching {
+    private fun readArchiveSigningCertSha256(context: Context, apkFile: File, pluginId: String): String? = runCatching {
         val pm = context.packageManager
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             PackageManager.GET_SIGNING_CERTIFICATES
@@ -230,6 +235,7 @@ object PluginRepoClient {
         } else {
             pm.getPackageArchiveInfo(apkFile.absolutePath, flags)
         } ?: return null
+        if (pkgInfo.packageName != pluginId) return null
         PluginDiscoveryManager.extractSigningCertSha256(pkgInfo)
     }.getOrNull()
 
@@ -253,6 +259,7 @@ object PluginRepoClient {
             tempApk.outputStream().use { output -> input.copyTo(output) }
         } ?: throw IOException("Cannot read selected APK file")
 
+        if (!hasCompatibleNativeCode(tempApk)) throw IOException("Invalid or incompatible plugin APK")
         val manifestJson = ZipFile(tempApk).use { zip ->
             val entry = zip.getEntry("assets/${PluginProtocol.DEFAULT_MANIFEST_ASSET}")
                 ?: throw IOException("APK does not contain assets/${PluginProtocol.DEFAULT_MANIFEST_ASSET}")
@@ -494,24 +501,37 @@ object PluginRepoClient {
         val process = ProcessBuilder("su", "-c", "pm install -r -S $size")
             .redirectErrorStream(true)
             .start()
-        try {
-            process.outputStream.use { out ->
-                apkFile.inputStream().use { input ->
-                    input.copyTo(out)
-                }
-                out.flush()
-            }
-            val output = process.inputStream.bufferedReader().use { it.readText() }
-            val finished = process.waitFor(30, TimeUnit.SECONDS)
-            val success = finished && process.exitValue() == 0 && output.contains("Success", ignoreCase = true)
-            if (!success) {
-                Log.w(TAG, "Root silent install failed (finished=$finished, output=${output.trim()})")
-            }
-            success
-        } finally {
-            process.destroyForcibly()
-        }
+        finishInstallation(process, apkFile, 30_000)
     }.onFailure { err ->
-        Log.w(TAG, "Root silent install threw exception", err)
+        Log.w(TAG, "Root silent install failed: ${err.javaClass.simpleName}")
     }.getOrDefault(false)
+}
+
+/** Drain both pipes concurrently. A blocked pipe must not postpone the process timeout. */
+internal fun finishInstallation(process: Process, apkFile: File, timeoutMillis: Long): Boolean {
+    val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMillis)
+    fun remaining() = (deadline - System.nanoTime()).coerceAtLeast(0)
+    val output = java.util.concurrent.FutureTask {
+        process.inputStream.bufferedReader().useLines { lines ->
+            var success = false
+            for (line in lines) if (line.trim().equals("Success", ignoreCase = true)) success = true
+            success
+        }
+    }
+    val writer = java.util.concurrent.FutureTask {
+        process.outputStream.use { out -> apkFile.inputStream().use { it.copyTo(out) } }
+    }
+    return try {
+        Thread(output, "installer-output").apply { isDaemon = true }.start()
+        Thread(writer, "installer-input").apply { isDaemon = true }.start()
+        if (!process.waitFor(remaining(), TimeUnit.NANOSECONDS) || process.exitValue() != 0) return false
+        writer.get(remaining(), TimeUnit.NANOSECONDS)
+        output.get(remaining(), TimeUnit.NANOSECONDS)
+    } catch (_: java.util.concurrent.TimeoutException) {
+        false
+    } finally {
+        process.destroyForcibly()
+        output.cancel(true)
+        writer.cancel(true)
+    }
 }

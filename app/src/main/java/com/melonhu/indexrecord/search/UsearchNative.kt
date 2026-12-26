@@ -1,8 +1,12 @@
 package com.melonhu.indexrecord.search
 
 internal object UsearchNative {
-    init {
+    val available = try {
         System.loadLibrary("usearch_jni")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        // FTS and OCR still work if a device cannot load the native vector library.
+        false
     }
 
     external fun nativeCreate(

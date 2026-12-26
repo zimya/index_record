@@ -25,11 +25,19 @@ internal data class ParsedCapture(
     val patches: List<PluginRecordPatchDto> = emptyList(),
     val readVisits: List<DeferredReadVisit> = emptyList(),
     val upsertOnlyFlags: Map<Int, Boolean> = emptyMap(),
-    val readVisitKeys: Map<Int, String> = emptyMap()
+    val readVisitKeys: Map<Int, String> = emptyMap(),
+    val eventId: String? = null
 )
 
-internal fun rawSnapshotKey(rawId: Long, record: UniversalRecord, occurrence: Int): String =
-    "raw:$rawId:${record.platform.length}:${record.platform}:${record.platformId}:$occurrence"
+internal fun rawSnapshotKey(
+    rawId: Long, record: UniversalRecord, occurrence: Int,
+    eventId: String? = null
+): String {
+    // Pre-upgrade pending raws have no UUID. Keep their old key on every retry,
+    // even when the plugin supplies a different timestamp or record order.
+    val prefix = if (eventId == null) "raw:$rawId" else "raw2:$eventId"
+    return "$prefix:${record.platform.length}:${record.platform}:${record.platformId}:$occurrence"
+}
 
 /**
  * Coordinates plugin-based parsing (both Canonical Direct Emit and batched AIDL IPluginParserService)
@@ -61,14 +69,15 @@ internal class CaptureProcessing(
         val pendingByPlugin = LinkedHashMap<InstalledPlugin, MutableList<RawData>>()
 
         for (raw in chunk) {
-            if (PluginProtocol.isCanonicalContentType(raw.contentType)) {
-                val plugin = resolvePlugin(raw)
+            val plugin = resolvePlugin(raw)
+            if (PluginProtocol.isCanonicalContentType(raw.contentType) &&
+                (raw.pluginId.isNullOrBlank() || plugin != null)
+            ) {
                 val capture = parseCanonical(raw, plugin?.manifest)
                 byRawId[raw.id] = complete(capture, persistence)
                 continue
             }
 
-            val plugin = resolvePlugin(raw)
             if (plugin == null) {
                 // Keep raw data if plugin is temporarily disabled/uninstalled or unknown?
                 // Retain if pluginId is set (plugin might be disabled/uninstalled temporarily); ignore only if truly unroutable.
@@ -111,7 +120,9 @@ internal class CaptureProcessing(
                 dto to RawPayloadCodec.decode(raw)
             }
             val batchResult = runBlocking { batchParser(plugin, wireItems, settings) }
-            val resultById = batchResult.getOrNull()?.associateBy { it.rawId }.orEmpty()
+            // A malformed response for one raw must not choose an arbitrary duplicate
+            // or prevent the remainder of the batch from being persisted.
+            val resultById = batchResult.getOrNull()?.filterNotNull()?.groupBy { it.rawId }.orEmpty()
             val batchFailure = batchResult.exceptionOrNull()
 
             for (raw in raws) {
@@ -126,13 +137,13 @@ internal class CaptureProcessing(
                     )
                     continue
                 }
-                val itemDto = resultById[raw.id]
+                val itemDto = resultById[raw.id]?.singleOrNull()
                 if (itemDto == null) {
                     byRawId[raw.id] = ParsedCapture(
                         rawId = raw.id,
                         records = emptyList(),
                         isCompleted = true,
-                        result = ParseResult.Failure(listOf(ParseDiagnostic("plugin.ipc", "Missing result for rawId=${raw.id}")))
+                        result = ParseResult.Failure(listOf(ParseDiagnostic("plugin.ipc", "Missing or duplicate result for rawId=${raw.id}")))
                     )
                     continue
                 }
@@ -151,7 +162,7 @@ internal class CaptureProcessing(
         }
 
         return chunk.map { raw ->
-            byRawId[raw.id] ?: ParsedCapture(
+            byRawId[raw.id]?.copy(eventId = raw.eventId) ?: ParsedCapture(
                 rawId = raw.id,
                 records = emptyList(),
                 isCompleted = true,
@@ -187,7 +198,7 @@ internal class CaptureProcessing(
         // Defensive null-coalescing: Gson reflection can write nulls into Kotlin non-null fields
         // when incoming JSON explicitly contains `"field": null`.
         @Suppress("USELESS_ELVIS")
-        val rawStatus = (dto.status ?: "SUCCESS").trim().uppercase()
+        val rawStatus = (dto.status ?: "").trim().uppercase()
         @Suppress("USELESS_ELVIS")
         val rawDiagnostics = dto.diagnostics ?: emptyList()
         @Suppress("USELESS_ELVIS")
@@ -209,6 +220,11 @@ internal class CaptureProcessing(
                 result = ParseResult.Ignored(dto.reason ?: "Ignored by plugin")
             )
         }
+        if (rawStatus !in setOf("SUCCESS", "PARTIAL", "FAILURE")) {
+            return ParsedCapture(rawId, emptyList(), result = ParseResult.Failure(
+                listOf(ParseDiagnostic("plugin.contract", "Missing or invalid result status"))
+            ))
+        }
         if (rawStatus == "FAILURE") {
             if (diagnostics.isEmpty()) {
                 diagnostics.add(ParseDiagnostic("plugin.failure", dto.reason ?: "Plugin returned failure"))
@@ -226,7 +242,10 @@ internal class CaptureProcessing(
 
         for (recDto in rawRecords) {
             @Suppress("SENSELESS_COMPARISON")
-            if (recDto == null) continue
+            if (recDto == null) {
+                diagnostics.add(ParseDiagnostic("plugin.contract", "Null record"))
+                continue
+            }
             when (val conv = PluginRecordConverter.convert(recDto, manifest)) {
                 is PluginRecordConverter.ConversionResult.Ok -> {
                     val rec = conv.converted.record
@@ -241,14 +260,8 @@ internal class CaptureProcessing(
             }
         }
 
-        val parseResult = when {
-            rawStatus == "PARTIAL" && records.isNotEmpty() -> {
-                if (diagnostics.isEmpty()) diagnostics.add(ParseDiagnostic("plugin.partial", dto.reason ?: "Partial parse"))
-                ParseResult.Partial(records, diagnostics)
-            }
-            diagnostics.isNotEmpty() && records.isEmpty() -> ParseResult.Failure(diagnostics)
-            diagnostics.isNotEmpty() -> ParseResult.Partial(records, diagnostics)
-            else -> ParseResult.Success(records)
+        if (rawStatus == "PARTIAL" && diagnostics.isEmpty()) {
+            diagnostics.add(ParseDiagnostic("plugin.partial", dto.reason ?: "Partial parse"))
         }
 
         val declaredPlatforms = manifest?.platforms?.map { it.platformId }?.toSet().orEmpty()
@@ -272,22 +285,27 @@ internal class CaptureProcessing(
             )
         }
 
-        val validatedPatches = rawPatches.filter { p ->
-            @Suppress("SENSELESS_COMPARISON")
-            if (p == null) return@filter false
-            @Suppress("USELESS_ELVIS")
-            val patchPlatform = (p.platform ?: "").trim()
-            if (declaredPlatforms.isNotEmpty()) {
-                if (patchPlatform.isBlank() || patchPlatform !in declaredPlatforms) return@filter false
-                @Suppress("USELESS_ELVIS")
-                val pid = (p.platformId ?: "").trim()
-                if (pid.isNotBlank() && !pid.startsWith("${patchPlatform}_")) return@filter false
-                @Suppress("USELESS_ELVIS")
-                val mpid = (p.matchParentId ?: "").trim()
-                if (mpid.isNotBlank() && !mpid.startsWith("${patchPlatform}_")) return@filter false
+        @Suppress("SENSELESS_COMPARISON")
+        val validatedPatches = rawPatches.mapNotNull { p ->
+            if (p == null || p.platform == null || p.platformId == null || p.matchParentId == null ||
+                p.matchRecordType == null || p.matchExtraKey == null || p.matchExtraValue == null
+            ) return@mapNotNull null
+            val platform = p.platform.trim()
+            val id = p.platformId.trim()
+            val parent = p.matchParentId.trim()
+            if (declaredPlatforms.isNotEmpty() && platform !in declaredPlatforms) return@mapNotNull null
+            if (platform.isNotEmpty() && listOf(id, parent).any { it.isNotEmpty() && !it.startsWith("${platform}_") }) {
+                return@mapNotNull null
             }
-            true
+            if (id.isEmpty() && parent.isEmpty() && (p.matchRecordType.isBlank() || p.matchExtraKey.isBlank())) {
+                return@mapNotNull null
+            }
+            p.copy(platform = platform, platformId = id, matchParentId = parent)
         }
+        if (validatedPatches.size != rawPatches.size || visits.size != rawVisits.size) {
+            diagnostics.add(ParseDiagnostic("plugin.contract", "Invalid patch or read visit"))
+        }
+        val parseResult = ParseResult.decoded(records, diagnostics)
 
         return ParsedCapture(
             rawId = rawId,
@@ -325,7 +343,7 @@ internal class CaptureProcessing(
                 val hasDeferredRecords = capture.parsedRecords.any { isDeferredVisitRecord(it) }
                 if (capture.readVisits.isNotEmpty() || hasDeferredRecords) {
                     persistence.captureDeferredVisits(
-                        capture.rawId, capture.parsedRecords, capture.readVisits, System.currentTimeMillis()
+                        capture.rawId, capture.parsedRecords, capture.readVisits, System.currentTimeMillis(), capture.eventId
                     )
                 }
                 val occurrences = mutableMapOf<Pair<String, String>, Int>()
@@ -338,7 +356,7 @@ internal class CaptureProcessing(
                     val key = if (visitKey != null) {
                         "visit:${record.platform}:${record.platformId}:$visitKey"
                     } else {
-                        rawSnapshotKey(capture.rawId, record, occurrence)
+                        rawSnapshotKey(capture.rawId, original, occurrence, capture.eventId)
                     }
                     val upsertOnly = capture.upsertOnlyFlags[index] == true
                     persistence.persistCompleted(record, original, key, upsertOnly = upsertOnly)

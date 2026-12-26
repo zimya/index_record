@@ -117,20 +117,19 @@ internal class RecordGraphRepository(private val store: BoxStore = ObjectBox.sto
                 .`in`(UniversalRecord_.platformId, storageIds, StringOrder.CASE_SENSITIVE)
                 .build()
             val matches = try { byStorage.find() } finally { byStorage.close() }
-            if (matches.isNotEmpty()) {
-                return resolveRecordIdentity(matches)
-            }
             val byCanonical = box.query()
                 .equal(UniversalRecord_.platform, platform, StringOrder.CASE_SENSITIVE)
                 .equal(UniversalRecord_.canonicalId, identity.contentId, StringOrder.CASE_SENSITIVE)
                 .build()
-            return try { resolveRecordIdentity(byCanonical.find()) } finally { byCanonical.close() }
+            return try { resolveRecordIdentity((matches + byCanonical.find()).distinctBy { it.id }) } finally { byCanonical.close() }
         }
 
         fun comments(record: UniversalRecord): List<UniversalRecord> {
             // Fast path 1: indexed rootId lookup (works for ALL platforms that emit rootId!)
             // IMPORTANT: Never short-circuit away legacy rows (rootId == null) when mixed with
             // new plugin rows (rootId != null); merge and deduplicate by identity.
+            // A legacy parent without rootId may bridge two indexed descendants.
+            if (platform == "reddit" && record.recordType == "comment") return bfsComments(record)
             val indexedByRoot = queryCommentsByRootId(record).orEmpty()
 
             val fallback: List<UniversalRecord> = when (platform) {

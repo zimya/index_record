@@ -2,14 +2,12 @@ package com.melonhu.indexrecord
 
 import android.app.Application
 import android.os.Build
-import android.util.Log
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.GifDecoder
 import coil.decode.ImageDecoderDecoder
 import com.melonhu.indexrecord.logic.DataProcessor
 import com.melonhu.indexrecord.network.PlatformImageInterceptor
-import io.objectbox.android.AndroidObjectBrowser
 import okhttp3.OkHttpClient
 
 class App : Application(), ImageLoaderFactory {
@@ -28,12 +26,6 @@ class App : Application(), ImageLoaderFactory {
         DataProcessor.start(ObjectBox.store, this)
         com.melonhu.indexrecord.sync.RecordSyncBridge.init(this)
         com.melonhu.indexrecord.logic.AutoBackupRunner.runIfDue(this)
-
-        // 仅在 Debug 模式下开启浏览器调试
-        if (BuildConfig.DEBUG) {
-            val started = AndroidObjectBrowser(ObjectBox.store).start(this)
-            Log.i("ObjectBox", "ObjectBrowser started: $started")
-        }
     }
 
     override fun newImageLoader(): ImageLoader {

@@ -17,7 +17,8 @@ data class RawData(
     // Nullable for ObjectBox schema backward compatibility with existing rows.
     var pluginId: String? = null,
     var contentType: String? = null,
-    var payloadEncoding: String? = null
+    var payloadEncoding: String? = null,
+    var eventId: String? = null
 )
 
 @Entity
@@ -43,11 +44,11 @@ data class UniversalRecord(
 
     // 5. 关系与溯源 (Relation)
     override var sourceUrl: String = "",           // 抓取来源链接
-    override var parentId: String = "",            // 关系目标的存储 ID；领域含义统一由 RecordRelations 解释
+    @Index override var parentId: String = "",            // 关系目标的存储 ID；领域含义统一由 RecordRelations 解释
 
     // 6. 时间戳 (Time)
     override var publishTime: Long = 0,            // 内容在平台上的发布/更新时间
-    override var captureTime: Long = System.currentTimeMillis(), // 我们的抓取时间
+    @Index override var captureTime: Long = System.currentTimeMillis(), // 我们的抓取时间
 
     // 7. 扩展数据 (Extension) - JSON 格式
     override var extraMetadata: String = "{}",
@@ -58,5 +59,9 @@ data class UniversalRecord(
     // 8. 通用图谱索引字段（全部可空，保证 ObjectBox 历史数据零迁移兼容）
     @Index override var canonicalId: String? = null,
     @Index override var rootId: String? = null,
-    override var relationKind: String? = null
+    override var relationKind: String? = null,
+
+    // Local change cursor and portable content version. Existing rows read zero.
+    @Index var changeId: Long = 0,
+    var modifiedAt: Long = 0
 ) : RecordContent

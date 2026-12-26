@@ -17,6 +17,9 @@ import com.melonhu.indexrecord.data.model.decodeSnapshotRecord
 import com.melonhu.indexrecord.data.model.identity
 import com.melonhu.indexrecord.data.model.legacySnapshotKey
 import com.melonhu.indexrecord.data.model.recordSnapshot
+import com.melonhu.indexrecord.data.model.requiredBoolean
+import com.melonhu.indexrecord.data.model.requiredLong
+import com.melonhu.indexrecord.data.model.requiredText
 import com.melonhu.indexrecord.logic.export.BackupArchiveFormat
 import com.melonhu.indexrecord.logic.export.BackupManifest
 import com.melonhu.indexrecord.logic.export.ExportRawData
@@ -60,7 +63,8 @@ internal class BackupException(
 internal data class DatabaseOverview(
     val recordCount: Long,
     val snapshotCount: Long,
-    val rawDataCount: Long
+    val rawDataCount: Long,
+    val lastRawId: Long = 0
 )
 
 internal data class DatabaseExportResult(
@@ -83,7 +87,10 @@ internal data class DatabaseImportResult(
     val snapshotsSkipped: Int,
     val rawDataInserted: Int,
     val rawDataSkipped: Int
-)
+) {
+    var archiveId: String? = null
+    var previousArchiveId: String? = null
+}
 
 internal interface DatabaseBackupStorage {
     val repository: RecordRepository
@@ -93,6 +100,7 @@ internal interface DatabaseBackupStorage {
     fun countRecords(): Long
     fun countSnapshots(): Long
     fun countRawData(): Long
+    fun latestRawId(): Long = 0L
     fun streamRecords(consumer: (UniversalRecord) -> Unit)
     fun streamSnapshots(consumer: (RecordSnapshot) -> Unit)
     fun streamRawData(consumer: (RawData) -> Unit)
@@ -142,28 +150,40 @@ internal class ObjectBoxBackupStorage(
     private val pendingSnapshotBox = store.boxFor(PendingRecordSnapshot::class.java)
     private val redditPendingBox = store.boxFor(RedditPendingRecord::class.java)
 
-    private val objectBoxRepository = ObjectBoxRecordRepository(recordBox)
+    private val objectBoxRepository = ObjectBoxRecordRepository(recordBox, bulkImport = true)
     override val repository: RecordRepository = objectBoxRepository
     override val history: RecordSnapshotStorage = objectBoxRepository.history
 
     override fun <T> readTx(block: () -> T): T = store.callInReadTx(Callable { block() })
 
-    override fun <T> writeTx(block: () -> T): T = store.callInTx(Callable { block() })
+    @Synchronized
+    override fun <T> writeTx(block: () -> T): T {
+        try {
+            val result = store.callInTx(Callable { block() })
+            objectBoxRepository.publishBatch()
+            return result
+        } finally {
+            objectBoxRepository.discardBatch()
+        }
+    }
 
     override fun countRecords(): Long = recordBox.count()
 
     override fun countSnapshots(): Long = snapshotBox.count()
 
     override fun countRawData(): Long = rawBox.count()
+    override fun latestRawId(): Long = rawBox.query().orderDesc(RawData_.id).build().use {
+        it.findFirst()?.id ?: 0L
+    }
 
     override fun streamRecords(consumer: (UniversalRecord) -> Unit) =
-        recordBox.streamById(UniversalRecord_.id, { it.id }, consumer)
+        recordBox.streamById(UniversalRecord_.id, { it.id }, consumer = consumer)
 
     override fun streamSnapshots(consumer: (RecordSnapshot) -> Unit) =
-        snapshotBox.streamById(RecordSnapshot_.id, { it.id }, consumer)
+        snapshotBox.streamById(RecordSnapshot_.id, { it.id }, consumer = consumer)
 
     override fun streamRawData(consumer: (RawData) -> Unit) =
-        rawBox.streamById(RawData_.id, { it.id }, consumer)
+        rawBox.streamById(RawData_.id, { it.id }, consumer = consumer)
 
     override fun putRecords(records: List<UniversalRecord>) {
         objectBoxRepository.putRawBatch(records)
@@ -242,7 +262,7 @@ internal class ObjectBoxBackupStorage(
             .equal(RawData_.url, raw.url, CASE_SENSITIVE)
             .build()
         return try {
-            query.find().any { it.json == raw.json }
+            query.find().any { it.json == raw.json && sameRawEvent(it, raw) }
         } finally {
             query.close()
         }
@@ -269,7 +289,8 @@ internal class DatabaseBackupManager(
         DatabaseOverview(
             recordCount = storage.countRecords(),
             snapshotCount = storage.countSnapshots(),
-            rawDataCount = storage.countRawData()
+            rawDataCount = storage.countRawData(),
+            lastRawId = storage.latestRawId()
         )
     }
 
@@ -356,6 +377,8 @@ internal class DatabaseBackupManager(
         }
 
         return zip.use { archive ->
+            val seen = HashSet<String>()
+            for (entry in archive.entries()) validateEntryName(seen, entry.name)
             val manifestEntry = archive.getEntry(BackupArchiveFormat.ENTRY_MANIFEST)
             val hasDataEntry = archive.getEntry(BackupArchiveFormat.ENTRY_RECORDS) != null ||
                 archive.getEntry(BackupArchiveFormat.ENTRY_SNAPSHOTS) != null ||
@@ -415,11 +438,9 @@ internal class DatabaseBackupManager(
                 onProgress(processed, totalItems)
             }
             runEntries(session)
-            session.finish(onProgress)
-        }.also {
-            val repo = storage.repository
-            if (repo is ObjectBoxRecordRepository) {
-                RecordStorageEvents.notifyRecordsPersisted(repo.drainPersisted())
+            session.finish(manifest, onProgress).also {
+                it.archiveId = manifest.archiveId
+                it.previousArchiveId = manifest.previousArchiveId
             }
         }
     }
@@ -427,12 +448,14 @@ internal class DatabaseBackupManager(
     private fun validateArchive(openInputStream: () -> InputStream): BackupManifest {
         var manifest: BackupManifest? = null
         var hasDataEntry = false
+        val seen = HashSet<String>()
         openInputStream().use { input ->
             ZipInputStream(BufferedInputStream(input, STREAM_BUFFER_BYTES)).use { zip ->
                 val reader = BufferedReader(InputStreamReader(zip, Charsets.UTF_8), STREAM_BUFFER_BYTES)
                 while (true) {
                     val entry = zip.nextEntry ?: break
                     try {
+                        validateEntryName(seen, entry.name)
                         when {
                             entry.name == BackupArchiveFormat.ENTRY_MANIFEST -> {
                                 manifest = validateManifest(reader.readText())
@@ -452,6 +475,12 @@ internal class DatabaseBackupManager(
         return resolvedManifest
     }
 
+    private fun validateEntryName(seen: MutableSet<String>, name: String) {
+        if ((name == BackupArchiveFormat.ENTRY_MANIFEST || BackupArchiveFormat.isDataEntry(name)) && !seen.add(name)) {
+            throw BackupException(BackupErrorReason.INVALID_ARCHIVE, "Duplicate entry $name")
+        }
+    }
+
     private fun validateManifest(text: String): BackupManifest {
         val manifest = try {
             BackupArchiveFormat.parseManifest(text)
@@ -466,6 +495,9 @@ internal class DatabaseBackupManager(
                 BackupErrorReason.UNSUPPORTED_VERSION,
                 "Unsupported backup version: ${manifest.version}"
             )
+        }
+        if (listOf(manifest.recordsCount, manifest.snapshotsCount, manifest.rawDataCount).any { it !in 0..Int.MAX_VALUE.toLong() }) {
+            throw BackupException(BackupErrorReason.INVALID_ARCHIVE, "Invalid backup counts")
         }
         return manifest
     }
@@ -483,6 +515,10 @@ internal class DatabaseBackupManager(
         override fun countRawData(): Long = this@asExportSource.countRawData()
     }
 }
+
+// Older archives carry no event ID. Preserve their original content-based replay rule.
+private fun sameRawEvent(a: RawData, b: RawData) =
+    a.eventId == null || b.eventId == null || a.eventId == b.eventId
 
 private data class RawDataBucketKey(
     val timestamp: Long,
@@ -522,7 +558,11 @@ private class ImportSession(
         }
     }
 
-    fun finish(onProgress: (Int, Int) -> Unit): DatabaseImportResult {
+    fun finish(manifest: BackupManifest, onProgress: (Int, Int) -> Unit): DatabaseImportResult {
+        if (recordsInserted.toLong() + recordsMerged + recordsSkipped != manifest.recordsCount ||
+            snapshotsInserted.toLong() + snapshotsSkipped != manifest.snapshotsCount ||
+            rawDataInserted.toLong() + rawDataSkipped != manifest.rawDataCount
+        ) throw BackupException(BackupErrorReason.CORRUPT_DATA, "Entry counts do not match manifest")
         onProgress(processed, maxOf(expectedTotal, processed))
         return DatabaseImportResult(
             recordsInserted = recordsInserted,
@@ -537,7 +577,7 @@ private class ImportSession(
 
     private fun importRecords(reader: BufferedReader) {
         val chunk = ArrayList<UniversalRecord>(IMPORT_CHUNK_SIZE)
-        forEachJsonLine(reader) { line ->
+        forEachJsonLine(BackupArchiveFormat.ENTRY_RECORDS, reader) { line ->
             chunk.add(decodeValidatedRecord(line))
             if (chunk.size >= IMPORT_CHUNK_SIZE) {
                 processRecordChunk(chunk)
@@ -680,7 +720,7 @@ private class ImportSession(
 
     private fun importSnapshots(reader: BufferedReader) {
         val chunk = ArrayList<RecordSnapshot>(IMPORT_CHUNK_SIZE)
-        forEachJsonLine(reader) { line ->
+        forEachJsonLine(BackupArchiveFormat.ENTRY_SNAPSHOTS, reader) { line ->
             chunk.add(decodeBackupSnapshot(line))
             if (chunk.size >= IMPORT_CHUNK_SIZE) {
                 processSnapshotChunk(chunk)
@@ -782,7 +822,7 @@ private class ImportSession(
 
     private fun importRawData(reader: BufferedReader) {
         val chunk = ArrayList<RawData>(IMPORT_CHUNK_SIZE)
-        forEachJsonLine(reader) { line ->
+        forEachJsonLine(BackupArchiveFormat.ENTRY_RAW_DATA, reader) { line ->
             chunk.add(decodeBackupRawData(line))
             if (chunk.size >= IMPORT_CHUNK_SIZE) {
                 processRawDataChunk(chunk)
@@ -978,10 +1018,16 @@ private class ImportSession(
         }
     }
 
-    private fun forEachJsonLine(reader: BufferedReader, consumer: (String) -> Unit) {
+    private fun forEachJsonLine(entry: String, reader: BufferedReader, consumer: (String) -> Unit) {
+        var row = 0
         while (true) {
             val line = reader.readLine() ?: break
-            if (line.isNotBlank()) consumer(line)
+            row++
+            if (line.isNotBlank()) try {
+                consumer(line)
+            } catch (error: Exception) {
+                throw BackupException(BackupErrorReason.CORRUPT_DATA, "Invalid $entry row $row", error)
+            }
         }
     }
 
@@ -996,42 +1042,45 @@ private class ImportSession(
 
     private fun decodeBackupSnapshot(line: String): RecordSnapshot {
         val json = JsonParser.parseString(line).asJsonObject
-        require(json.get("version")?.asInt == 1) { "Unsupported backup snapshot version" }
-        val key = json.get("key").asString
-        val platform = json.get("platform").asString
-        val identityId = json.get("identityId").asString
-        val recordJson = json.get("recordJson").asString
+        require(json.requiredLong("version") == 1L) { "Unsupported backup snapshot version" }
+        val key = json.requiredText("key")
+        val platform = json.requiredText("platform")
+        val identityId = json.requiredText("identityId")
+        val recordJson = json.requiredText("recordJson")
         require(key.isNotBlank() && platform.isNotBlank() && identityId.isNotBlank()) {
             "Snapshot missing key fields"
         }
-        BackupArchiveFormat.validateSnapshotRecordJson(recordJson)
+        val decoded = BackupArchiveFormat.validateSnapshotRecordJson(recordJson)
+        require(decoded.platform == platform && decoded.identity.contentId == identityId &&
+            decoded.captureTime == json.requiredLong("captureTime")) { "Snapshot metadata mismatch" }
         return RecordSnapshot(
             key = key,
             platform = platform,
             identityId = identityId,
-            captureTime = json.get("captureTime").asLong,
-            legacy = json.get("legacy").asBoolean,
+            captureTime = json.requiredLong("captureTime"),
+            legacy = json.requiredBoolean("legacy"),
             recordJson = recordJson
         )
     }
 
     private fun decodeBackupRawData(line: String): RawData {
         val json = JsonParser.parseString(line).asJsonObject
-        require(json.get("version")?.asInt == 1) { "Unsupported backup raw data version" }
-        val url = json.get("url").asString
-        val payload = json.get("json").asString
+        require(json.requiredLong("version") == 1L) { "Unsupported backup raw data version" }
+        val url = json.requiredText("url")
+        val payload = json.requiredText("json")
         require(url.isNotBlank() || payload.isNotBlank()) { "RawData missing url and payload" }
         fun optStr(key: String): String? =
-            json.get(key)?.takeUnless { it.isJsonNull }?.asString?.takeIf { it.isNotBlank() }
+            json.get(key)?.takeUnless { it.isJsonNull }?.let { json.requiredText(key) }?.takeIf { it.isNotBlank() }
         return RawData(
             url = url,
             json = payload,
-            hostApp = json.get("hostApp").asString,
-            timestamp = json.get("timestamp").asLong,
-            isParsed = json.get("isParsed").asBoolean,
+            hostApp = json.requiredText("hostApp"),
+            timestamp = json.requiredLong("timestamp"),
+            isParsed = json.requiredBoolean("isParsed"),
             pluginId = optStr("pluginId"),
             contentType = optStr("contentType"),
-            payloadEncoding = optStr("payloadEncoding")
+            payloadEncoding = optStr("payloadEncoding"),
+            eventId = optStr("eventId")
         )
     }
 
@@ -1066,5 +1115,5 @@ private class ImportSession(
     )
 
     private fun sameRawData(a: RawData, b: RawData): Boolean =
-        a.timestamp == b.timestamp && a.hostApp == b.hostApp && a.url == b.url && a.json == b.json
+        a.timestamp == b.timestamp && a.hostApp == b.hostApp && a.url == b.url && a.json == b.json && sameRawEvent(a, b)
 }

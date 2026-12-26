@@ -36,8 +36,9 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PullToRefreshListScreen(
-    records: List<UniversalRecord>,
+internal fun PullToRefreshListScreen(
+    page: HomeViewModel.HomePage,
+    loadMore: (Boolean) -> Unit,
     recordsLoaded: Boolean,
     filter: HomeViewModel.HomeFilter,
     onRefresh: suspend () -> Int,
@@ -48,8 +49,25 @@ fun PullToRefreshListScreen(
     onDismissPending: () -> Unit,
     onItemClick: (UniversalRecord) -> Unit
 ) {
-    val listItems = remember(records) { groupRecordsForHome(records) }
-    val recordIds = remember(records) { records.map { it.id } }
+    val listItems = page.items
+    val recordIds = page.ids
+    val nearEnd by remember(listState) {
+        derivedStateOf {
+            val layout = listState.layoutInfo
+            layout.totalItemsCount > 0 &&
+                (layout.visibleItemsInfo.lastOrNull()?.index ?: -1) >= layout.totalItemsCount - 12
+        }
+    }
+    val seek = remember { androidx.compose.runtime.mutableStateOf<Float?>(null) }
+    androidx.compose.runtime.LaunchedEffect(page.ids.size, nearEnd, page.more, seek.value) {
+        val fraction = seek.value
+        if (fraction != null && !page.more) {
+            if (listItems.isNotEmpty()) listState.scrollToItem((fraction * listItems.lastIndex).toInt())
+            seek.value = null
+        } else if (page.more && (nearEnd || fraction != null)) {
+            loadMore(fraction != null)
+        }
+    }
     val scope = rememberCoroutineScope()
     val isAtTop by remember {
         derivedStateOf {
@@ -88,6 +106,7 @@ fun PullToRefreshListScreen(
                 if (listItems.size >= 2) {
                     DateFastScroller(
                         items = listItems,
+                        onSeek = { if (page.more) seek.value = it },
                         listState = listState,
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
@@ -97,7 +116,7 @@ fun PullToRefreshListScreen(
                 }
             }
         ) {
-            if (records.isEmpty()) {
+            if (listItems.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     val emptyText = if (!recordsLoaded) {
                         ""

@@ -1,5 +1,6 @@
 package com.melonhu.indexrecord.ui.components
 
+import com.melonhu.indexrecord.diagnostics.DiagnosticsRedaction
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -65,7 +66,7 @@ private fun startViewIntent(context: Context, url: String, targetPackage: String
     })
     true
 }.onFailure {
-    Log.w(TAG, "Failed to start view intent for $url (pkg=$targetPackage)", it)
+    Log.w(TAG, "Failed to start view intent for ${DiagnosticsRedaction.url(url)} (pkg=$targetPackage)")
 }.getOrDefault(false)
 
 private fun startBrowserIntent(context: Context, url: String): Boolean = runCatching {
@@ -78,7 +79,7 @@ private fun startBrowserIntent(context: Context, url: String): Boolean = runCatc
     })
     true
 }.onFailure {
-    Log.w(TAG, "Failed to start browser selector intent for $url", it)
+    Log.w(TAG, "Failed to start browser selector intent for ${DiagnosticsRedaction.url(url)}")
 }.getOrElse {
     startViewIntent(context, url)
 }

@@ -2,9 +2,6 @@ package com.melonhu.indexrecord.logic.export
 
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
-import com.google.gson.stream.JsonReader
-import com.google.gson.stream.JsonToken
-import java.io.StringReader
 
 internal data class BackupManifest(
     val format: String,
@@ -14,7 +11,9 @@ internal data class BackupManifest(
     val appVersionCode: Int,
     val recordsCount: Long,
     val snapshotsCount: Long,
-    val rawDataCount: Long
+    val rawDataCount: Long,
+    val archiveId: String? = null,
+    val previousArchiveId: String? = null
 )
 
 /**
@@ -40,7 +39,8 @@ internal object BackupArchiveFormat {
         snapshotsCount: Long,
         rawDataCount: Long,
         incremental: Boolean? = null,
-        base: BackupCursor? = null
+        base: BackupCursor? = null,
+        archiveId: String? = null
     ): String = JsonObject().apply {
         addProperty("format", ARCHIVE_FORMAT)
         addProperty("version", ARCHIVE_VERSION)
@@ -53,7 +53,9 @@ internal object BackupArchiveFormat {
         if (incremental != null) {
             addProperty("mode", if (incremental) "incremental" else "full")
         }
+        archiveId?.let { addProperty("archiveId", it) }
         if (base != null) {
+            addProperty("previousArchiveId", base.archiveId)
             addProperty("baseRecordMark", base.recordMark)
             addProperty("baseSnapshotMark", base.snapshotMark)
             addProperty("previousExportAt", base.lastExportAt)
@@ -62,15 +64,21 @@ internal object BackupArchiveFormat {
 
     fun parseManifest(text: String): BackupManifest {
         val json = JsonParser.parseString(text).asJsonObject
+        // Keep missing or malformed counts distinct from a legitimate empty archive.
+        fun count(key: String): Long = json.get(key)?.takeIf {
+            it.isJsonPrimitive && it.asJsonPrimitive.isNumber
+        }?.asString?.toLongOrNull() ?: -1L
         return BackupManifest(
             format = json.get("format")?.asString.orEmpty(),
-            version = json.get("version")?.asInt ?: -1,
+            version = count("version").takeIf { it in 0..Int.MAX_VALUE.toLong() }?.toInt() ?: -1,
             exportedAt = json.get("exportedAt")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
             appVersionName = json.get("appVersionName")?.takeIf { it.isJsonPrimitive }?.asString.orEmpty(),
             appVersionCode = json.get("appVersionCode")?.takeIf { it.isJsonPrimitive }?.asInt ?: 0,
-            recordsCount = json.get("recordsCount")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
-            snapshotsCount = json.get("snapshotsCount")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L,
-            rawDataCount = json.get("rawDataCount")?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
+            recordsCount = count("recordsCount"),
+            snapshotsCount = count("snapshotsCount"),
+            rawDataCount = count("rawDataCount"),
+            archiveId = json.get("archiveId")?.asString,
+            previousArchiveId = json.get("previousArchiveId")?.asString
         )
     }
 
@@ -78,6 +86,7 @@ internal object BackupArchiveFormat {
     fun encodeRecord(record: ExportRecord): String = JsonObject().apply {
         addProperty("version", 1)
         addProperty("id", record.id)
+        if (record.modifiedAt > 0) addProperty("modifiedAt", record.modifiedAt)
         addProperty("platform", record.platform)
         addProperty("recordType", record.recordType)
         addProperty("sourceApp", record.sourceApp)
@@ -115,41 +124,15 @@ internal object BackupArchiveFormat {
         addProperty("hostApp", raw.hostApp)
         addProperty("timestamp", raw.timestamp)
         addProperty("isParsed", raw.isParsed)
+        raw.eventId?.let { addProperty("eventId", it) }
         raw.pluginId?.takeIf { it.isNotBlank() }?.let { addProperty("pluginId", it) }
         raw.contentType?.takeIf { it.isNotBlank() }?.let { addProperty("contentType", it) }
         raw.payloadEncoding?.takeIf { it.isNotBlank() }?.let { addProperty("payloadEncoding", it) }
     }.toString()
 
-    /**
-     * 流式校验快照内嵌的 recordJson（检查 version 与 contentFormat），避免为每条快照构建完整的
-     * Gson DOM 树与 UniversalRecord 实体。
-     */
-    fun validateSnapshotRecordJson(recordJson: String) {
-        var version: Int? = null
-        var contentFormat: String? = null
-        JsonReader(StringReader(recordJson)).use { reader ->
-            reader.beginObject()
-            while (reader.hasNext()) {
-                when (reader.nextName()) {
-                    "version" -> version = if (reader.peek() == JsonToken.NULL) {
-                        reader.nextNull()
-                        null
-                    } else {
-                        reader.nextInt()
-                    }
-                    "contentFormat" -> contentFormat = if (reader.peek() == JsonToken.NULL) {
-                        reader.nextNull()
-                        null
-                    } else {
-                        reader.nextString()
-                    }
-                    else -> reader.skipValue()
-                }
-            }
-            reader.endObject()
+    fun validateSnapshotRecordJson(recordJson: String) =
+        com.melonhu.indexrecord.data.model.decodeSnapshotRecord(recordJson).also {
+            require(it.platform.isNotBlank() && it.platformId.isNotBlank() && it.recordType.isNotBlank())
+            require(RecordBodyFormats.isKnown(it.contentFormat))
         }
-        require(version == 1) { "Unsupported record snapshot version" }
-        val format = requireNotNull(contentFormat) { "Snapshot record missing contentFormat" }
-        require(RecordBodyFormats.isKnown(format)) { "Unsupported record body format: '$format'" }
-    }
 }

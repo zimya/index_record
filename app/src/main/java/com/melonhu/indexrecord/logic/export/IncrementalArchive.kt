@@ -12,33 +12,53 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
 /**
- * 上次导出走到哪一行。三种 mark 各自单调递增，配合 lastExportAt 处理「旧行被重新捕获」。
+ * 上次导出走到哪一行。当前记录使用 changeMark，快照和原文按各自的主键递增。
  */
 internal data class BackupCursor(
     val version: Int = CURRENT_VERSION,
     val lastExportAt: Long = 0,
     val recordMark: Long = 0,
     val snapshotMark: Long = 0,
-    val rawMark: Long = 0
+    val rawMark: Long = 0,
+    val changeMark: Long = 0,
+    val archiveId: String = java.util.UUID.randomUUID().toString()
 ) {
     companion object {
-        const val CURRENT_VERSION = 1
+        const val CURRENT_VERSION = 2
     }
 }
 
 /** 游标落盘。损坏或缺失都当作「首次导出」，不阻断备份。 */
 internal class BackupCursorStore(private val file: File) {
-    fun load(): BackupCursor? {
-        if (!file.isFile) return null
-        val json = runCatching { JsonParser.parseString(file.readText(Charsets.UTF_8)).asJsonObject }.getOrNull() ?: return null
-        if (json.get("version")?.takeIf { it.isJsonPrimitive }?.asInt != BackupCursor.CURRENT_VERSION) return null
-        return BackupCursor(
-            lastExportAt = json.longOrZero("lastExportAt"),
-            recordMark = json.longOrZero("recordMark"),
-            snapshotMark = json.longOrZero("snapshotMark"),
-            rawMark = json.longOrZero("rawMark")
-        )
+    companion object {
+        fun forChain(directory: File, automatic: Boolean): BackupCursorStore {
+            val name = if (automatic) "automatic-cursor.json" else "manual-cursor.json"
+            return BackupCursorStore(File(directory, name))
+        }
     }
+
+    // A manual backup may be on a document provider we cannot list. The automatic
+    // chain is local, so require its predecessor before extending that chain.
+    fun automaticBase(directory: File): BackupCursor? = load()?.takeIf { last ->
+        directory.listFiles()?.any {
+            it.name.endsWith("_${last.archiveId}.zip") && it.isFile && it.length() > 0L
+        } == true
+    }
+
+    fun load(): BackupCursor? = runCatching {
+        val json = JsonParser.parseString(file.readText()).asJsonObject
+        fun number(name: String): Long {
+            val field = json.getAsJsonPrimitive(name)
+            require(field.isNumber)
+            return field.asString.toLong().also { require(it >= 0) }
+        }
+        require(number("version") == BackupCursor.CURRENT_VERSION.toLong())
+        BackupCursor(
+            lastExportAt = number("lastExportAt"), recordMark = number("recordMark"),
+            snapshotMark = number("snapshotMark"), rawMark = number("rawMark"),
+            changeMark = number("changeMark"), archiveId = java.util.UUID.fromString(json.get("archiveId").asString).toString()
+        )
+    }.getOrNull()
 
     fun save(cursor: BackupCursor) {
         val payload = JsonObject().apply {
@@ -47,20 +67,24 @@ internal class BackupCursorStore(private val file: File) {
             addProperty("recordMark", cursor.recordMark)
             addProperty("snapshotMark", cursor.snapshotMark)
             addProperty("rawMark", cursor.rawMark)
+            addProperty("changeMark", cursor.changeMark)
+            addProperty("archiveId", cursor.archiveId)
         }
         file.parentFile?.mkdirs()
         val temporary = File(file.parentFile, "${file.name}.tmp")
         temporary.writeText(payload.toString(), Charsets.UTF_8)
-        if (file.exists()) file.delete()
-        if (!temporary.renameTo(file)) temporary.delete()
+        try {
+            java.nio.file.Files.move(temporary.toPath(), file.toPath(),
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            temporary.delete()
+        }
     }
 
     fun clear() {
-        if (file.exists()) file.delete()
+        java.nio.file.Files.deleteIfExists(file.toPath())
     }
 
-    private fun JsonObject.longOrZero(name: String): Long =
-        get(name)?.takeIf { it.isJsonPrimitive }?.asLong ?: 0L
 }
 
 internal data class ArchiveExportResult(
@@ -79,9 +103,7 @@ internal data class ArchiveExportResult(
  * 归档格式与 DatabaseBackup 的 v1 完全一致：只在 manifest 里追加几个旧版本会忽略的键，
  * 因此增量包仍能被旧版本导入，也不需要数据库迁移。manifest 最后写入——zip 条目顺序不影响读取。
  *
- * 增量判据是「captureTime 晚于上次导出」，不用内容哈希：RecordSnapshot 是 append-only 的，
- * 每次捕获都会新增一行快照并携带当时的完整记录 JSON，所以内容更新天然以新快照的形式进入增量包；
- * 同一行记录被重新捕获时 captureTime 会前进，因此也会被重新带出。
+ * 当前记录以本库修改序号跟踪补丁和关系回写。快照及原文使用各自主键水位。
  */
 internal class IncrementalArchiveWriter(private val source: ExportSource) {
     fun write(
@@ -104,6 +126,8 @@ internal class IncrementalArchiveWriter(private val source: ExportSource) {
         var rawDataWritten = 0
         var recordsSkipped = 0
         var snapshotsSkipped = 0
+        val archiveId = java.util.UUID.randomUUID().toString()
+        var changeMark = base?.changeMark ?: 0L
         var maxRecordId = recordMark
         var maxSnapshotId = snapshotMark
         var maxRawId = rawMark
@@ -122,9 +146,11 @@ internal class IncrementalArchiveWriter(private val source: ExportSource) {
                 onProgress(0, expectedTotal)
 
                 zip.putNextEntry(ZipEntry(ENTRY_RECORDS))
-                source.forEachRecord { record ->
+                source.forEachChangedRecord(base) { record ->
+                    changeMark = maxOf(changeMark, record.changeId)
                     if (record.id > maxRecordId) maxRecordId = record.id
-                    val included = !incremental || record.captureTime > captureFloor || record.id > recordMark
+                    val included = !incremental || record.captureTime > captureFloor || record.id > recordMark ||
+                        record.changeId > (base?.changeMark ?: 0L) || record.modifiedAt > captureFloor
                     if (included) {
                         writer.write(BackupArchiveFormat.encodeRecord(record))
                         writer.write("\n")
@@ -139,7 +165,7 @@ internal class IncrementalArchiveWriter(private val source: ExportSource) {
                 zip.closeEntry()
 
                 zip.putNextEntry(ZipEntry(ENTRY_SNAPSHOTS))
-                source.forEachSnapshot { snapshot ->
+                source.forEachNewSnapshot(snapshotMark) { snapshot ->
                     if (snapshot.id > maxSnapshotId) maxSnapshotId = snapshot.id
                     val included = !incremental || snapshot.captureTime > captureFloor || snapshot.id > snapshotMark
                     if (included) {
@@ -157,7 +183,7 @@ internal class IncrementalArchiveWriter(private val source: ExportSource) {
 
                 if (includeRawData) {
                     zip.putNextEntry(ZipEntry(ENTRY_RAW_DATA))
-                    source.forEachRawData { raw ->
+                    source.forEachNewRaw(rawMark) { raw ->
                         if (raw.id > maxRawId) maxRawId = raw.id
                         val included = !incremental || raw.timestamp > captureFloor || raw.id > rawMark
                         if (included) {
@@ -171,7 +197,9 @@ internal class IncrementalArchiveWriter(private val source: ExportSource) {
                     writer.flush()
                     zip.closeEntry()
                 }
-                onProgress(processed, maxOf(expectedTotal, processed))
+                recordsSkipped = (source.countRecords() - recordsWritten).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+                snapshotsSkipped = (source.countSnapshots() - snapshotsWritten).coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
+                onProgress(expectedTotal, expectedTotal)
             }
 
             zip.putNextEntry(ZipEntry(ENTRY_MANIFEST))
@@ -184,7 +212,8 @@ internal class IncrementalArchiveWriter(private val source: ExportSource) {
                     snapshotsCount = snapshotsWritten.toLong(),
                     rawDataCount = rawDataWritten.toLong(),
                     incremental = incremental,
-                    base = base
+                    base = base,
+                    archiveId = archiveId
                 )
             )
             writer.flush()
@@ -202,7 +231,9 @@ internal class IncrementalArchiveWriter(private val source: ExportSource) {
                 lastExportAt = now,
                 recordMark = maxRecordId,
                 snapshotMark = maxSnapshotId,
-                rawMark = maxRawId
+                rawMark = maxRawId,
+                changeMark = changeMark,
+                archiveId = archiveId
             )
         )
     }

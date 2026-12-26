@@ -2,6 +2,7 @@
 __pycache__/
 *.py[oc]
 build/
+.cxx/
 dist/
 wheels/
 *.egg-info
@@ -33,6 +34,7 @@ release-assets/
 .local/
 
 *.dylib
+/app/libobjectbox-jni-linux*.so
 /research/rednote/static_security
 /research/douban/crack
 /.idea/

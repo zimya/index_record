@@ -51,7 +51,7 @@
 
 - 内置的 BGE-small-zh-v1.5 INT8 在 CPU 上离线处理中文文本。首次开启会单独建立文本索引，需要额外的存储空间。中英混合、多语言和复杂条件的结果排序可能与默认模式不同。
 - 关闭开关即可切回原来的 Gemma 文本索引。两套索引分别保存进度，正文变更时会让两边的旧向量同时失效。
-- 文字匹配、图片下载和 OCR 在两种模式间共用。以文搜图仍需下载 Gemma 模型。极速模式下，GPU 可以并行处理图片向量，CPU 推理则优先完成文本和 OCR。
+- 文字匹配、图片下载和 OCR 在两种模式间共用。Gemma 文本和以文搜图需要 64 位进程及单独下载的模型。极速模式下，GPU 可以并行处理图片向量，CPU 推理则优先完成文本和 OCR。
 
 ### 平台支持
 
@@ -125,8 +125,18 @@
 
 ## 技术栈
 
-- **Android**: Kotlin, Jetpack Compose, Material 3 Expressive（主应用已解耦为纯宿主，不再依赖 Android NDK）
+- **Android**: Kotlin, Jetpack Compose, Material 3 Expressive，USearch 通过 Android NDK 从源码构建
 - **Plugin System**: LibXposed API 102 独立插件架构（见 [research/plugins_doc](research/plugins_doc/README.md) 与 [index_record_plugins_repo](https://github.com/nanguaguag/index_record_plugins_repo)）
 - **Database**: ObjectBox
 - **Networking**: OkHttp
 - **Parsing**: Gson, Jsoup, CommonMark
+
+## 本地构建与回归
+
+使用 JDK 21、Android SDK 36、NDK 28.2.13676358 和 CMake 3.22.1。macOS 和 Linux 下的桌面集成测试还需要支持 C++17 的 clang++ 或 g++。在仓库根目录运行以下命令。
+
+```sh
+./gradlew clean test :app:lintDebug :app:assembleDebug :app:assembleRelease
+```
+
+[极速索引分支的修复记录](docs/fast-index-audit-fixes.md)列出了数据兼容策略、回归用例和设备验证范围。

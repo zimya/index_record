@@ -1,6 +1,7 @@
 package com.melonhu.indexrecord.search
 
 import com.melonhu.indexrecord.ObjectBox
+import com.melonhu.indexrecord.search.SearchFtsStore.KeySource
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.bodyPlainText
 import io.objectbox.BoxStore
@@ -172,6 +173,25 @@ internal object RrfFusion {
     }
 }
 
+internal suspend fun <T> SearchFtsStore.searchPages(
+    filter: SearchFilter, sources: List<KeySource>, limit: Int,
+    score: (T) -> Float, search: (LongArray) -> List<T>
+): List<T> {
+    var best = emptyList<T>()
+    for (source in sources) {
+        var after = 0L
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val keys = keyPage(source, filter, after, 4096)
+            if (keys.isEmpty()) break
+            best = (best + search(keys)).sortedByDescending(score).take(limit)
+            if (keys.size < 4096) break
+            after = VectorIndexStore.extractId(keys.last())
+        }
+    }
+    return best
+}
+
 internal class HybridSearchEngine(
     private val ftsStore: SearchFtsStore,
     private val vectorWriter: SearchVectorWriter,
@@ -215,7 +235,7 @@ internal class HybridSearchEngine(
             // Capture one model/namespace pair for the whole query, including metadata filtering.
             val mode = textModeFlow.value
             val gemmaReady = modelManager.downloadState.value.status == ModelDownloadStatus.READY
-            val fastText = mode.isFast && runTextSemantic
+            val fastText = mode.isFast && runTextSemantic && UsearchNative.available
             var semanticError: String? = if (
                 filter.hasSemanticSource && !gemmaReady && !fastText && !runTextExact && !runOcrExact
             ) MODEL_NOT_DOWNLOADED_ERROR else null
@@ -227,7 +247,7 @@ internal class HybridSearchEngine(
                 ) modelManager.embedQuery(trimmed) else null
             }
             val textDeferred = async {
-                if (!runTextSemantic || (!mode.isFast && !gemmaReady)) return@async null
+                if (!runTextSemantic || !UsearchNative.available || (!mode.isFast && !gemmaReady)) return@async null
                 val index = vectorWriter.store(mode)
                 if (index.size() == 0L) return@async null
                 val queryVec = if (mode.isFast) {
@@ -244,7 +264,8 @@ internal class HybridSearchEngine(
                 val rawHits = when {
                     mode.isFast -> searchFastText(index, queryVec, filter, chunkLimit)
                     filter.hasMetadataFilter ->
-                        index.searchTextInKeys(queryVec, ftsStore.getMatchingTextVectorKeys(filter), chunkLimit)
+                        ftsStore.searchPages(filter, listOf(KeySource.QUALITY, KeySource.LEGACY), chunkLimit,
+                            TextVectorHit::similarity) { index.searchTextInKeys(queryVec, it, chunkLimit) }
                     else -> index.searchTextTopK(queryVec, chunkLimit)
                 }.filter { it.similarity >= mode.minSimilarity }
                 val chunkIds = rawHits.filter { it.isChunk }.map { it.id }
@@ -255,7 +276,8 @@ internal class HybridSearchEngine(
                 val queryVec = gemma.await() ?: return@async emptyList()
                 val index = vectorWriter.store(TextIndexMode.QUALITY)
                 val hits = if (filter.hasMetadataFilter) {
-                    index.searchImageInKeys(queryVec, ftsStore.getMatchingImageIds(filter).toLongArray(), routeLimit)
+                    ftsStore.searchPages(filter, listOf(KeySource.IMAGE), routeLimit,
+                        VectorHit::similarity) { index.searchImageInKeys(queryVec, it, routeLimit) }
                 } else {
                     index.searchImageTopK(queryVec, routeLimit)
                 }.filter { it.similarity >= MIN_VISUAL_SIMILARITY }
@@ -360,19 +382,9 @@ internal class HybridSearchEngine(
         }
         // HNSW may miss an isolated document in a very repetitive collection. Use the
         // same bounded exact search as metadata filters when no approximate hit qualifies.
-        var best = emptyList<TextVectorHit>()
-        var afterId = 0L
-        val pageSize = 4096
-        while (true) {
-            currentCoroutineContext().ensureActive()
-            val keys = ftsStore.fastTextKeyPage(filter, afterId, pageSize)
-            if (keys.isEmpty()) break
-            val page = index.searchTextInKeys(query, keys, limit)
-            best = (best + page).sortedByDescending { it.similarity }.take(limit)
-            if (keys.size < pageSize) break
-            afterId = VectorIndexStore.extractId(keys.last())
+        return ftsStore.searchPages(filter, listOf(KeySource.FAST), limit, TextVectorHit::similarity) {
+            index.searchTextInKeys(query, it, limit)
         }
-        return best
     }
 
     private fun extractSemanticSnippet(

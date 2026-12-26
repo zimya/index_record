@@ -53,9 +53,14 @@ internal object SearchRuntime {
     private var powerReceiverRegistered = false
     private var networkCallbackRegistered = false
 
+    private var clearPending = false
     private val storageObserver = object : RecordStorageObserver {
         override fun onRecordsPersisted(records: List<UniversalRecord>) {
             this@SearchRuntime.onRecordsPersisted(records)
+        }
+
+        override fun onImportCommitted() {
+            coordinator?.scheduleBackfill()
         }
 
         override fun onDatabaseCleared() {
@@ -95,8 +100,12 @@ internal object SearchRuntime {
                     modelManager = coord.modelManager,
                     store = ObjectBox.store
                 )
-                coordinator = coord
-                engine = eng
+                synchronized(this@SearchRuntime) {
+                    if (clearPending) coord.clearAllIndexes()
+                    clearPending = false
+                    coordinator = coord
+                    engine = eng
+                }
                 deferred.complete(eng)
                 coord.start()
                 coord.state.collect { state ->
@@ -118,16 +127,8 @@ internal object SearchRuntime {
     }
 
     fun onRecordsPersisted(records: List<UniversalRecord>) {
-        if (records.isEmpty()) return
-        val coord = coordinator
-        if (coord != null) {
-            coord.onRecordsPersisted(records)
-        } else {
-            runtimeScope.launch {
-                awaitEngine()
-                coordinator?.onRecordsPersisted(records)
-            }
-        }
+        // Before init completes, coord.start() will read the same durable change log.
+        coordinator?.onRecordsPersisted(records)
     }
 
     fun boostForSearchScreen() {
@@ -182,16 +183,10 @@ internal object SearchRuntime {
         coordinator?.deleteDownloadedModel()
     }
 
+    @Synchronized
     fun clearAllIndexes() {
-        val coord = coordinator
-        if (coord != null) {
-            coord.clearAllIndexes()
-        } else {
-            runtimeScope.launch {
-                awaitEngine()
-                coordinator?.clearAllIndexes()
-            }
-        }
+        val current = coordinator
+        if (current == null) clearPending = true else current.clearAllIndexes()
     }
 
     private fun registerPowerReceiver(context: Context) {

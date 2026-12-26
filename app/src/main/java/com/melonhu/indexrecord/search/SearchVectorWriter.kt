@@ -21,13 +21,27 @@ internal class SearchVectorWriter(
     private var needsReplay = true
 
     init {
+        if (UsearchNative.available) restore()
+    }
+
+    private fun restore() {
         replayIfNeeded()
+        for (mode in TextIndexMode.entries) {
+            if (mode.isFast && !fastFile.exists() && !fast.isInitialized() &&
+                fts.getIndexingCounts(mode).doneText == 0 && !fts.hasFastVectors()) continue
+            val index = store(mode)
+            if (!fts.verifySnapshot(mode, index)) {
+                index.clear()
+                pending[mode.ordinal] = 0
+                hasDelta[mode.ordinal] = false
+            }
+        }
     }
 
     fun store(mode: TextIndexMode) = if (mode.isFast) fast.value else quality
 
     private fun replayIfNeeded() {
-        if (!needsReplay) return
+        if (!UsearchNative.available || !needsReplay) return
         for (mode in TextIndexMode.entries) {
             val changes = fts.pendingVectorChanges(mode)
             pending[mode.ordinal] = if (changes.isNotEmpty()) store(mode).applyChanges(changes) else 0
@@ -40,7 +54,7 @@ internal class SearchVectorWriter(
     private fun update(allowCheckpoint: Boolean = true, commit: () -> List<VectorChange>) {
         replayIfNeeded()
         val changes = commit()
-        if (changes.isEmpty()) return
+        if (!UsearchNative.available || changes.isEmpty()) return
         needsReplay = true
         for ((mode, batch) in changes.groupBy { it.mode }) {
             hasDelta[mode.ordinal] = true
@@ -65,9 +79,10 @@ internal class SearchVectorWriter(
     fun writeImage(id: Long, vector: FloatArray?) = update { fts.commitImageVector(id, vector) }
 
     private fun checkpoint(mode: TextIndexMode) {
-        if (pending[mode.ordinal] == 0 && !hasDelta[mode.ordinal]) return
-        store(mode).flushIfDirty()
-        fts.clearVectorChanges(mode)
+        if (!UsearchNative.available || (pending[mode.ordinal] == 0 && !hasDelta[mode.ordinal])) return
+        val index = store(mode)
+        index.flushIfDirty()
+        fts.acknowledgeSnapshot(mode, index.snapshotSignature(mode))
         pending[mode.ordinal] = 0
         hasDelta[mode.ordinal] = false
     }

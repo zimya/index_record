@@ -244,7 +244,7 @@ fun FilterBottomSheet(
     if (showDatePicker) {
         val initial = (if (pickingStart) startMillis else endMillis)
             ?: System.currentTimeMillis()
-        val dateState = rememberDatePickerState(initialSelectedDateMillis = initial)
+        val dateState = rememberDatePickerState(initialSelectedDateMillis = pickerDay(initial, zone))
         DatePickerDialog(
             onDismissRequest = { showDatePicker = false },
             confirmButton = {
@@ -253,7 +253,7 @@ fun FilterBottomSheet(
                         val dateMillis = dateState.selectedDateMillis
                         showDatePicker = false
                         if (dateMillis == null) return@TextButton
-                        val localDate = Instant.ofEpochMilli(dateMillis).atZone(zone).toLocalDate()
+                        val localDate = pickerDate(dateMillis)
                         val existing = if (pickingStart) startMillis else endMillis
                         val existingTime =
                             existing?.let { Instant.ofEpochMilli(it).atZone(zone).toLocalTime() } ?: LocalTime.of(0, 0)
@@ -315,6 +315,12 @@ private fun FilterChipWithCheck(
         }
     )
 }
+
+internal fun pickerDay(millis: Long, zone: ZoneId): Long =
+    Instant.ofEpochMilli(millis).atZone(zone).toLocalDate().atStartOfDay(java.time.ZoneOffset.UTC).toInstant().toEpochMilli()
+
+internal fun pickerDate(millis: Long): java.time.LocalDate =
+    Instant.ofEpochMilli(millis).atZone(java.time.ZoneOffset.UTC).toLocalDate()
 
 private fun formatDateTime(millis: Long?): String? {
     if (millis == null) return null

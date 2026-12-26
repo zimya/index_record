@@ -147,6 +147,7 @@ object RecordSyncBridge : Binder() {
         val ctx = appContext ?: return false
         val uid = Binder.getCallingUid()
         if (uid == android.os.Process.myUid()) return true
+        PluginDiscoveryManager.awaitDiscovery()
         val callerPkgs = ctx.packageManager.getPackagesForUid(uid)?.toSet().orEmpty()
         if (callerPkgs.isEmpty()) return false
         if (pluginId.isNotBlank()) {
@@ -192,6 +193,7 @@ object RecordSyncBridge : Binder() {
 
         return try {
             val entity = RawData(
+                eventId = java.util.UUID.randomUUID().toString(),
                 url = url,
                 json = json,
                 hostApp = hostApp,

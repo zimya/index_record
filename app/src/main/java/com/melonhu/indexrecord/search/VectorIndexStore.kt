@@ -37,7 +37,7 @@ internal class VectorIndexStore(
 
     init {
         indexFile.parentFile?.mkdirs()
-        nativePtr = openOrCreate()
+        if (UsearchNative.available) nativePtr = openOrCreate()
     }
 
     private fun openOrCreate(): Long {
@@ -53,7 +53,7 @@ internal class VectorIndexStore(
             if (loaded != null && loaded != 0L) {
                 if (UsearchNative.nativeDimensions(loaded) != dimensions) {
                     UsearchNative.nativeDestroy(loaded)
-                    error("Unexpected vector dimensions in ${indexFile.name}")
+                    return createIndex()
                 }
                 return loaded
             }
@@ -71,12 +71,16 @@ internal class VectorIndexStore(
         expansionSearch = DEFAULT_EXPANSION_SEARCH
     )
 
+    fun contains(key: Long) = rwLock.read {
+        nativePtr != 0L && UsearchNative.nativeContains(nativePtr, key)
+    }
+
     fun size(): Long = rwLock.read {
         if (nativePtr == 0L) 0L else UsearchNative.nativeSize(nativePtr)
     }
 
     fun applyChanges(changes: List<VectorChange>): Int {
-        if (changes.isEmpty()) return 0
+        if (!UsearchNative.available || changes.isEmpty()) return 0
         return rwLock.write {
             ensureOpen()
             var applied = 0
@@ -219,6 +223,12 @@ internal class VectorIndexStore(
         }
     }
 
+    // Bump the model identifier when the embeddings, tokenizer or key layout change.
+    fun snapshotSignature(mode: TextIndexMode): String = rwLock.read {
+        val model = if (mode.isFast) "bge-small-zh-v1.5-b9837c19" else "embeddinggemma-v1"
+        "$model-$dimensions:${indexFile.length()}:${indexFile.lastModified()}:${size()}"
+    }
+
     fun flushIfDirty() {
         rwLock.write {
             if (!dirty || nativePtr == 0L) return
@@ -241,14 +251,14 @@ internal class VectorIndexStore(
             if (indexFile.exists()) indexFile.delete()
             val tmpFile = File(indexFile.parentFile, "${indexFile.name}.tmp")
             if (tmpFile.exists()) tmpFile.delete()
-            nativePtr = createIndex()
+            if (UsearchNative.available) nativePtr = createIndex()
             dirty = false
         }
     }
 
     private fun ensureOpen() {
         if (nativePtr == 0L) {
-            nativePtr = openOrCreate()
+            if (UsearchNative.available) nativePtr = openOrCreate()
         }
     }
 

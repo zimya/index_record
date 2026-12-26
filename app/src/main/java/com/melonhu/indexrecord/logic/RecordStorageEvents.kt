@@ -6,6 +6,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 internal interface RecordStorageObserver {
     fun onRecordsPersisted(records: List<UniversalRecord>) {}
+    // A bulk import can affect the entire library. Consumers use their own durable cursor.
+    fun onImportCommitted() {}
     fun onDatabaseCleared() {}
 }
 
@@ -32,6 +34,16 @@ internal object RecordStorageEvents {
                 observer.onRecordsPersisted(records)
             } catch (t: Throwable) {
                 runCatching { Log.e(TAG, "Observer failed in onRecordsPersisted", t) }
+            }
+        }
+    }
+
+    fun notifyImportCommitted() {
+        for (observer in observers) {
+            try {
+                observer.onImportCommitted()
+            } catch (t: Throwable) {
+                runCatching { Log.e(TAG, "Observer failed in onImportCommitted", t) }
             }
         }
     }

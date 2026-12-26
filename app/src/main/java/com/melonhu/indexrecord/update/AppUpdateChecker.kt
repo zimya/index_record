@@ -27,7 +27,8 @@ data class AppUpdateInfo(
     val changelog: String,
     val assetFileName: String,
     val proxyDownloadUrl: String,
-    val directDownloadUrl: String
+    val directDownloadUrl: String,
+    val canDownload: Boolean = true
 ) {
     val versionKey: String get() = "$versionName:$versionCode"
 }
@@ -88,7 +89,8 @@ object AppUpdateChecker {
             changelog = remote.changelog,
             assetFileName = assetName ?: "index-record-$resolvedVersion.apk",
             proxyDownloadUrl = "$PROXY_PREFIX$directUrl",
-            directDownloadUrl = directUrl
+            directDownloadUrl = directUrl,
+            canDownload = directUrl != RELEASES_FALLBACK_URL
         )
     }
 
@@ -169,12 +171,12 @@ object AppUpdateChecker {
     }
 
     internal fun selectApkAsset(assets: List<String>, supportedAbis: Array<String>): String? {
-        val apkAssets = assets.filter { it.endsWith(".apk", ignoreCase = true) }
+        val apkAssets = assets.filter { it.endsWith(".apk", ignoreCase = true) && File(it).name == it }
         if (apkAssets.isEmpty()) return null
         for (abi in supportedAbis) {
-            apkAssets.firstOrNull { it.contains(abi, ignoreCase = true) }?.let { return it }
+            val match = Regex("(?<![a-z0-9])${Regex.escape(abi)}(?![a-z0-9]|_64)", RegexOption.IGNORE_CASE)
+            apkAssets.firstOrNull { match.containsMatchIn(it) }?.let { return it }
         }
         return apkAssets.firstOrNull { it.contains("universal", ignoreCase = true) }
-            ?: apkAssets.first()
     }
 }

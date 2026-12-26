@@ -140,10 +140,8 @@ Java_com_melonhu_indexrecord_search_UsearchNative_nativeOpen(
                     auto new_st = rebuilt.index.stats();
                     std::string tmp_path = path + ".rebuild.tmp";
                     auto save_res = rebuilt.index.save(tmp_path.c_str());
-                    if (save_res) {
-                        std::remove(path.c_str());
-                        std::rename(tmp_path.c_str(), path.c_str());
-                    } else {
+                    // POSIX rename replaces the old snapshot atomically on the same volume.
+                    if (!save_res || std::rename(tmp_path.c_str(), path.c_str()) != 0) {
                         std::remove(tmp_path.c_str());
                     }
                     made.index = std::move(rebuilt.index);

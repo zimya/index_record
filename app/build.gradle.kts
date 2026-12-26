@@ -33,8 +33,20 @@ kapt {
 
 android {
     namespace = "com.melonhu.indexrecord"
-    compileSdk = 34
-    androidResources { noCompress += "onnx" }
+    compileSdk = 36
+    androidResources {
+        noCompress += "onnx"
+        localeFilters += setOf("zh", "zh-rCN", "zh-rTW", "zh-rHK", "en")
+    }
+    // Keep JNI fixes and ABI coverage in sync with the packaged binaries.
+    ndkVersion = "28.2.13676358"
+    sourceSets["main"].jniLibs.setSrcDirs(emptyList<String>())
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
+    }
 
     defaultConfig {
         applicationId = "com.melonhu.indexrecord"
@@ -42,14 +54,13 @@ android {
         targetSdk = 34
         versionCode = getGitCommitCount()
         versionName = "0.12.0"
-        resourceConfigurations += listOf("zh", "zh-rCN", "zh-rTW", "zh-rHK", "en")
     }
 
     splits {
         abi {
             isEnable = true
             reset()
-            include("arm64-v8a", "armeabi-v7a")
+            include("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
             isUniversalApk = true
         }
     }
@@ -117,10 +128,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
         isCoreLibraryDesugaringEnabled = true
     }
-    kotlinOptions {
-        jvmTarget = "17"
-        freeCompilerArgs += listOf("-Xskip-metadata-version-check")
-    }
+}
+
+kotlin {
+    compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
 }
 
 dependencies {
@@ -132,13 +143,13 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.0")
 
     // Compose
-    val composeBom = platform("androidx.compose:compose-bom:2024.06.00")
+    val composeBom = platform("androidx.compose:compose-bom:2025.12.00")
     implementation(composeBom)
     androidTestImplementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
-    implementation("androidx.compose.material3:material3:1.5.0-alpha22")
+    implementation("androidx.compose.material3:material3:1.5.0-alpha08")
     implementation("androidx.compose.material:material-icons-extended")
 
     // Navigation
@@ -147,7 +158,7 @@ dependencies {
     // Gson
     implementation("com.google.code.gson:gson:2.10.1")
     implementation("org.jsoup:jsoup:1.17.2")
-        implementation("org.brotli:dec:0.1.2")
+    implementation("org.brotli:dec:0.1.2")
 
     // Markdown & Syntax & Math
     implementation("dev.snipme:highlights:1.1.0")
@@ -189,11 +200,34 @@ project.afterEvaluate {
     // 只有在 debug 模式下才排除 objectbox-android (因为 objectbrowser 自带了)
     // 防止类重复冲突
     configurations.findByName("debugRuntimeClasspath")?.exclude(group = "io.objectbox", module = "objectbox-android")
-    // libxposed 102.0.0 的 aar metadata 中 minCompileSdk 声明为 37，忽略此项检查
-    tasks.withType<org.jetbrains.kotlin.gradle.tasks.KotlinCompile>().configureEach {
-        exclude("**/me/melon/record/**")
+
+}
+
+// Exercise the production JNI bridge and ObjectBox transactions against temporary host databases.
+val hostOs = System.getProperty("os.name")
+if (hostOs.startsWith("Mac") || hostOs.startsWith("Linux")) {
+    val mac = hostOs.startsWith("Mac")
+    val hostLibs = layout.buildDirectory.dir("native-tests")
+    val compileHostIndex = tasks.register<Exec>("compileHostIndex") {
+        val output = hostLibs.get().file(System.mapLibraryName("usearch_jni")).asFile
+        val jni = File(System.getProperty("java.home"), "include")
+        inputs.dir("src/main/cpp")
+        inputs.dir("src/test/native")
+        outputs.file(output)
+        doFirst { output.parentFile.mkdirs() }
+        commandLine(
+            if (mac) "clang++" else "g++", "-std=c++17", "-O2", "-fPIC",
+            if (mac) "-dynamiclib" else "-shared",
+            "-Isrc/test/native", "-I$jni", "-I$jni/${if (mac) "darwin" else "linux"}",
+            "-Isrc/main/cpp/third_party", "src/main/cpp/usearch_jni.cpp", "-o", output.absolutePath
+        )
     }
-    tasks.matching { it.name.contains("AarMetadata") }.configureEach {
-        enabled = false
+    android.sourceSets["test"].java.srcDir("src/desktopTest/java")
+    dependencies {
+        testRuntimeOnly("io.objectbox:objectbox-${if (mac) "macos" else "linux"}:3.7.1")
+    }
+    tasks.withType<Test>().configureEach {
+        dependsOn(compileHostIndex)
+        systemProperty("java.library.path", hostLibs.get().asFile.path)
     }
 }

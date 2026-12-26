@@ -15,6 +15,8 @@ internal object IndexStatus {
     const val FAILED = 2
 }
 
+internal data class OcrUpdate(val imageId: Long, val recordId: Long, val text: String?, val status: Int)
+
 internal data class FtsHit(
     val recordId: Long,
     val bm25Score: Double
@@ -143,12 +145,14 @@ internal class SearchFtsStore(
         }
         connection = driver.open(dbPath)
         initSchema()
+        flushOcr()
     }
 
     private fun initSchema() = synchronized(lock) {
         connection.exec("PRAGMA journal_mode=WAL;")
         connection.exec("PRAGMA synchronous=NORMAL;")
         connection.exec("PRAGMA busy_timeout=5000;")
+        connection.exec("CREATE TABLE IF NOT EXISTS dirty_ocr(record_id INTEGER PRIMARY KEY)")
 
         connection.exec(
             """
@@ -353,6 +357,10 @@ internal class SearchFtsStore(
         }
     }
 
+    fun watermark(key: String): Long = synchronized(lock) { queryMeta(key)?.toLongOrNull() ?: 0L }
+
+    fun acknowledge(key: String, value: Long) = synchronized(lock) { setMeta(key, value.toString()) }
+
     fun getAllIndexedRecordIds(): HashSet<Long> = synchronized(lock) {
         val ids = HashSet<Long>()
         connection.prepare("SELECT record_id FROM record_index_state").use { stmt ->
@@ -391,6 +399,23 @@ internal class SearchFtsStore(
             item.recordId
         )
 
+        // The caller supplies the merged current record, including its complete image set.
+        val urls = item.imageUrls.asSequence().map(String::trim).filter(String::isNotEmpty).toSet()
+        if (existingHash != null) {
+            val removed = mutableListOf<Long>()
+            withStatement("SELECT id, image_url FROM image_index_state WHERE record_id = ?") { stmt ->
+                stmt.bindLong(1, item.recordId)
+                while (stmt.step()) if (stmt.getText(1) !in urls) removed.add(stmt.getLong(0))
+            }
+            for (id in removed) {
+                withStatement("DELETE FROM image_index_state WHERE id = ?") { stmt ->
+                    stmt.bindLong(1, id)
+                    stmt.step()
+                }
+                removals.add(VectorChange(VectorIndexStore.imageKey(id), null))
+            }
+            if (removed.isNotEmpty() && existingHash == hash) refreshFtsOcrColumn(item.recordId)
+        }
         if (existingHash != hash) {
             if (existingHash != null) {
                 removals.add(VectorChange(VectorIndexStore.textKey(item.recordId), null))
@@ -454,9 +479,7 @@ internal class SearchFtsStore(
             }
         }
 
-        for (rawUrl in item.imageUrls) {
-            val url = rawUrl.trim()
-            if (url.isEmpty()) continue
+        for (url in urls) {
             withStatement(
                 """
                 INSERT OR IGNORE INTO image_index_state(
@@ -730,6 +753,54 @@ internal class SearchFtsStore(
         connection.exec("DELETE FROM ${mode.journal};")
     }
 
+    private fun snapshotKey(mode: TextIndexMode) = "snapshot.${mode.name}"
+
+    fun acknowledgeSnapshot(mode: TextIndexMode, signature: String) = synchronized(lock) {
+        inTx {
+            connection.exec("DELETE FROM ${mode.journal}")
+            setMeta(snapshotKey(mode), signature)
+        }
+    }
+
+    fun hasFastVectors(): Boolean = synchronized(lock) {
+        withStatement("SELECT 1 FROM bge_chunks WHERE vec_status=1 LIMIT 1") { it.step() }
+    }
+
+    // The SQL journal only covers changes since the last snapshot. A missing or stale
+    // base cannot be repaired by replay alone. Validate keys, not document counts.
+    fun verifySnapshot(mode: TextIndexMode, index: VectorIndexStore): Boolean = synchronized(lock) {
+        val previous = queryMeta(snapshotKey(mode))
+        val signature = index.snapshotSignature(mode)
+        val replay = withStatement("SELECT 1 FROM ${mode.journal} LIMIT 1") { it.step() }
+        // An unchanged checkpoint needs no per-vector JNI calls. Legacy files and replay
+        // require a full key check, including any image vectors in the quality store.
+        if (!replay && previous == signature) return@synchronized true
+        var expected = 0L
+        fun matches(sql: String, key: (Long) -> Long): Boolean = withStatement(sql) { stmt ->
+            while (stmt.step()) {
+                if (!index.contains(key(stmt.getLong(0)))) return@withStatement false
+                expected++
+            }
+            true
+        }
+        val chunks = matches("SELECT id FROM ${mode.chunks} WHERE vec_status=1") { VectorIndexStore.textChunkKey(it) }
+        val compatible = previous.isNullOrBlank() || previous.substringBefore(':') == signature.substringBefore(':')
+        val valid = compatible && chunks && (mode.isFast || (
+            matches("SELECT id FROM image_index_state WHERE vec_status=1") { VectorIndexStore.imageKey(it) } &&
+            matches("SELECT record_id FROM record_index_state r WHERE text_vec_status=1 AND NOT EXISTS " +
+                "(SELECT 1 FROM text_chunk_index_state c WHERE c.record_id=r.record_id)") { it }
+        )) && expected == index.size()
+        if (valid && !replay) setMeta(snapshotKey(mode), signature)
+        if (!valid) inTx {
+            setMeta(snapshotKey(mode), "")
+            connection.exec("DELETE FROM ${mode.journal}")
+            connection.exec("DELETE FROM ${mode.chunks}")
+            connection.exec("UPDATE record_index_state SET ${mode.statusColumn}=0 WHERE ${mode.statusColumn} != 0")
+            if (!mode.isFast) connection.exec("UPDATE image_index_state SET vec_status=0 WHERE vec_status=1")
+        }
+        valid
+    }
+
     fun isTextChunkMigrationDone(): Boolean = synchronized(lock) {
         queryMeta(META_TEXT_CHUNK_MIGRATION) == META_DONE
     }
@@ -819,41 +890,47 @@ internal class SearchFtsStore(
     }
 
     fun markImageOcrResult(
-        imageId: Long,
-        recordId: Long,
-        ocrText: String?,
-        ocrStatus: Int,
-        now: Long = System.currentTimeMillis()
-    ) {
-        synchronized(lock) {
-            inTx {
-                if (ocrText != null) {
-                    withStatement(
-                        """
-                        UPDATE image_index_state
-                        SET ocr_text = ?, ocr_status = ?, updated_at = ?
-                        WHERE id = ?
-                        """.trimIndent()
-                    ) { stmt ->
-                        stmt.bindText(1, ocrText)
-                        stmt.bindLong(2, ocrStatus.toLong())
-                        stmt.bindLong(3, now)
-                        stmt.bindLong(4, imageId)
-                        stmt.step()
-                    }
-                    refreshFtsOcrColumn(recordId)
-                } else {
-                    withStatement(
-                        "UPDATE image_index_state SET ocr_status = ?, updated_at = ? WHERE id = ?"
-                    ) { stmt ->
-                        stmt.bindLong(1, ocrStatus.toLong())
-                        stmt.bindLong(2, now)
-                        stmt.bindLong(3, imageId)
+        imageId: Long, recordId: Long, ocrText: String?, ocrStatus: Int, now: Long = System.currentTimeMillis()
+    ) = commitOcr(listOf(OcrUpdate(imageId, recordId, ocrText, ocrStatus)), now)
+
+    fun commitOcr(
+        updates: List<OcrUpdate>, now: Long = System.currentTimeMillis(), deferRefresh: Boolean = false
+    ) = synchronized(lock) {
+        inTx {
+            val changed = mutableSetOf<Long>()
+            for (item in updates) {
+                withStatement("UPDATE image_index_state SET ocr_text=COALESCE(?,ocr_text), " +
+                    "ocr_status=?, updated_at=? WHERE id=? AND record_id=? RETURNING record_id") { stmt ->
+                    if (item.text == null) stmt.bindNull(1) else stmt.bindText(1, item.text)
+                    stmt.bindLong(2, item.status.toLong())
+                    stmt.bindLong(3, now)
+                    stmt.bindLong(4, item.imageId)
+                    stmt.bindLong(5, item.recordId)
+                    if (stmt.step() && item.text != null) changed.add(item.recordId)
+                }
+            }
+            if (deferRefresh) {
+                withStatement("INSERT OR IGNORE INTO dirty_ocr(record_id) VALUES (?)") { stmt ->
+                    for (id in changed) {
+                        stmt.reset()
+                        stmt.bindLong(1, id)
                         stmt.step()
                     }
                 }
-            }
+            } else changed.forEach(::refreshFtsOcrColumn)
         }
+    }
+
+    /** Coalesce concurrent images per record. The queue survives interruption between OCR and FTS. */
+    fun flushOcr(): Int = synchronized(lock) {
+        val ids = withStatement("SELECT record_id FROM dirty_ocr") { stmt ->
+            buildList { while (stmt.step()) add(stmt.getLong(0)) }
+        }
+        if (ids.isNotEmpty()) inTx {
+            ids.forEach(::refreshFtsOcrColumn)
+            connection.exec("DELETE FROM dirty_ocr")
+        }
+        ids.size
     }
 
     fun markImageVectorResult(
@@ -1131,69 +1208,63 @@ internal class SearchFtsStore(
     }
 
     /** Page by immutable chunk id. A broad filter must not discard older matches. */
-    fun fastTextKeyPage(filter: SearchFilter, afterId: Long, limit: Int): LongArray = synchronized(lock) {
+    enum class KeySource { FAST, QUALITY, LEGACY, IMAGE }
+
+    fun fastTextKeyPage(filter: SearchFilter, afterId: Long, limit: Int): LongArray =
+        keyPage(KeySource.FAST, filter, afterId, limit)
+
+    fun keyPage(source: KeySource, filter: SearchFilter, afterId: Long, limit: Int): LongArray = synchronized(lock) {
         val meta = buildMetadataClause(filter, "s")
         if (filter.hasMetadataFilter && meta == null) return@synchronized LongArray(0)
-        val join = if (meta == null) "" else "JOIN record_index_state s ON c.record_id = s.record_id"
+        val table = when (source) {
+            KeySource.FAST -> "bge_chunks"
+            KeySource.QUALITY -> "text_chunk_index_state"
+            KeySource.IMAGE -> "image_index_state"
+            KeySource.LEGACY -> "record_index_state"
+        }
         val criteria = if (meta == null) "" else "AND ${meta.sql}"
+        val join = if (meta == null) "" else "JOIN record_index_state s ON c.record_id = s.record_id"
+        val sql = if (source == KeySource.LEGACY) {
+            "SELECT s.record_id FROM record_index_state s WHERE s.record_id > ? AND s.text_vec_status=1 " +
+                "AND NOT EXISTS (SELECT 1 FROM text_chunk_index_state c WHERE c.record_id=s.record_id) " +
+                "$criteria ORDER BY s.record_id LIMIT ?"
+        } else {
+            "SELECT c.id FROM $table c $join WHERE c.id > ? AND c.vec_status = 1 $criteria ORDER BY c.id LIMIT ?"
+        }
         val keys = LongArray(limit)
         var count = 0
-        connection.prepare(
-            "SELECT c.id FROM bge_chunks c $join WHERE c.id > ? AND c.vec_status = 1 $criteria ORDER BY c.id LIMIT ?"
-        ).use { stmt ->
+        connection.prepare(sql).use { stmt ->
             stmt.bindLong(1, afterId)
             val last = meta?.bindArgs?.invoke(stmt, 2) ?: 2
             stmt.bindLong(last, limit.toLong())
-            while (stmt.step()) keys[count++] = VectorIndexStore.textChunkKey(stmt.getLong(0))
+            while (stmt.step()) {
+                val id = stmt.getLong(0)
+                keys[count++] = when (source) {
+                    KeySource.FAST, KeySource.QUALITY -> VectorIndexStore.textChunkKey(id)
+                    else -> id
+                }
+            }
         }
         if (count == limit) keys else keys.copyOf(count)
     }
 
-    fun getMatchingTextVectorKeys(
-        filter: SearchFilter,
-        maxRecords: Int = 5000,
-        maxChunkKeys: Int = 25000
-    ): LongArray {
-        if (!filter.hasMetadataFilter) return LongArray(0)
-        val metaClause = buildMetadataClause(filter, alias = "s") ?: return LongArray(0)
-        return synchronized(lock) {
-            val keys = ArrayList<Long>()
-            connection.prepare(
-                """
-                SELECT c.id
-                FROM text_chunk_index_state c
-                JOIN record_index_state s ON c.record_id = s.record_id
-                WHERE c.vec_status = ${IndexStatus.DONE} AND ${metaClause.sql}
-                ORDER BY s.capture_time DESC, c.chunk_index ASC
-                LIMIT $maxChunkKeys
-                """.trimIndent()
-            ).use { stmt ->
-                metaClause.bindArgs(stmt, 1)
-                while (stmt.step()) {
-                    keys.add(VectorIndexStore.textChunkKey(stmt.getLong(0)))
-                }
-            }
-            connection.prepare(
-                """
-                SELECT s.record_id
-                FROM record_index_state s
-                WHERE s.text_vec_status = ${IndexStatus.DONE}
-                  AND ${metaClause.sql}
-                  AND NOT EXISTS (
-                      SELECT 1 FROM text_chunk_index_state c WHERE c.record_id = s.record_id
-                  )
-                ORDER BY s.capture_time DESC
-                LIMIT $maxRecords
-                """.trimIndent()
-            ).use { stmt ->
-                metaClause.bindArgs(stmt, 1)
-                while (stmt.step()) {
-                    keys.add(VectorIndexStore.textKey(stmt.getLong(0)))
-                }
-            }
-            keys.toLongArray()
+    // Convenience collectors for callers that need the complete key set.
+    private fun allKeys(source: KeySource, filter: SearchFilter, limit: Int): List<Long> {
+        if (!filter.hasMetadataFilter) return emptyList()
+        val result = ArrayList<Long>()
+        while (result.size < limit) {
+            val after = result.lastOrNull()?.let(VectorIndexStore::extractId) ?: 0L
+            val page = keyPage(source, filter, after, minOf(4096, limit - result.size))
+            result.addAll(page.asList())
+            if (page.size < 4096) break
         }
+        return result
     }
+
+    fun getMatchingTextVectorKeys(
+        filter: SearchFilter, maxRecords: Int = Int.MAX_VALUE, maxChunkKeys: Int = Int.MAX_VALUE
+    ): LongArray = (allKeys(KeySource.QUALITY, filter, maxChunkKeys) +
+        allKeys(KeySource.LEGACY, filter, maxRecords)).toLongArray()
 
     fun getTextChunkInfoByIds(chunkIds: List<Long>, mode: TextIndexMode = TextIndexMode.QUALITY): Map<Long, TextChunkInfo> {
         if (chunkIds.isEmpty()) return emptyMap()
@@ -1241,22 +1312,8 @@ internal class SearchFtsStore(
         }
     }
 
-    fun getMatchingImageIds(filter: SearchFilter, limit: Int = 5000): List<Long> {
-        if (!filter.hasMetadataFilter) return emptyList()
-        val metaClause = buildMetadataClause(filter, alias = "s") ?: return emptyList()
-        return synchronized(lock) {
-            val result = ArrayList<Long>()
-            connection.prepare(
-                "SELECT i.id FROM image_index_state i JOIN record_index_state s ON i.record_id = s.record_id WHERE i.vec_status = ${IndexStatus.DONE} AND ${metaClause.sql} ORDER BY s.capture_time DESC LIMIT $limit"
-            ).use { stmt ->
-                metaClause.bindArgs(stmt, 1)
-                while (stmt.step()) {
-                    result.add(stmt.getLong(0))
-                }
-            }
-            result
-        }
-    }
+    fun getMatchingImageIds(filter: SearchFilter, limit: Int = Int.MAX_VALUE): List<Long> =
+        allKeys(KeySource.IMAGE, filter, limit)
 
     private class MetadataSqlClause(
         val sql: String,
@@ -1358,8 +1415,10 @@ internal class SearchFtsStore(
                 connection.exec("DELETE FROM ${mode.journal};")
                 connection.exec("DELETE FROM ${mode.chunks};")
             }
+            connection.exec("DELETE FROM dirty_ocr")
             connection.exec("DELETE FROM records_fts;")
             connection.exec("DELETE FROM record_index_state;")
+            connection.exec("DELETE FROM index_meta;")
             connection.exec("DELETE FROM image_index_state;")
             setMeta(META_TEXT_CHUNK_MIGRATION, META_DONE)
         }

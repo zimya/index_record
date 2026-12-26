@@ -63,6 +63,7 @@ fun SyncPullRefreshContainer(
     var hintNoNewToken by remember { mutableLongStateOf(0L) }
 
     val context = LocalContext.current
+    val resources = androidx.compose.ui.platform.LocalResources.current
 
     var syncSessionActive by remember { mutableStateOf(false) }
     val syncInProgress = syncProgress.isRunning || isRefreshing
@@ -127,7 +128,7 @@ fun SyncPullRefreshContainer(
             hintShowArrow = false
             return@LaunchedEffect
         }
-        hintMessage = context.getString(R.string.sync_hint_loaded, sessionLoadedCount)
+        hintMessage = resources.getString(R.string.sync_hint_loaded, sessionLoadedCount)
         hintShowArrow = !isAtTop && onScrollToTop != null
         hintVisible = true
         if (isAtTop || onScrollToTop == null) {
@@ -149,7 +150,7 @@ fun SyncPullRefreshContainer(
         try {
             val loadedCount = onRefresh()
             if (showResultHint && loadedCount == 0 && sessionLoadedCount == 0 && !showSync) {
-                hintMessage = context.getString(R.string.sync_hint_empty)
+                hintMessage = resources.getString(R.string.sync_hint_empty)
                 hintShowArrow = false
                 hintVisible = true
                 hintNoNewToken = System.currentTimeMillis()

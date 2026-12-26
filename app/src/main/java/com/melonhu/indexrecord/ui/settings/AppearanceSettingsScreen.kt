@@ -136,8 +136,9 @@ private fun LauncherIconRow() {
 @Composable
 private fun LauncherIconPreview(icon: AppIcon) {
     val context = LocalContext.current
-    val bitmap = remember(context, icon) {
-        context.getDrawable(icon.icon)?.toBitmap()?.asImageBitmap()
+    val resources = androidx.compose.ui.platform.LocalResources.current
+    val bitmap = remember(resources, context.theme, icon) {
+        resources.getDrawable(icon.icon, context.theme)?.toBitmap()?.asImageBitmap()
     }
     if (bitmap != null) {
         Image(bitmap, contentDescription = null, modifier = Modifier.size(36.dp))

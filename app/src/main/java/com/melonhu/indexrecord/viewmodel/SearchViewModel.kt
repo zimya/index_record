@@ -3,7 +3,6 @@ package com.melonhu.indexrecord.viewmodel
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
-import com.melonhu.indexrecord.data.PlatformCatalog
 import com.melonhu.indexrecord.data.repository.HomeRecordRepository
 import com.melonhu.indexrecord.presentation.RecordContentPolicy
 import com.melonhu.indexrecord.search.HybridSearchOutput
@@ -22,6 +21,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -43,8 +44,9 @@ internal fun SearchIndexingState.shouldRefreshSearch(
     sources: Set<SearchMatchSource>
 ): Boolean {
     fun changed(done: Int, pending: Int, oldDone: Int, oldPending: Int) =
-        (done > 0) != (oldDone > 0) || (pending == 0 && oldPending > 0)
+        (done > 0) != (oldDone > 0) || (pending == 0 && (oldPending > 0 || done != oldDone))
 
+    if (contentVersion != previous.contentVersion && sources.isNotEmpty()) return true
     if (SearchMatchSource.TEXT_SEMANTIC in sources &&
         (textMode != previous.textMode || isTextModelReady != previous.isTextModelReady ||
             changed(doneTextCount, pendingTextCount, previous.doneTextCount, previous.pendingTextCount))
@@ -85,9 +87,19 @@ internal class SearchViewModel(application: Application) : AndroidViewModel(appl
         SearchRuntime.boostForSearchScreen()
         viewModelScope.launch {
             var previous = indexingState.value
+            var pending: Job? = null
             indexingState.collect { state ->
-                if (_query.value.isNotBlank() && state.shouldRefreshSearch(previous, _filter.value.sources)) {
-                    _searchTrigger.value++
+                val sources = _filter.value.sources
+                if (_query.value.isNotBlank() && state.shouldRefreshSearch(previous, sources)) {
+                    pending?.cancel()
+                    if (state.copy(contentVersion = previous.contentVersion).shouldRefreshSearch(previous, sources)) {
+                        _searchTrigger.value++
+                    } else {
+                        pending = launch {
+                            delay(400)
+                            _searchTrigger.value++
+                        }
+                    }
                 }
                 previous = state
             }

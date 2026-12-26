@@ -110,6 +110,7 @@ class HookDataProvider : ContentProvider() {
             }
 
             val entity = RawData(
+                eventId = java.util.UUID.randomUUID().toString(),
                 url = url,
                 json = encoded.text,
                 hostApp = host,
@@ -166,6 +167,7 @@ class HookDataProvider : ContentProvider() {
         val ctx = context ?: throw SecurityException("Provider context unavailable")
         val uid = Binder.getCallingUid()
         if (uid == android.os.Process.myUid()) return
+        PluginDiscoveryManager.awaitDiscovery()
         val pkgs = ctx.packageManager.getPackagesForUid(uid)?.toSet().orEmpty()
         if (pkgs.isEmpty()) throw SecurityException("Unknown caller UID")
         if (pluginId != null) {

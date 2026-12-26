@@ -1,5 +1,8 @@
 package com.melonhu.indexrecord.sync
 
+import com.melonhu.indexrecord.plugin.InstalledPlugin
+import com.melonhu.indexrecord.plugin.PluginManifest
+import com.melonhu.indexrecord.plugin.PluginTrustLevel
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -278,5 +281,46 @@ class RootQueueSyncerTest {
     private fun writeAscii(buffer: ByteArray, offset: Int, maxLen: Int, value: String) {
         val bytes = value.toByteArray(StandardCharsets.UTF_8)
         System.arraycopy(bytes, 0, buffer, offset, minOf(bytes.size, maxLen))
+    }
+
+    @Test fun singlePluginSyncNeverSelectsOtherAuthorizedPlugins() {
+        fun plugin(id: String) = InstalledPlugin(
+            pluginId = id, packageName = id, serviceClassName = "Service", versionName = "1",
+            versionCode = 1, signingCertSha256 = "", trustLevel = PluginTrustLevel.LOCAL,
+            manifest = PluginManifest(pluginId = id), declaredPermissions = emptyList(),
+            hasInternetPermission = false, enabled = true, rootPullAuthorized = true,
+            trustConfirmed = true, protocolCompatible = true, circuitOpen = false,
+            consecutiveFailures = 0, lastError = null
+        )
+        val a = plugin("demo.first")
+        val b = plugin("demo.second")
+        val active = listOf(a, b, plugin("demo.other").copy(rootPullAuthorized = false))
+        assertEquals(listOf(a, b), RootQueueSyncer.authorizedPlugins(active, null))
+        assertEquals(listOf(b), RootQueueSyncer.authorizedPlugins(active, b.pluginId))
+        assertTrue(RootQueueSyncer.authorizedPlugins(active, "demo.other").isEmpty())
+    }
+
+    @Test fun secondBatchFailureAcknowledgesOnlyTheCommittedPrefix() {
+        val pkg = "com.zhihu.android"
+        val prefix = "$pkg/cache/index_record_queue"
+        val out = ByteArrayOutputStream()
+        repeat(52) { n ->
+            out.write(tarEntry("$prefix/${n}_item.meta", "url\n$pkg\napplication/json\n300\n".toByteArray(), '0'))
+            out.write(tarEntry("$prefix/${n}_item.bin", "{}".toByteArray(), '0'))
+        }
+        out.write(ByteArray(1024))
+        out.write("IR_DONE 0\n".toByteArray())
+        var batches = 0
+        val result = RootQueueSyncer.consumeTarStream(
+            BufferedInputStream(ByteArrayInputStream(out.toByteArray())), setOf(pkg), { _, _ -> }
+        ) { items ->
+            if (++batches == 2) error("injected failure")
+            items.map { RootQueueSyncer.QueueEntryRef(it.pkg, it.token) }
+        }
+        assertEquals(RootQueueSyncer.SyncFailure.COMMIT, result.failure)
+        assertEquals(27, result.uncommitted)
+        assertEquals(2, batches)
+        assertEquals(25, result.pulled)
+        assertEquals((0..24).map { "${it}_item" }, result.committed.map { it.token })
     }
 }

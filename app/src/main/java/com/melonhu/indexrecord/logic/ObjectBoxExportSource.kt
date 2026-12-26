@@ -7,6 +7,7 @@ import com.melonhu.indexrecord.data.model.RecordSnapshot
 import com.melonhu.indexrecord.data.model.RecordSnapshot_
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.UniversalRecord_
+import com.melonhu.indexrecord.logic.export.BackupCursor
 import com.melonhu.indexrecord.logic.export.ExportRawData
 import com.melonhu.indexrecord.logic.export.ExportRecord
 import com.melonhu.indexrecord.logic.export.ExportSnapshot
@@ -40,6 +41,23 @@ internal class ObjectBoxExportSource(
             consumer(it.toExportRawData())
         }
 
+    override fun forEachChangedRecord(base: BackupCursor?, consumer: (ExportRecord) -> Unit) {
+        if (base == null) return forEachRecord(consumer)
+        store.boxFor(UniversalRecord::class.java).streamById(
+            UniversalRecord_.changeId, { it.changeId }, base.changeMark
+        ) { consumer(it.toExportRecord()) }
+    }
+
+    override fun forEachNewSnapshot(after: Long, consumer: (ExportSnapshot) -> Unit) =
+        store.boxFor(RecordSnapshot::class.java).streamById(RecordSnapshot_.id, { it.id }, after) {
+            consumer(it.toExportSnapshot())
+        }
+
+    override fun forEachNewRaw(after: Long, consumer: (ExportRawData) -> Unit) =
+        store.boxFor(RawData::class.java).streamById(RawData_.id, { it.id }, after) {
+            consumer(it.toExportRawData())
+        }
+
     override fun countRecords(): Long = store.boxFor(UniversalRecord::class.java).count()
 
     override fun countSnapshots(): Long = store.boxFor(RecordSnapshot::class.java).count()
@@ -66,7 +84,9 @@ internal fun UniversalRecord.toExportRecord(): ExportRecord = ExportRecord(
     contentFormat = contentFormat,
     canonicalId = canonicalId,
     rootId = rootId,
-    relationKind = relationKind
+    relationKind = relationKind,
+    changeId = changeId,
+    modifiedAt = modifiedAt
 )
 
 internal fun RecordSnapshot.toExportSnapshot(): ExportSnapshot = ExportSnapshot(
@@ -88,5 +108,6 @@ internal fun RawData.toExportRawData(): ExportRawData = ExportRawData(
     isParsed = isParsed,
     pluginId = pluginId,
     contentType = contentType,
-    payloadEncoding = payloadEncoding
+    payloadEncoding = payloadEncoding,
+    eventId = eventId
 )

@@ -67,7 +67,7 @@ internal fun DataSettingsScreen(
     val isBusy = operationState.isBusy
     val isActionLocked = isBusy || operationState is DataBackupOperationState.ReadyToSave
     var showClearConfirmDialog by remember { mutableStateOf(false) }
-    var showClearFailedConfirmDialog by remember { mutableStateOf(false) }
+    var clearTarget by remember { mutableStateOf<Pair<Long, Long>?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshOverview()
@@ -239,7 +239,7 @@ internal fun DataSettingsScreen(
                 stringResource(R.string.data_clear_failed_empty)
             },
             enabled = !isActionLocked && failedRawCount > 0L,
-            onClick = { showClearFailedConfirmDialog = true }
+            onClick = { clearTarget = overview?.let { it.lastRawId to it.rawDataCount } }
         )
 
         Spacer(modifier = Modifier.height(24.dp))
@@ -256,10 +256,9 @@ internal fun DataSettingsScreen(
         Spacer(modifier = Modifier.height(24.dp))
     }
 
-    if (showClearFailedConfirmDialog) {
-        val failedRawCount = overview?.rawDataCount ?: 0L
+    clearTarget?.let { (throughId, failedRawCount) ->
         AlertDialog(
-            onDismissRequest = { showClearFailedConfirmDialog = false },
+            onDismissRequest = { clearTarget = null },
             title = { Text(stringResource(R.string.data_clear_failed_confirm_title)) },
             text = {
                 Text(
@@ -270,15 +269,15 @@ internal fun DataSettingsScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        showClearFailedConfirmDialog = false
-                        viewModel.clearFailedRawData()
+                        clearTarget = null
+                        viewModel.clearFailedRawData(throughId)
                     }
                 ) {
                     Text(stringResource(R.string.common_confirm))
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showClearFailedConfirmDialog = false }) {
+                TextButton(onClick = { clearTarget = null }) {
                     Text(stringResource(R.string.common_cancel))
                 }
             }
@@ -385,7 +384,10 @@ internal fun DataSettingsScreen(
             AlertDialog(
                 onDismissRequest = viewModel::dismissResult,
                 title = { Text(stringResource(R.string.data_import_success_title)) },
-                text = { Text(baseMessage + rawSummary) },
+                text = {
+                    val warning = if (state.missingBase) "\n" + stringResource(R.string.data_missing_base) else ""
+                    Text(baseMessage + rawSummary + warning)
+                },
                 confirmButton = {
                     TextButton(onClick = viewModel::dismissResult) {
                         Text(stringResource(R.string.common_confirm))

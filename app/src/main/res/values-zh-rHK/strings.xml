@@ -487,4 +487,23 @@
     <string name="fast_image_download">下載後可用文字搜尋圖片內容（約 %1$s）。文字語意和 OCR 已可獨立使用。</string>
     <string name="fast_image_required">請先下載 Gemma 圖片模型，或選擇文字語意等其他搜尋來源。</string>
     <string name="fast_image_queued">優先處理文字和 OCR，隨後產生圖片向量</string>
+    <string name="data_missing_base">未找到前一份備份的匯入記錄。請按順序匯入先前的備份，以補齊資料。</string>
+    <string name="gemma_unsupported">Gemma 需要 64 位元程序，仍可使用文字及 OCR 搜尋。</string>
+    <string name="filter_empty_hint">已套用篩選條件，可能限制結果</string>
+    <string name="platform_coolapk">酷安</string>
+    <string name="platform_hupu">虎撲</string>
+    <string name="platform_xiaoheihe">小黑盒</string>
+    <string name="platform_bilibili">Bilibili</string>
+    <string name="type_video">影片</string>
+    <string name="type_opus">圖文</string>
+    <string name="platform_netease">網易雲音樂</string>
+    <string name="type_song">歌曲</string>
+    <string name="type_playlist">歌單</string>
+    <string name="type_album">專輯</string>
+    <string name="type_program">Podcast</string>
+    <string name="type_feed">動態</string>
+    <string name="type_rating">點評</string>
+    <string name="type_feed_article">圖文</string>
+    <string name="sync_commit_failed">寫入失敗。本次已提交 %1$d 條，另有 %2$d 條未提交，請重試。</string>
+    <string name="sync_incomplete">同步未完成，已保留未提交的資料，請重試。</string>
 </resources>

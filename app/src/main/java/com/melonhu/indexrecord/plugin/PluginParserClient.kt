@@ -124,7 +124,7 @@ object PluginParserClient {
         } catch (e: Throwable) {
             if (e is OutOfMemoryError) throw e
             val cause = unwrapFailure(e)
-            Log.w(TAG, "queryRuntimeStatus failed for ${plugin.pluginId}: ${cause.message}")
+            Log.w(TAG, "queryRuntimeStatus failed for ${plugin.pluginId}: ${cause.javaClass.simpleName}")
             unbind(context, plugin.pluginId)
             PluginRuntimeStatus(reachable = false)
         }
@@ -156,7 +156,7 @@ object PluginParserClient {
             throw e
         } catch (e: Throwable) {
             if (e is OutOfMemoryError) throw e
-            Log.w(TAG, "prepareBatch failed for ${plugin.pluginId}", unwrapFailure(e))
+            Log.w(TAG, "prepareBatch failed for ${plugin.pluginId}: ${unwrapFailure(e).javaClass.simpleName}")
             unbind(context, plugin.pluginId)
             false
         }
@@ -191,7 +191,7 @@ object PluginParserClient {
                 return inProcess
             }
             inProcessError = inProcess.exceptionOrNull()?.let(::unwrapFailure)
-            Log.w(TAG, "In-process parse unavailable for ${plugin.pluginId}, trying AIDL service: ${inProcessError?.message}")
+            Log.w(TAG, "In-process parse unavailable for ${plugin.pluginId}, trying AIDL service: ${inProcessError?.javaClass?.simpleName}")
         }
 
         val tempFiles = ArrayList<File>()
@@ -202,13 +202,14 @@ object PluginParserClient {
                     ?: IllegalStateException("Cannot bind plugin service ${plugin.pluginId} (check AutoStart/background restrictions)"))
 
             val requestBundle = buildRequestBundle(context, plugin.pluginId, items, settings, tempFiles, pfds)
-            val responseBundle = runBlockingWithTimeout(PluginProtocol.PARSE_TIMEOUT_MS) {
-                service.parseBatch(requestBundle)
-            } ?: throw IllegalStateException("Null response from ${plugin.pluginId}")
-
+            val deadline = android.os.SystemClock.elapsedRealtime() + PluginProtocol.PARSE_TIMEOUT_MS
+            val responseJson = runBlockingWithTimeout(PluginProtocol.PARSE_TIMEOUT_MS) {
+                val response = service.parseBatch(requestBundle)
+                    ?: throw IllegalStateException("Null response from ${plugin.pluginId}")
+                readResponseJson(response, deadline)
+                    ?: throw IllegalStateException("Empty response payload from ${plugin.pluginId}")
+            }
             scheduleIdleUnbind(context, plugin.pluginId)
-            val responseJson = readResponseJson(responseBundle)
-                ?: throw IllegalStateException("Empty response payload from ${plugin.pluginId}")
             val parsed = gson.fromJson(responseJson, PluginParseBatchResponseDto::class.java)
                 ?: throw IllegalStateException("Malformed response JSON from ${plugin.pluginId}")
 
@@ -219,9 +220,9 @@ object PluginParserClient {
         } catch (e: Throwable) {
             if (e is OutOfMemoryError) throw e
             val cause = unwrapFailure(e)
-            Log.e(TAG, "parseBatch failed for ${plugin.pluginId}", cause)
+            Log.e(TAG, "parseBatch failed for ${plugin.pluginId}: ${cause.javaClass.simpleName}")
             unbind(context, plugin.pluginId)
-            PluginDiscoveryManager.recordParseFailure(plugin.pluginId, cause.message ?: cause.javaClass.simpleName)
+            PluginDiscoveryManager.recordParseFailure(plugin.pluginId, cause.javaClass.simpleName)
             Result.failure(if (cause is Exception) cause else RuntimeException(cause))
         } finally {
             pfds.forEach { runCatching { it.close() } }
@@ -346,7 +347,7 @@ object PluginParserClient {
     }
 
     @Suppress("DEPRECATION")
-    private fun readResponseJson(bundle: Bundle): String? {
+    private fun readResponseJson(bundle: Bundle, deadline: Long): String? {
         bundle.getString(PluginProtocol.KEY_RESPONSE_JSON)?.let { if (it.isNotBlank()) return it }
         val pfd = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             bundle.getParcelable(PluginProtocol.KEY_RESPONSE_PFD, ParcelFileDescriptor::class.java)
@@ -355,10 +356,19 @@ object PluginParserClient {
         } ?: return null
         return pfd.use {
             val out = ByteArrayOutputStream()
-            FileInputStream(it.fileDescriptor).use { input ->
+            val poll = android.system.StructPollfd().apply {
+                fd = it.fileDescriptor
+                events = android.system.OsConstants.POLLIN.toShort()
+            }
+            val descriptors = arrayOf(poll)
+            ParcelFileDescriptor.AutoCloseInputStream(it).use { input ->
                 val buf = ByteArray(16 * 1024)
                 var total = 0
                 while (true) {
+                    val remaining = deadline - android.os.SystemClock.elapsedRealtime()
+                    if (remaining <= 0 || android.system.Os.poll(descriptors, remaining.toInt()) == 0) {
+                        throw TimeoutException("Plugin response timed out")
+                    }
                     val n = input.read(buf)
                     if (n == -1) break
                     total += n

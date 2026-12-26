@@ -94,7 +94,7 @@ class AppUpdateViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun downloadUpdate() {
         val current = _updateCheckState.value as? UpdateCheckState.Available ?: return
-        if (current.downloadProgress != null) return
+        if (current.downloadProgress != null || !current.info.canDownload) return
         val info = current.info
         _updateCheckState.value = current.copy(downloadProgress = 0)
         viewModelScope.launch {
@@ -106,9 +106,17 @@ class AppUpdateViewModel(application: Application) : AndroidViewModel(applicatio
             val targetFile = File(getApplication<Application>().cacheDir, "updates/${info.assetFileName}")
             val result = withContext(Dispatchers.IO) {
                 runCatching {
-                    AppUpdateChecker.downloadApk(downloadUrl, targetFile) { percent ->
+                    val file = AppUpdateChecker.downloadApk(downloadUrl, targetFile) { percent ->
                         _updateCheckState.value = UpdateCheckState.Available(info, downloadProgress = percent)
                     }
+                    val app = getApplication<Application>()
+                    @Suppress("DEPRECATION")
+                    val archive = app.packageManager.getPackageArchiveInfo(file.path, 0)
+                    if (archive?.packageName != app.packageName || !hasCompatibleNativeCode(file)) {
+                        file.delete()
+                        throw java.io.IOException("Invalid update package")
+                    }
+                    file
                 }
             }
             result.fold(

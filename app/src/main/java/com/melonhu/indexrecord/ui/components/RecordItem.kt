@@ -44,7 +44,7 @@ import java.util.TimeZone
 fun RecordItem(record: UniversalRecord, searchQuery: String, onClick: () -> Unit) {
     val presentation = remember(
         record.platform, record.recordType, record.title, record.content, record.authorName,
-        record.extraMetadata, record.captureTime, searchQuery, Locale.getDefault(), TimeZone.getDefault()
+        record.extraMetadata, record.captureTime, searchQuery, androidx.compose.ui.platform.LocalConfiguration.current.locales[0], TimeZone.getDefault()
     ) {
         recordListPresentation(record, searchQuery)
     }

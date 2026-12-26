@@ -474,22 +474,31 @@ private val imageDownloadClient by lazy {
 
 @OptIn(ExperimentalCoilApi::class)
 private fun saveImageToGallery(context: Context, url: String): Result<Unit> = runCatching {
-    var mimeType: String? = null
-    val bytes = runCatching {
-        context.imageLoader.diskCache?.openSnapshot(url)?.use { snapshot ->
-            snapshot.data.toFile().readBytes()
-        }
-    }.getOrNull() ?: run {
+    val snapshot = runCatching { context.imageLoader.diskCache?.openSnapshot(url) }.getOrNull()
+    if (snapshot != null) {
+        snapshot.use { it.data.toFile().inputStream().buffered().use { input -> writeImage(context, input, null) } }
+    } else {
         val req = Request.Builder().url(url).build()
-        imageDownloadClient.newCall(req).execute().use { resp ->
-            if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-            mimeType = resp.header("Content-Type")?.substringBefore(';')?.trim()
-            resp.body?.bytes() ?: throw IOException("图片数据为空")
+        imageDownloadClient.newCall(req).execute().use { response ->
+            if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+            val body = response.body ?: throw IOException("图片数据为空")
+            body.byteStream().buffered().use { writeImage(context, it, response.header("Content-Type")?.substringBefore(';')) }
         }
     }
+}
 
-    if (bytes.isEmpty()) throw IOException("图片数据为空")
-    val resolvedMime = detectImageMime(bytes, mimeType)
+private fun writeImage(context: Context, input: java.io.BufferedInputStream, mimeType: String?) {
+    val header = ByteArray(12)
+    input.mark(header.size)
+    var count = 0
+    while (count < header.size) {
+        val n = input.read(header, count, header.size - count)
+        if (n < 0) break
+        count += n
+    }
+    if (count == 0) throw IOException("图片数据为空")
+    input.reset()
+    val resolvedMime = detectImageMime(header.copyOf(count), mimeType)
     val ext = when (resolvedMime) {
         "image/png" -> "png"
         "image/gif" -> "gif"
@@ -511,7 +520,15 @@ private fun saveImageToGallery(context: Context, url: String): Result<Unit> = ru
 
     try {
         resolver.openOutputStream(uri)?.use { out ->
-            out.write(bytes)
+            val buffer = ByteArray(64 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                total += n
+                if (total > 128L * 1024 * 1024) throw IOException("图片过大")
+                out.write(buffer, 0, n)
+            }
             out.flush()
         } ?: throw IOException("无法写入相册文件")
 

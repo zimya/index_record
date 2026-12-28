@@ -10,6 +10,8 @@ import com.melonhu.indexrecord.data.model.RecordBodyFormat
 import com.melonhu.indexrecord.data.model.RecordIdentity
 import com.melonhu.indexrecord.data.model.RecordSnapshot
 import com.melonhu.indexrecord.data.model.RecordSnapshot_
+import com.melonhu.indexrecord.data.model.RecordStoreGeneration
+import com.melonhu.indexrecord.data.model.recordStoreGeneration
 import com.melonhu.indexrecord.data.model.RedditPendingRecord
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.UniversalRecord_
@@ -319,6 +321,9 @@ internal class ObjectBoxBackupStorage(
     }
 
     override fun clearAll() {
+        store.boxFor(RecordStoreGeneration::class.java).put(
+            RecordStoreGeneration(generation = store.recordStoreGeneration() + 1)
+        )
         recordBox.removeAll()
         snapshotBox.removeAll()
         rawBox.removeAll()

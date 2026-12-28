@@ -11,6 +11,10 @@ internal class ImageDiskCache(directory: File) {
     private val deleteOnRelease = HashSet<File>()
 
     @Volatile
+    var generation = 0L
+        private set
+
+    @Volatile
     var sizeBytes = 0L
         private set
 
@@ -40,7 +44,7 @@ internal class ImageDiskCache(directory: File) {
     fun acquireIfPresent(file: File): Boolean {
         val length = file.length()
         track(file, length)
-        if (length <= 0) return false
+        if (length <= 0 || file in deleteOnRelease) return false
         readers[file] = (readers[file] ?: 0) + 1
         file.setLastModified(System.currentTimeMillis())
         return true
@@ -53,11 +57,31 @@ internal class ImageDiskCache(directory: File) {
         val length = file.length()
         track(file, length)
         if (length > 0) file.setLastModified(System.currentTimeMillis())
-        return length > 0
+        return length > 0 && file !in deleteOnRelease
     }
 
     @Synchronized
     fun contentId(file: File) = contentIds[file] ?: file.name
+
+    // Clear and the final rename must be serialized. A fresh request for the same
+    // URL can still replace an old file pinned by another reader.
+    @Synchronized
+    fun publish(tmp: File, file: File, expected: Long, limit: Long, contentId: String): Boolean {
+        if (expected != generation) {
+            tmp.delete()
+            return false
+        }
+        if (!tmp.renameTo(file)) throw java.io.IOException("Cannot publish image")
+        published(file, limit, contentId)
+        return true
+    }
+
+    @Synchronized
+    fun invalidate(file: File, expected: Long, expectedId: String) {
+        if (generation != expected || contentId(file) != expectedId) return
+        if (file in readers) deleteOnRelease.add(file)
+        else if (file.delete() || !file.exists()) track(file, 0L)
+    }
 
     @Synchronized
     fun published(file: File, limit: Long, contentId: String = file.name) {
@@ -87,6 +111,7 @@ internal class ImageDiskCache(directory: File) {
 
     @Synchronized
     fun clear(): Long {
+        generation++
         deleteOnRelease.addAll(readers.keys)
         return evictUntil(0L)
     }

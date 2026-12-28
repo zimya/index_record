@@ -51,7 +51,8 @@ internal data class PendingImageTask(
     val imageUrl: String,
     val downloadStatus: Int,
     val ocrStatus: Int,
-    val vecStatus: Int
+    val vecStatus: Int,
+    val changeId: Long = 0
 )
 
 internal data class IndexedImageInfo(
@@ -107,7 +108,8 @@ internal data class RecordTextInput(
     val captureTime: Long = 0L,
     val platform: String = "",
     val recordType: String = "",
-    val sourceApp: String = ""
+    val sourceApp: String = "",
+    val changeId: Long = 0
 )
 
 internal data class RecordMetadataUpdate(
@@ -145,7 +147,12 @@ internal class SearchFtsStore(
         }
         connection = driver.open(dbPath)
         initSchema()
-        flushOcr()
+        // The coordinator retries the durable queue if space is exhausted on startup.
+        try {
+            flushOcr()
+        } catch (_: android.database.SQLException) {
+            // The transaction rolled back. Keep exact search available in the meantime.
+        }
     }
 
     private fun initSchema() = synchronized(lock) {
@@ -186,6 +193,7 @@ internal class SearchFtsStore(
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 record_id INTEGER NOT NULL,
                 image_url TEXT NOT NULL,
+                added_change INTEGER NOT NULL DEFAULT 0,
                 ocr_text TEXT NOT NULL DEFAULT '',
                 download_status INTEGER NOT NULL DEFAULT 0,
                 ocr_status INTEGER NOT NULL DEFAULT 0,
@@ -223,7 +231,7 @@ internal class SearchFtsStore(
         )
 
         ensureRecordMetadataColumns()
-        ensureDownloadStatusColumn()
+        ensureImageColumns()
 
         connection.exec("CREATE INDEX IF NOT EXISTS idx_record_vec_status ON record_index_state(text_vec_status);")
         connection.exec("CREATE INDEX IF NOT EXISTS idx_record_meta_time ON record_index_state(capture_time);")
@@ -299,17 +307,15 @@ internal class SearchFtsStore(
         }
     }
 
-    private fun ensureDownloadStatusColumn() {
-        var hasDownloadStatus = false
+    private fun ensureImageColumns() {
+        val columns = HashSet<String>()
         connection.prepare("PRAGMA table_info(image_index_state)").use { stmt ->
-            while (stmt.step()) {
-                if (stmt.getText(1) == "download_status") {
-                    hasDownloadStatus = true
-                    break
-                }
-            }
+            while (stmt.step()) columns.add(stmt.getText(1))
         }
-        if (!hasDownloadStatus) {
+        if ("added_change" !in columns) {
+            connection.exec("ALTER TABLE image_index_state ADD COLUMN added_change INTEGER NOT NULL DEFAULT 0;")
+        }
+        if ("download_status" !in columns) {
             connection.exec(
                 "ALTER TABLE image_index_state ADD COLUMN download_status INTEGER NOT NULL DEFAULT 0;"
             )
@@ -483,13 +489,14 @@ internal class SearchFtsStore(
             withStatement(
                 """
                 INSERT OR IGNORE INTO image_index_state(
-                    record_id, image_url, ocr_text, download_status, ocr_status, vec_status, updated_at
-                ) VALUES (?, ?, '', 0, 0, 0, ?)
+                    record_id, image_url, ocr_text, download_status, ocr_status, vec_status, updated_at, added_change
+                ) VALUES (?, ?, '', 0, 0, 0, ?, ?)
                 """.trimIndent()
             ) { stmt ->
                 stmt.bindLong(1, item.recordId)
                 stmt.bindText(2, url)
                 stmt.bindLong(3, now)
+                stmt.bindLong(4, item.changeId)
                 stmt.step()
             }
         }
@@ -833,24 +840,29 @@ internal class SearchFtsStore(
         result
     }
 
+    // The old single-record key must disappear in the very transaction that
+    // stops counting it as DONE, even if no new chunks have been inferred yet.
     fun resetRecordsToPendingForChunking(
         recordIds: List<Long>,
         now: Long = System.currentTimeMillis()
-    ) {
-        if (recordIds.isEmpty()) return
-        synchronized(lock) {
-            inTx {
-                connection.prepare(
-                    "UPDATE record_index_state SET text_vec_status = 0, updated_at = ? WHERE record_id = ?"
-                ).use { stmt ->
-                    for (id in recordIds) {
-                        stmt.reset()
-                        stmt.bindLong(1, now)
-                        stmt.bindLong(2, id)
-                        stmt.step()
-                    }
+    ): List<VectorChange> = synchronized(lock) {
+        inTx {
+            val removals = ArrayList<VectorChange>()
+            withStatement(
+                "UPDATE record_index_state SET text_vec_status = 0, updated_at = ? " +
+                    "WHERE record_id = ? AND text_vec_status = 1 AND NOT EXISTS " +
+                    "(SELECT 1 FROM text_chunk_index_state WHERE record_id = ?) RETURNING record_id"
+            ) { stmt ->
+                for (id in recordIds) {
+                    stmt.reset()
+                    stmt.bindLong(1, now)
+                    stmt.bindLong(2, id)
+                    stmt.bindLong(3, id)
+                    if (stmt.step()) removals.add(VectorChange(VectorIndexStore.textKey(id), null))
                 }
             }
+            saveDelta(removals, TextIndexMode.QUALITY)
+            removals
         }
     }
 
@@ -963,18 +975,35 @@ internal class SearchFtsStore(
         result
     }
 
-    fun nextPendingDownloadOrOcrImages(limit: Int): List<PendingImageTask> = synchronized(lock) {
+    fun hasPendingImageAccess(through: Long, vision: Boolean): Boolean = synchronized(lock) {
+        withStatement(
+            "SELECT 1 FROM image_index_state INDEXED BY idx_pending_image " +
+                "WHERE (download_status=0 OR (download_status=1 AND ocr_status=0)) AND added_change <= ? LIMIT 1"
+        ) { stmt ->
+            stmt.bindLong(1, through)
+            stmt.step()
+        } || (vision && withStatement(
+            "SELECT 1 FROM image_index_state INDEXED BY idx_ready_image " +
+                "WHERE vec_status=0 AND download_status=1 AND added_change <= ? LIMIT 1"
+        ) { stmt ->
+            stmt.bindLong(1, through)
+            stmt.step()
+        })
+    }
+
+    fun nextPendingDownloadOrOcrImages(limit: Int, through: Long = Long.MAX_VALUE): List<PendingImageTask> = synchronized(lock) {
         val result = ArrayList<PendingImageTask>(limit)
         withStatement(
             """
-            SELECT id, record_id, image_url, download_status, ocr_status, vec_status
+            SELECT id, record_id, image_url, download_status, ocr_status, vec_status, added_change
             FROM image_index_state INDEXED BY idx_pending_image
-            WHERE download_status = 0 OR (download_status = 1 AND ocr_status = 0)
+            WHERE (download_status = 0 OR (download_status = 1 AND ocr_status = 0)) AND added_change <= ?
             ORDER BY record_id DESC, id ASC
             LIMIT ?
             """.trimIndent()
         ) { stmt ->
-            stmt.bindLong(1, limit.toLong())
+            stmt.bindLong(1, through)
+            stmt.bindLong(2, limit.toLong())
             while (stmt.step()) {
                 result.add(stmt.readImageTask())
             }
@@ -986,7 +1015,7 @@ internal class SearchFtsStore(
         val result = ArrayList<PendingImageTask>(limit)
         withStatement(
             """
-            SELECT id, record_id, image_url, download_status, ocr_status, vec_status
+            SELECT id, record_id, image_url, download_status, ocr_status, vec_status, added_change
             FROM image_index_state INDEXED BY idx_ready_image
             WHERE vec_status = 0 AND download_status = 1
             ORDER BY record_id DESC, id ASC
@@ -1007,7 +1036,8 @@ internal class SearchFtsStore(
         imageUrl = getText(2),
         downloadStatus = getLong(3).toInt(),
         ocrStatus = getLong(4).toInt(),
-        vecStatus = getLong(5).toInt()
+        vecStatus = getLong(5).toInt(),
+        changeId = getLong(6)
     )
 
     /**
@@ -1213,7 +1243,10 @@ internal class SearchFtsStore(
     fun fastTextKeyPage(filter: SearchFilter, afterId: Long, limit: Int): LongArray =
         keyPage(KeySource.FAST, filter, afterId, limit)
 
-    fun keyPage(source: KeySource, filter: SearchFilter, afterId: Long, limit: Int): LongArray = synchronized(lock) {
+    fun keyPage(
+        source: KeySource, filter: SearchFilter, afterId: Long, limit: Int,
+        owners: MutableMap<Long, Long>? = null
+    ): LongArray = synchronized(lock) {
         val meta = buildMetadataClause(filter, "s")
         if (filter.hasMetadataFilter && meta == null) return@synchronized LongArray(0)
         val table = when (source) {
@@ -1225,11 +1258,11 @@ internal class SearchFtsStore(
         val criteria = if (meta == null) "" else "AND ${meta.sql}"
         val join = if (meta == null) "" else "JOIN record_index_state s ON c.record_id = s.record_id"
         val sql = if (source == KeySource.LEGACY) {
-            "SELECT s.record_id FROM record_index_state s WHERE s.record_id > ? AND s.text_vec_status=1 " +
+            "SELECT s.record_id, s.record_id FROM record_index_state s WHERE s.record_id > ? AND s.text_vec_status=1 " +
                 "AND NOT EXISTS (SELECT 1 FROM text_chunk_index_state c WHERE c.record_id=s.record_id) " +
                 "$criteria ORDER BY s.record_id LIMIT ?"
         } else {
-            "SELECT c.id FROM $table c $join WHERE c.id > ? AND c.vec_status = 1 $criteria ORDER BY c.id LIMIT ?"
+            "SELECT c.id, c.record_id FROM $table c $join WHERE c.id > ? AND c.vec_status = 1 $criteria ORDER BY c.id LIMIT ?"
         }
         val keys = LongArray(limit)
         var count = 0
@@ -1239,10 +1272,12 @@ internal class SearchFtsStore(
             stmt.bindLong(last, limit.toLong())
             while (stmt.step()) {
                 val id = stmt.getLong(0)
-                keys[count++] = when (source) {
+                val key = when (source) {
                     KeySource.FAST, KeySource.QUALITY -> VectorIndexStore.textChunkKey(id)
                     else -> id
                 }
+                owners?.put(key, stmt.getLong(1))
+                keys[count++] = key
             }
         }
         if (count == limit) keys else keys.copyOf(count)

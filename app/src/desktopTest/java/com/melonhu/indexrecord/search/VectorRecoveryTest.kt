@@ -109,13 +109,108 @@ class VectorRecoveryTest {
                     VectorChange(VectorIndexStore.imageKey(ids.last()), query)
                 ))
                 val hits = kotlinx.coroutines.runBlocking {
-                    db.searchPages(SearchFilter(platforms = setOf("demo")),
-                        listOf(SearchFtsStore.KeySource.IMAGE), 1, VectorHit::similarity) {
-                        index.searchImageInKeys(query, it, 1)
-                    }
+                    db.searchImageRecords(index, query, SearchFilter(platforms = setOf("demo")), 1)
                 }
-                assertEquals(ids.last(), hits.single().id)
-                assertEquals(1f, hits.single().similarity, 0.001f)
+                assertEquals(ids.last(), hits.single().first.imageId)
+                assertEquals(1f, hits.single().second, 0.001f)
+            }
+        }
+    }
+
+    @Test fun legacyMigrationPreservesShortAndImageVectorsAfterCheckpoint() = migrateAndReopen(true)
+    @Test fun legacyMigrationPreservesShortAndImageVectorsDuringReplay() = migrateAndReopen(false)
+
+    private fun migrateAndReopen(checkpoint: Boolean) {
+        val path = File(tmp.root, "legacy.db").path
+        val quality = File(tmp.root, "quality.usearch")
+        val fast = File(tmp.root, "fast.usearch")
+        val vector = FloatArray(768).also { it[0] = 1f }
+        var imageId: Long
+        SearchFtsStore(path).use { db ->
+            db.upsertRecordsLight(listOf(
+                RecordTextInput(1L, "", "", "长".repeat(800), emptyList()),
+                RecordTextInput(2L, "", "", "短", listOf("photo"))
+            ))
+            for (id in 1L..2L) db.updateTextVectorStatus(id, IndexStatus.DONE)
+            VectorIndexStore(quality).use { index ->
+                index.applyChanges((1L..2L).map { VectorChange(it, vector) })
+                index.flushIfDirty()
+                val writer = SearchVectorWriter(db, index, fast)
+                writer.migrateLegacyRecords(listOf(1L))
+                assertFalse(index.contains(1L))
+                imageId = db.nextPendingDownloadOrOcrImages(1).single().imageId
+                db.markImageDownloaded(imageId, IndexStatus.DONE)
+                if (checkpoint) {
+                    writer.writeImage(imageId, vector)
+                    writer.flush()
+                    assertTrue(db.pendingVectorChanges().isEmpty())
+                } else {
+                    db.commitImageVector(imageId, vector)
+                    assertEquals(2, db.pendingVectorChanges().size)
+                }
+            }
+        }
+        SearchFtsStore(path).use { db ->
+            VectorIndexStore(quality).use { index ->
+                SearchVectorWriter(db, index, fast)
+                assertEquals(1, db.getIndexingCounts().doneText)
+                assertEquals(1, db.getIndexingCounts().doneImageVec)
+                assertEquals(listOf(1L), db.nextPendingTextRecordIds(3))
+                assertTrue(index.contains(VectorIndexStore.textKey(2L)))
+                assertTrue(index.contains(VectorIndexStore.imageKey(imageId)))
+                assertEquals(2L, index.size())
+            }
+        }
+    }
+
+    @Test fun longDocumentsDoNotConsumeOtherRecordsSlots() {
+        val mode = TextIndexMode.FAST
+        val filter = SearchFilter(platforms = setOf("demo"))
+        SearchFtsStore(":memory:").use { db ->
+            VectorIndexStore(File(tmp.root, "quality.usearch")).use { index ->
+                val writer = SearchVectorWriter(db, index, File(tmp.root, "fast.usearch"))
+                val records = (1L..25L).map { id ->
+                    val body = if (id <= 4) "甲".repeat(30000) else "乙"
+                    RecordTextInput(id, "", "", body, emptyList(), platform = "demo")
+                }
+                writer.upsertRecords(records)
+                val page = db.nextTextPage(Long.MAX_VALUE, 32, mode)
+                val tasks = db.prepareTextPage(records.map {
+                    TextIndexDocument(it.recordId, page.getValue(it.recordId), "", it.bodyText,
+                        TextChunker.chunk(it.bodyText, overlap = 32))
+                }, mode)
+                assertEquals(277, tasks.size)
+                val query = FloatArray(512).apply { this[0] = 1f }
+                val other = FloatArray(512).apply { this[0] = 0.8f; this[1] = 0.6f }
+                writer.writeText(tasks.map {
+                    TextIndexResult(it.chunkId, if (it.input.text.startsWith("甲")) query else other)
+                }, mode)
+                writer.store(mode).use { loaded ->
+                    val result = kotlinx.coroutines.runBlocking { db.searchTextRecords(loaded, query, mode, filter, 60) }
+                    assertEquals((1L..25L).toSet(), result.hits.map { it.id }.toSet())
+                    assertEquals((1L..4L).toSet(), result.hits.take(4).map { it.id }.toSet())
+                    assertEquals(25, result.bestChunksByRecord.size)
+                }
+            }
+        }
+    }
+
+    @Test fun manyPhotosStillLeaveRoomForTheNextRecordAndPreserveMultipleMatches() {
+        SearchFtsStore(":memory:").use { db ->
+            db.upsertRecordsLight(listOf(
+                RecordTextInput(1, "", "", "", (1..5).map { "photo$it" }, platform = "demo"),
+                RecordTextInput(2, "", "", "", listOf("second"), platform = "demo")
+            ))
+            VectorIndexStore(File(tmp.root, "images.usearch")).use { index ->
+                val query = FloatArray(768).apply { this[0] = 1f }
+                val other = FloatArray(768).apply { this[0] = 0.8f; this[1] = 0.6f }
+                for (task in db.nextPendingDownloadOrOcrImages(10)) {
+                    db.markImageDownloaded(task.imageId, IndexStatus.DONE)
+                    index.applyChanges(db.commitImageVector(task.imageId, if (task.recordId == 1L) query else other))
+                }
+                val filter = SearchFilter(platforms = setOf("demo"))
+                val hits = kotlinx.coroutines.runBlocking { db.searchImageRecords(index, query, filter, 2) }
+                assertEquals(listOf(1L, 1L, 2L), hits.map { it.first.recordId })
             }
         }
     }

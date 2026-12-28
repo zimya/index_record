@@ -173,24 +173,93 @@ internal object RrfFusion {
     }
 }
 
-internal suspend fun <T> SearchFtsStore.searchPages(
+// Keep the best hit per record across page boundaries. For images, also keep
+// the original top K individual hits so the UI can show multiple matches.
+private suspend fun <T> SearchFtsStore.searchPages(
     filter: SearchFilter, sources: List<KeySource>, limit: Int,
-    score: (T) -> Float, search: (LongArray) -> List<T>
+    key: (T) -> Long, score: (T) -> Float, search: (LongArray) -> List<T>
 ): List<T> {
-    var best = emptyList<T>()
+    val images = KeySource.IMAGE in sources
+    var best = emptyList<Pair<Long, T>>()
     for (source in sources) {
         var after = 0L
         while (true) {
             currentCoroutineContext().ensureActive()
-            val keys = keyPage(source, filter, after, 4096)
+            val owners = HashMap<Long, Long>()
+            val keys = keyPage(source, filter, after, 4096, owners)
             if (keys.isEmpty()) break
-            best = (best + search(keys)).sortedByDescending(score).take(limit)
+            val page = search(keys).map { owners.getValue(key(it)) to it }
+            val seen = HashSet<Long>()
+            best = (best + page).sortedByDescending { score(it.second) }.filterIndexed { rank, hit ->
+                val first = seen.add(hit.first)
+                seen.size <= limit && (first || (images && rank < limit))
+            }
             if (keys.size < 4096) break
             after = VectorIndexStore.extractId(keys.last())
         }
     }
-    return best
+    return best.map { it.second }
 }
+
+// Increase approximate recall only when the entire window met the threshold
+// but repeated hits crowded out other records. Never scan the full archive here.
+private suspend fun <T, R> expandTopK(
+    initial: Int, max: Int, search: (Int) -> List<T>, aggregate: (List<T>) -> R, enough: (R) -> Boolean
+): R {
+    var k = initial
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        val hits = search(k)
+        val result = aggregate(hits)
+        if (hits.size < k || k >= max || enough(result)) return result
+        k = minOf(k * 2, max)
+    }
+}
+
+internal suspend fun SearchFtsStore.searchTextRecords(
+    index: VectorIndexStore, query: FloatArray, mode: TextIndexMode, filter: SearchFilter, limit: Int
+): HybridSearchEngine.AggregatedTextHits {
+    fun aggregate(hits: List<TextVectorHit>): HybridSearchEngine.AggregatedTextHits {
+        val chunks = getTextChunkInfoByIds(hits.filter { it.isChunk }.map { it.id }, mode)
+        return HybridSearchEngine.aggregateTextHits(hits, chunks, limit)
+    }
+    if (!filter.hasMetadataFilter) {
+        val result = expandTopK(limit * 4, minOf(8192, limit * TextChunker.MAX_CHUNKS_PER_RECORD),
+            { k -> index.searchTextTopK(query, k).filter { it.similarity >= mode.minSimilarity } },
+            ::aggregate, { it.hits.size >= limit })
+        // Recover isolated BGE hits in small, repetitive archives.
+        if (result.hits.isNotEmpty() || !mode.isFast || index.size() > 50_000L) return result
+    }
+    val sources = if (mode.isFast) listOf(KeySource.FAST) else listOf(KeySource.QUALITY, KeySource.LEGACY)
+    val hits = searchPages(filter, sources, limit,
+        { if (it.isChunk) VectorIndexStore.textChunkKey(it.id) else it.id }, TextVectorHit::similarity
+    ) { keys -> index.searchTextInKeys(query, keys, keys.size).filter { it.similarity >= mode.minSimilarity } }
+    return aggregate(hits)
+}
+
+internal suspend fun SearchFtsStore.searchImageRecords(
+    index: VectorIndexStore, query: FloatArray, filter: SearchFilter, limit: Int
+): List<Pair<IndexedImageInfo, Float>> {
+    fun resolve(hits: List<VectorHit>): List<Pair<IndexedImageInfo, Float>> {
+        val info = getImageInfoByIds(hits.map { it.id })
+        val seen = HashSet<Long>()
+        return hits.mapNotNull { hit -> info[hit.id]?.let { it to hit.similarity } }
+            .filterIndexed { rank, (image, _) ->
+                val first = seen.add(image.recordId)
+                seen.size <= limit && (first || rank < limit)
+            }
+    }
+    if (!filter.hasMetadataFilter) {
+        return expandTopK(limit, 4096,
+            { k -> index.searchImageTopK(query, k).filter { it.similarity >= MIN_VISUAL_SIMILARITY } },
+            ::resolve, { hits -> hits.map { it.first.recordId }.distinct().size >= limit })
+    }
+    return resolve(searchPages(filter, listOf(KeySource.IMAGE), limit, VectorHit::id, VectorHit::similarity) { keys ->
+        index.searchImageInKeys(query, keys, keys.size).filter { it.similarity >= MIN_VISUAL_SIMILARITY }
+    })
+}
+
+private const val MIN_VISUAL_SIMILARITY = 0.18f
 
 internal class HybridSearchEngine(
     private val ftsStore: SearchFtsStore,
@@ -260,29 +329,13 @@ internal class HybridSearchEngine(
                         return@async null
                     }
                 } else gemma.await() ?: return@async null
-                val chunkLimit = routeLimit * TEXT_CHUNK_OVERSAMPLE
-                val rawHits = when {
-                    mode.isFast -> searchFastText(index, queryVec, filter, chunkLimit)
-                    filter.hasMetadataFilter ->
-                        ftsStore.searchPages(filter, listOf(KeySource.QUALITY, KeySource.LEGACY), chunkLimit,
-                            TextVectorHit::similarity) { index.searchTextInKeys(queryVec, it, chunkLimit) }
-                    else -> index.searchTextTopK(queryVec, chunkLimit)
-                }.filter { it.similarity >= mode.minSimilarity }
-                val chunkIds = rawHits.filter { it.isChunk }.map { it.id }
-                aggregateTextHits(rawHits, ftsStore.getTextChunkInfoByIds(chunkIds, mode), routeLimit)
+                ftsStore.searchTextRecords(index, queryVec, mode, filter, routeLimit)
             }
             val imagesDeferred = async {
                 if (!imageReady) return@async emptyList()
                 val queryVec = gemma.await() ?: return@async emptyList()
                 val index = vectorWriter.store(TextIndexMode.QUALITY)
-                val hits = if (filter.hasMetadataFilter) {
-                    ftsStore.searchPages(filter, listOf(KeySource.IMAGE), routeLimit,
-                        VectorHit::similarity) { index.searchImageInKeys(queryVec, it, routeLimit) }
-                } else {
-                    index.searchImageTopK(queryVec, routeLimit)
-                }.filter { it.similarity >= MIN_VISUAL_SIMILARITY }
-                val info = ftsStore.getImageInfoByIds(hits.map { it.id })
-                hits.mapNotNull { hit -> info[hit.id]?.let { it to hit.similarity } }
+                ftsStore.searchImageRecords(index, queryVec, filter, routeLimit)
             }
 
             val textExact = textExactDeferred.await()
@@ -368,25 +421,6 @@ internal class HybridSearchEngine(
         }
     }
 
-    private suspend fun searchFastText(
-        index: VectorIndexStore,
-        query: FloatArray,
-        filter: SearchFilter,
-        limit: Int
-    ): List<TextVectorHit> {
-        if (!filter.hasMetadataFilter) {
-            val hits = index.searchTextTopK(query, limit)
-            if (hits.any { it.similarity >= TextIndexMode.FAST.minSimilarity }) return hits
-            // Avoid full linear scans on very large archives when an unmatched query misses the threshold.
-            if (index.size() > FAST_EXACT_FALLBACK_MAX_VECTORS) return hits
-        }
-        // HNSW may miss an isolated document in a very repetitive collection. Use the
-        // same bounded exact search as metadata filters when no approximate hit qualifies.
-        return ftsStore.searchPages(filter, listOf(KeySource.FAST), limit, TextVectorHit::similarity) {
-            index.searchTextInKeys(query, it, limit)
-        }
-    }
-
     private fun extractSemanticSnippet(
         text: String,
         terms: List<String>,
@@ -434,11 +468,8 @@ internal class HybridSearchEngine(
     companion object {
         const val MODEL_NOT_DOWNLOADED_ERROR = "__MODEL_NOT_DOWNLOADED__"
         private const val ROUTE_TOP_K = 40
-        private const val TEXT_CHUNK_OVERSAMPLE = 4
         private const val DEFAULT_RESULT_LIMIT = 60
         private const val SEMANTIC_SNIPPET_MAX_CHARS = 140
-        private const val MIN_VISUAL_SIMILARITY = 0.18f
-        private const val FAST_EXACT_FALLBACK_MAX_VECTORS = 50_000L
 
         internal fun aggregateTextHits(
             rawHits: List<TextVectorHit>,

@@ -65,3 +65,13 @@ data class UniversalRecord(
     @Index var changeId: Long = 0,
     var modifiedAt: Long = 0
 ) : RecordContent
+
+/** Survives removal of the last record. Advanced in the same transaction as a full clear. */
+@Entity
+data class RecordStoreGeneration(
+    @Id(assignable = true) var id: Long = 1L,
+    var generation: Long = 0L
+)
+
+internal fun io.objectbox.BoxStore.recordStoreGeneration(): Long =
+    callInReadTx { boxFor(RecordStoreGeneration::class.java).get(1L)?.generation ?: 0L }

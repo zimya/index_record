@@ -5,6 +5,7 @@ import android.util.Log
 import com.melonhu.indexrecord.ObjectBox
 import com.melonhu.indexrecord.data.model.UniversalRecord
 import com.melonhu.indexrecord.data.model.UniversalRecord_
+import com.melonhu.indexrecord.data.model.recordStoreGeneration
 import com.melonhu.indexrecord.presentation.PlatformMetadataAdapters
 import com.melonhu.indexrecord.presentation.RecordContentPolicy
 import com.melonhu.indexrecord.presentation.recordDisplayTitle
@@ -13,6 +14,7 @@ import com.melonhu.indexrecord.settings.RecordSettings
 import com.melonhu.indexrecord.settings.SemanticAutoIndexMode
 import com.melonhu.indexrecord.settings.SemanticBackendMode
 import io.objectbox.BoxStore
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,6 +32,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 
 // ObjectBox maps absent primitive columns to zero when reading an entity, but
 // its index distinguishes an absent value from an explicitly written zero.
@@ -190,8 +193,16 @@ internal class SearchIndexingCoordinator(
     private val downloadWakeChannel = Channel<Unit>(Channel.CONFLATED)
 
     private val _isPaused = MutableStateFlow(false)
-    private val _manualSemanticIndexing = MutableStateFlow(false)
-    private val _manualImageIndexing = MutableStateFlow(false)
+    // Bound a one-off download grant to captures that already exist, even when
+    // SQLite has not seen their URLs yet. Zero includes records predating changeId.
+    private class ManualRun(val through: Long) {
+        @Volatile var visionFailed = false
+    }
+    private val imageGrant = AtomicReference<ManualRun?>()
+    private val semanticGrant = AtomicReference<ManualRun?>()
+    private val controls = Any()
+    private var commandVersion = 0L
+    private val publicationLock = Any()
     private val _state = MutableStateFlow(SearchIndexingState())
     val state: StateFlow<SearchIndexingState> = _state.asStateFlow()
 
@@ -208,16 +219,47 @@ internal class SearchIndexingCoordinator(
     private val contentVersion = java.util.concurrent.atomic.AtomicLong()
     private val progressUpdates = Channel<Unit>(Channel.CONFLATED)
     private val ocrSemaphore = Semaphore(OCR_CONCURRENCY)
+    private var ocrWriteError: String? = null
+
+    // The progress worker and the last downloader may drain the same durable
+    // queue. Publish a new content version before reporting an idle pipeline.
+    @Synchronized
+    private fun publishOcrProgress(): Boolean {
+        try {
+            if (ftsStore.flushOcr() > 0) contentVersion.incrementAndGet()
+            refreshCounts()
+            ocrWriteError?.let { error ->
+                _state.update { if (it.lastError == error) it.copy(lastError = null) else it }
+                ocrWriteError = null
+            }
+            return true
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (e: Exception) {
+            Log.e(TAG, "Cannot refresh search progress", e)
+            ocrWriteError = "OCR · ${e.message ?: e.javaClass.simpleName}"
+            _state.update { it.copy(lastError = ocrWriteError) }
+            return false
+        }
+    }
 
     init {
+        reconcileGeneration()
         refreshCounts()
         scope.launch {
+            var retryMs = 1000L
             for (signal in progressUpdates) {
-                flushPendingOcr()
-                refreshCounts()
-                delay(350)
+                if (publishOcrProgress()) {
+                    retryMs = 1000L
+                    delay(350)
+                } else {
+                    delay(retryMs)
+                    retryMs = minOf(30_000L, 2 * retryMs)
+                    progressUpdates.trySend(Unit)
+                }
             }
         }
+        progressUpdates.trySend(Unit)
         scope.launch {
             modelManager.activeBackendFlow.collect { backend ->
                 _state.update { it.copy(activeBackend = backend) }
@@ -231,6 +273,10 @@ internal class SearchIndexingCoordinator(
                         activeBackend = modelManager.activeBackend
                     )
                 }
+                if (dlState.status != ModelDownloadStatus.READY) {
+                    releaseImagePermissionIfIdle(visionEnabled = false)
+                    refreshCounts()
+                }
                 if (dlState.status == ModelDownloadStatus.READY && canRunSemanticIndexing()) {
                     wakeSemanticWorkers()
                 }
@@ -238,7 +284,8 @@ internal class SearchIndexingCoordinator(
         }
         scope.launch {
             autoIndexModeFlow.drop(1).collect {
-                _manualSemanticIndexing.value = false
+                semanticGrant.set(null)
+                releaseImagePermissionIfIdle()
                 refreshCounts()
                 if (canRunSemanticIndexing()) {
                     wakeSemanticWorkers()
@@ -248,7 +295,8 @@ internal class SearchIndexingCoordinator(
         scope.launch {
             isChargingFlow.drop(1).collect { charging ->
                 if (!charging && autoIndexModeFlow.value == SemanticAutoIndexMode.CHARGING_ONLY) {
-                    _manualSemanticIndexing.value = false
+                    semanticGrant.set(null)
+                    releaseImagePermissionIfIdle()
                 }
                 refreshCounts()
                 if (canRunSemanticIndexing()) {
@@ -258,7 +306,7 @@ internal class SearchIndexingCoordinator(
         }
         scope.launch {
             imageAutoIndexModeFlow.drop(1).collect {
-                _manualImageIndexing.value = false
+                imageGrant.set(null)
                 refreshCounts()
                 if (canRunImageDownloadAndOcr()) {
                     downloadWakeChannel.trySend(Unit)
@@ -268,7 +316,7 @@ internal class SearchIndexingCoordinator(
         scope.launch {
             isWifiConnectedFlow.drop(1).collect { wifi ->
                 if (!wifi && imageAutoIndexModeFlow.value == ImageAutoIndexMode.WIFI_ONLY) {
-                    _manualImageIndexing.value = false
+                    imageGrant.set(null)
                 }
                 refreshCounts()
                 if (canRunImageDownloadAndOcr()) {
@@ -297,7 +345,8 @@ internal class SearchIndexingCoordinator(
         scope.launch {
             textModeFlow.collect { mode ->
                 _state.update { it.copy(lastError = null) }
-                if (!mode.isFast && !gemmaReady) _manualSemanticIndexing.value = false
+                if (!mode.isFast && !gemmaReady) semanticGrant.set(null)
+                releaseImagePermissionIfIdle()
                 refreshCounts()
                 if (!mode.isFast) fastEncoder.release()
                 if (canRunSemanticIndexing()) wakeSemanticWorkers()
@@ -326,14 +375,16 @@ internal class SearchIndexingCoordinator(
     private fun canRunSemanticIndexing(): Boolean {
         if (!UsearchNative.available || _isPaused.value || (!textMode.isFast && !gemmaReady)) return false
         return autoIndexModeFlow.value.allowsAutoIndexing(isChargingFlow.value) ||
-            _manualSemanticIndexing.value
+            semanticGrant.get() != null
     }
 
-    private fun canRunImageDownloadAndOcr(): Boolean {
-        if (_isPaused.value) return false
-        return imageAutoIndexModeFlow.value.allowsAutoIndexing(isWifiConnectedFlow.value) ||
-            _manualImageIndexing.value
+    private fun allowedImageChange(): Long = when {
+        _isPaused.value -> -1L
+        imageAutoIndexModeFlow.value.allowsAutoIndexing(isWifiConnectedFlow.value) -> Long.MAX_VALUE
+        else -> imageGrant.get()?.through ?: -1L
     }
+
+    private fun canRunImageDownloadAndOcr() = allowedImageChange() >= 0L
 
     private fun wakeWorkersIfAllowed() {
         if (_isPaused.value) return
@@ -363,32 +414,56 @@ internal class SearchIndexingCoordinator(
         wakeWorkersIfAllowed()
     }
 
+    // UI commands never wait for SQLite, the publication lock or a native snapshot.
     fun pause() {
-        _isPaused.value = true
-        _manualSemanticIndexing.value = false
-        _manualImageIndexing.value = false
-        refreshCounts()
+        synchronized(controls) {
+            commandVersion++
+            _isPaused.value = true
+            semanticGrant.set(null)
+            imageGrant.set(null)
+            _state.update {
+                it.copy(isPaused = true, isManualSemanticIndexing = false, isManualImageIndexing = false,
+                    isTextRunning = false, isImageVecRunning = false, isDownloadRunning = false, isBackfilling = false)
+            }
+        }
     }
 
     fun resume() {
-        _state.update { it.copy(lastError = null) }
-        _isPaused.value = false
-        val counts = ftsStore.getIndexingCounts(textMode)
-        if (!autoIndexModeFlow.value.allowsAutoIndexing(isChargingFlow.value) &&
-            ((textMode.isFast && counts.pendingText > 0) ||
-                (gemmaReady && (counts.pendingText > 0 || counts.pendingImageVec > 0)) ||
-                (isBackfillingFlag.get() && (textMode.isFast || gemmaReady)))
-        ) {
-            _manualSemanticIndexing.value = true
+        val request = synchronized(controls) { ++commandVersion }
+        scope.launch {
+            val through: Long
+            val counts: IndexingCounts
+            val backfill: Boolean
+            try {
+                through = store.boxFor(UniversalRecord::class.java).query()
+                    .orderDesc(UniversalRecord_.changeId).build().use { it.findFirst()?.changeId ?: 0L }
+                backfill = needsBackfill(through)
+                counts = ftsStore.getIndexingCounts(textMode)
+            } catch (e: Exception) {
+                synchronized(controls) {
+                    if (request == commandVersion) _state.update { it.copy(lastError = e.message ?: e.javaClass.simpleName) }
+                }
+                return@launch
+            }
+            synchronized(controls) {
+                if (request != commandVersion) return@launch
+                _state.update { it.copy(lastError = null) }
+                val run = ManualRun(through)
+                val manualSemantic =
+                    !autoIndexModeFlow.value.allowsAutoIndexing(isChargingFlow.value) &&
+                    ((textMode.isFast && counts.pendingText > 0) ||
+                        (gemmaReady && (counts.pendingText > 0 || counts.pendingImageVec > 0)) ||
+                        (backfill && (textMode.isFast || gemmaReady)))
+                val manualImages = !imageAutoIndexModeFlow.value.allowsAutoIndexing(isWifiConnectedFlow.value) &&
+                    (backfill || counts.needsImageAccess(visionEnabled = gemmaReady))
+                semanticGrant.set(if (manualSemantic) run else null)
+                imageGrant.set(if (manualImages) run else null)
+                _isPaused.value = false
+            }
+            refreshCounts()
+            wakeWorkersIfAllowed()
+            scheduleBackfill()
         }
-        if (!imageAutoIndexModeFlow.value.allowsAutoIndexing(isWifiConnectedFlow.value) &&
-            counts.needsImageAccess(visionEnabled = gemmaReady)
-        ) {
-            _manualImageIndexing.value = true
-        }
-        refreshCounts()
-        wakeWorkersIfAllowed()
-        backfillChannel.trySend(Unit)
     }
 
     fun retryFailed() {
@@ -405,6 +480,7 @@ internal class SearchIndexingCoordinator(
         scope.launch {
             imageProcessor.clearCache()
             refreshCounts()
+            wakeWorkersIfAllowed()
         }
     }
 
@@ -426,22 +502,36 @@ internal class SearchIndexingCoordinator(
 
     fun deleteDownloadedModel() {
         scope.launch {
-            if (!textMode.isFast) _manualSemanticIndexing.value = false
+            if (!textMode.isFast) semanticGrant.set(null)
             modelManager.deleteDownloadedModel()
             refreshCounts()
         }
     }
 
-    @Synchronized
-    fun clearAllIndexes() {
-        // Called on the database worker after commit. Do not let a later import overtake the clear.
-        _manualSemanticIndexing.value = false
-        _manualImageIndexing.value = false
+    fun clearAllIndexes() = synchronized(publicationLock) {
+        resetIndexes(store.recordStoreGeneration())
+        scheduleBackfill()
+    }
+
+    // A process death can lose the post-commit clear notification. Never trust
+    // a previous database's watermark, even if the replacement has more rows.
+    private fun reconcileGeneration() {
+        val generation = store.recordStoreGeneration()
+        if (ftsStore.watermark("recordGeneration") != generation) resetIndexes(generation)
+    }
+
+    private fun resetIndexes(generation: Long) {
+        synchronized(controls) {
+            commandVersion++
+            semanticGrant.set(null)
+            imageGrant.set(null)
+        }
         vectorWriter.clear()
         imageProcessor.clearCache()
+        // A crash before this acknowledgement must repeat the entire reset.
+        ftsStore.acknowledge("recordGeneration", generation)
         contentVersion.incrementAndGet()
         refreshCounts()
-        backfillChannel.trySend(Unit)
     }
 
     fun onRecordsPersisted(records: List<UniversalRecord>) {
@@ -455,8 +545,8 @@ internal class SearchIndexingCoordinator(
         }
     }
 
-    @Synchronized
-    private fun indexChangePage(): Boolean {
+    private fun indexChangePage(): Boolean = synchronized(publicationLock) {
+        reconcileGeneration()
         val after = ftsStore.watermark("recordChanges")
         val records = store.boxFor(UniversalRecord::class.java)
             .query(UniversalRecord_.changeId.greater(after)).order(UniversalRecord_.changeId)
@@ -469,8 +559,8 @@ internal class SearchIndexingCoordinator(
 
     // One resumable pass upgrades existing rows (including stale OCR URLs). All subsequent
     // mutations use the indexed change cursor. No full ID set or body scan on resume.
-    @Synchronized
-    private fun indexLegacyPage(): Boolean {
+    private fun indexLegacyPage(): Boolean = synchronized(publicationLock) {
+        reconcileGeneration()
         val before = ftsStore.watermark("legacyBefore")
         if (before == -1L) return false
         val bound = if (before == 0L) Long.MAX_VALUE else before
@@ -570,7 +660,7 @@ internal class SearchIndexingCoordinator(
                 }
             }
             if (toReindex.isNotEmpty()) {
-                ftsStore.resetRecordsToPendingForChunking(toReindex)
+                vectorWriter.migrateLegacyRecords(toReindex)
                 refreshCounts()
                 wakeWorkersIfAllowed()
             }
@@ -578,15 +668,29 @@ internal class SearchIndexingCoordinator(
         ftsStore.markTextChunkMigrationDone()
     }
 
-    private fun finishManualIfDrained() {
-        if (isBackfillingFlag.get()) return
-        val remaining = ftsStore.getIndexingCounts(textMode)
-        val visionEnabled = gemmaReady && canRunSemanticIndexing()
-        if (!remaining.needsImageAccess(visionEnabled)) {
-            _manualImageIndexing.value = false
+    private fun needsBackfill(through: Long) =
+        ftsStore.watermark("recordChanges") < through || ftsStore.watermark("legacyBefore") != -1L
+
+    private fun releaseImagePermissionIfIdle(
+        visionEnabled: Boolean = gemmaReady && canRunSemanticIndexing()
+    ) {
+        val grant = imageGrant.get() ?: return
+        if (!needsBackfill(grant.through) &&
+            !ftsStore.hasPendingImageAccess(grant.through, visionEnabled && !grant.visionFailed)
+        ) {
+            imageGrant.compareAndSet(grant, null)
         }
-        if (remaining.pendingText == 0 && (!visionEnabled || remaining.pendingImageVec == 0)) {
-            _manualSemanticIndexing.value = false
+    }
+
+    private fun finishManualIfDrained() {
+        releaseImagePermissionIfIdle()
+        val grant = semanticGrant.get() ?: return
+        if (isBackfillingFlag.get() || needsBackfill(grant.through)) return
+        val remaining = ftsStore.getIndexingCounts(textMode)
+        if ((remaining.pendingText == 0 || (!textMode.isFast && grant.visionFailed)) &&
+            (!gemmaReady || grant.visionFailed || remaining.pendingImageVec == 0)
+        ) {
+            semanticGrant.compareAndSet(grant, null)
         }
     }
 
@@ -618,6 +722,7 @@ internal class SearchIndexingCoordinator(
 
     private suspend fun runFastLoop() {
         if (!textMode.isFast || !canRunSemanticIndexing()) return
+        val run = semanticGrant.get()
         try {
             while (textMode.isFast && canRunSemanticIndexing() &&
                 ftsStore.nextPendingTextRecordIds(1, TextIndexMode.FAST).isNotEmpty()
@@ -631,7 +736,8 @@ internal class SearchIndexingCoordinator(
             Log.e(TAG, "BGE indexing failed", t)
             fastEncoder.release()
             if (textMode.isFast) {
-                _manualSemanticIndexing.value = false
+                semanticGrant.compareAndSet(run, null)
+                releaseImagePermissionIfIdle()
                 _state.update { it.copy(lastError = "BGE · ${t.message ?: t.javaClass.simpleName}") }
             }
         } finally {
@@ -657,6 +763,7 @@ internal class SearchIndexingCoordinator(
     }
 
     private suspend fun runGpuLoop() {
+        val run = semanticGrant.get() ?: imageGrant.get()
         try {
             if (!canRunSemanticIndexing() || !gemmaReady || cpuVisionDeferred()) return
             if (!qualityTextPending() && ftsStore.nextPendingVectorImages(1).isEmpty()) {
@@ -673,7 +780,11 @@ internal class SearchIndexingCoordinator(
                     lastError = if (!modelReady) modelManager.lastInitError else if (textMode.isFast) it.lastError else null
                 )
             }
-            if (!modelReady || !canRunSemanticIndexing()) return
+            if (!modelReady || !canRunSemanticIndexing()) {
+                if (!modelReady) run?.visionFailed = true
+                finishManualIfDrained()
+                return
+            }
 
             while (canRunSemanticIndexing() && gemmaReady && !cpuVisionDeferred()) {
                 if (qualityTextPending()) {
@@ -686,6 +797,7 @@ internal class SearchIndexingCoordinator(
                 }
 
                 isTextRunningFlag.set(false)
+                val generation = imageProcessor.cacheGeneration
                 val readyImages = ftsStore.nextPendingVectorImages(IMAGE_VEC_BATCH_SIZE)
                 if (readyImages.isEmpty()) break
                 isImageVecRunningFlag.set(true)
@@ -696,7 +808,8 @@ internal class SearchIndexingCoordinator(
                     // policy as its initial download. Cached images work offline.
                     imageProcessor.withImage(
                         task.imageUrl,
-                        allowed = { canRunSemanticIndexing() && canRunImageDownloadAndOcr() },
+                        generation = generation,
+                        allowed = { canRunSemanticIndexing() && task.changeId <= allowedImageChange() },
                         onDownloadDeferred = {
                             if (canRunSemanticIndexing()) {
                                 ftsStore.markImageDownloaded(task.imageId, IndexStatus.PENDING)
@@ -705,7 +818,8 @@ internal class SearchIndexingCoordinator(
                         }
                     ) { file ->
                         if (!canRunSemanticIndexing() || !gemmaReady) return@withImage
-                        val vector = file?.let { imageProcessor.embedImage(it, modelManager::embedImage) }
+                        val vector = file?.let { imageProcessor.embedImage(it, generation, modelManager::embedImage) }
+                        if (generation != imageProcessor.cacheGeneration) return@withImage
                         if (file != null && vector == null && (!canRunSemanticIndexing() || !gemmaReady || modelManager.downloadState.value.status != ModelDownloadStatus.READY)) {
                             return@withImage
                         }
@@ -718,6 +832,8 @@ internal class SearchIndexingCoordinator(
             finishManualIfDrained()
         } catch (t: Throwable) {
             Log.e(TAG, "GPU indexing worker error", t)
+            run?.visionFailed = true
+            finishManualIfDrained()
             _state.update {
                 it.copy(
                     isModelInitializing = false,
@@ -727,6 +843,7 @@ internal class SearchIndexingCoordinator(
         } finally {
             isTextRunningFlag.set(false)
             isImageVecRunningFlag.set(false)
+            releaseImagePermissionIfIdle()
             flushVectorsIfIdle()
             refreshCounts()
         }
@@ -749,12 +866,16 @@ internal class SearchIndexingCoordinator(
         isDownloadRunningFlag.set(true)
         refreshCounts()
         try {
+            val generation = imageProcessor.cacheGeneration
             runImagePipeline(
                 window = IMAGE_WINDOW,
-                allowed = ::canRunImageDownloadAndOcr,
-                pending = ftsStore::nextPendingDownloadOrOcrImages
+                allowed = { generation == imageProcessor.cacheGeneration && canRunImageDownloadAndOcr() },
+                pending = { ftsStore.nextPendingDownloadOrOcrImages(it, allowedImageChange()) }
             ) { tasks ->
-                imageProcessor.withImage(tasks.first().imageUrl, ::canRunImageDownloadAndOcr) { file ->
+                val newest = tasks.maxOf { it.changeId }
+                imageProcessor.withImage(
+                    tasks.first().imageUrl, { newest <= allowedImageChange() }, generation = generation
+                ) { file ->
                     for (task in tasks) {
                         if (file == null || task.downloadStatus != IndexStatus.DONE) {
                             ftsStore.markImageDownloaded(
@@ -770,13 +891,17 @@ internal class SearchIndexingCoordinator(
                     val cached = imageProcessor.cachedOcrText(file)
                     val text = if (cached != null) cached else ocrSemaphore.withPermit {
                         if (!canRunImageDownloadAndOcr()) return@withImage
-                        imageProcessor.extractOcrText(file)
+                        imageProcessor.extractOcrText(file, generation)
                     }
+                    if (generation != imageProcessor.cacheGeneration) return@withImage
                     val status = if (text == null) IndexStatus.FAILED else IndexStatus.DONE
                     ftsStore.commitOcr(ocrTasks.map { OcrUpdate(it.imageId, it.recordId, text, status) }, deferRefresh = true)
                     progressUpdates.trySend(Unit)
                 }
             }
+            publishOcrProgress()
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (t: Throwable) {
             Log.e(TAG, "Image download/OCR pool error", t)
             _state.update {
@@ -784,7 +909,7 @@ internal class SearchIndexingCoordinator(
             }
         } finally {
             isDownloadRunningFlag.set(false)
-            flushPendingOcr()
+            progressUpdates.trySend(Unit)
             wakeVisionIfAllowed()
             flushVectorsIfIdle()
             finishManualIfDrained()
@@ -792,17 +917,13 @@ internal class SearchIndexingCoordinator(
         }
     }
 
-    private fun flushPendingOcr() {
-        if (ftsStore.flushOcr() > 0) contentVersion.incrementAndGet()
-    }
-
     @Synchronized
     private fun refreshCounts() {
         val mode = textMode
         val counts = ftsStore.getIndexingCounts(mode)
-        val semanticAllowed = canRunSemanticIndexing()
-        val imageAllowed = canRunImageDownloadAndOcr()
         _state.update {
+            val semanticAllowed = canRunSemanticIndexing()
+            val imageAllowed = canRunImageDownloadAndOcr()
             it.copy(
                 textMode = mode,
                 contentVersion = contentVersion.get(),
@@ -810,10 +931,10 @@ internal class SearchIndexingCoordinator(
                 isPaused = _isPaused.value,
                 autoIndexMode = autoIndexModeFlow.value,
                 isCharging = isChargingFlow.value,
-                isManualSemanticIndexing = _manualSemanticIndexing.value,
+                isManualSemanticIndexing = semanticGrant.get() != null,
                 imageAutoIndexMode = imageAutoIndexModeFlow.value,
                 isWifiConnected = isWifiConnectedFlow.value,
-                isManualImageIndexing = _manualImageIndexing.value,
+                isManualImageIndexing = imageGrant.get() != null,
                 isTextRunning = semanticAllowed && (if (mode.isFast) isFastRunningFlag.get() else isTextRunningFlag.get()),
                 isDownloadRunning = imageAllowed && isDownloadRunningFlag.get(),
                 isImageVecRunning = semanticAllowed && isImageVecRunningFlag.get(),
@@ -853,7 +974,8 @@ internal class SearchIndexingCoordinator(
             captureTime = record.captureTime,
             platform = record.platform.ifBlank { "unknown" },
             recordType = record.recordType,
-            sourceApp = RecordContentPolicy.sourceApp(record)
+            sourceApp = RecordContentPolicy.sourceApp(record),
+            changeId = record.changeId
         )
     }
 

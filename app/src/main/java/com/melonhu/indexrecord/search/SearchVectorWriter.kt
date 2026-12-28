@@ -72,6 +72,10 @@ internal class SearchVectorWriter(
         fts.upsertRecordsLight(records)
     }
 
+    fun migrateLegacyRecords(ids: List<Long>) = update {
+        fts.resetRecordsToPendingForChunking(ids)
+    }
+
     fun writeText(results: List<TextIndexResult>, mode: TextIndexMode) = update {
         fts.commitTextVectors(results, mode)
     }

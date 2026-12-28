@@ -333,9 +333,28 @@
         }
       ],
       "relations": []
+    },
+    {
+      "id": "8:2519283655259292294",
+      "lastPropertyId": "2:6835857508782698940",
+      "name": "RecordStoreGeneration",
+      "properties": [
+        {
+          "id": "1:1577791051644592921",
+          "name": "id",
+          "type": 6,
+          "flags": 129
+        },
+        {
+          "id": "2:6835857508782698940",
+          "name": "generation",
+          "type": 6
+        }
+      ],
+      "relations": []
     }
   ],
-  "lastEntityId": "7:1374177952352717867",
+  "lastEntityId": "8:2519283655259292294",
   "lastIndexId": "19:2376572623364189074",
   "lastRelationId": "0:0",
   "lastSequenceId": "0:0",

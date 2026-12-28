@@ -67,13 +67,17 @@ internal class ImageSearchProcessor(
         TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
     }
 
+    val cacheGeneration get() = cache.generation
+
     /** A file in use by the OCR or vision worker must survive concurrent LRU eviction. */
     suspend fun withImage(
         imageUrl: String,
         allowed: () -> Boolean,
         onDownloadDeferred: () -> Unit = {},
+        generation: Long = cacheGeneration,
         consume: suspend (File?) -> Unit
     ) {
+        if (generation != cacheGeneration) return
         val url = imageUrl.trim()
         val target = File(cacheDir, "${sha256(url)}.img")
         var acquired = false
@@ -87,21 +91,23 @@ internal class ImageSearchProcessor(
                     val cached = cache.acquire(target)
                     acquired = true
                     if (cached) target else downloadSlots.withPermit {
+                        if (generation != cacheGeneration) return
                         if (!allowed()) {
                             onDownloadDeferred()
                             return
                         }
-                        download(url, target, allowed)
+                        download(url, target, generation) { generation == cacheGeneration && allowed() }
                     }
                 }
             }
+            if (generation != cacheGeneration) return
             if (file == null && !allowed()) onDownloadDeferred() else consume(file)
         } finally {
             if (acquired) cache.release(target, maxCacheBytesProvider())
         }
     }
 
-    private suspend fun download(cleanUrl: String, target: File, allowed: () -> Boolean): File? = withContext(Dispatchers.IO) {
+    private suspend fun download(cleanUrl: String, target: File, generation: Long, allowed: () -> Boolean): File? = withContext(Dispatchers.IO) {
         if (!cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")) {
             return@withContext null
         }
@@ -153,9 +159,8 @@ internal class ImageSearchProcessor(
                         tmp.delete()
                         return@withContext null
                     }
-                    if (!tmp.renameTo(target)) throw IOException("Cannot publish image")
-                    cache.published(target, maxCacheBytesProvider(), hex(digest.digest()))
-                    return@withContext target
+                    val published = cache.publish(tmp, target, generation, maxCacheBytesProvider(), hex(digest.digest()))
+                    return@withContext if (published) target else null
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 runCatching { tmp.delete() }
@@ -180,21 +185,27 @@ internal class ImageSearchProcessor(
 
     fun cachedOcrText(imageFile: File): String? = recentOcr.getIfCompleted(cache.contentId(imageFile))
 
-    suspend fun extractOcrText(imageFile: File): String? =
-        recentOcr.getOrCompute(cache.contentId(imageFile)) {
+    suspend fun extractOcrText(imageFile: File, generation: Long = cacheGeneration): String? {
+        if (generation != cacheGeneration) return null
+        val id = cache.contentId(imageFile)
+        return recentOcr.getOrCompute(id) {
             val bitmap = withContext(Dispatchers.Default) {
-                decodeSampledBitmap(imageFile)
+                decodeSampledBitmap(imageFile, generation, id)
             } ?: return@getOrCompute null
             runOcr(bitmap)
         }
+    }
 
-    suspend fun embedImage(imageFile: File, infer: suspend (ByteArray) -> FloatArray?): FloatArray? =
-        recentVisual.getOrCompute(cache.contentId(imageFile)) {
-            encodeVisionBytes(imageFile)?.let { infer(it) }
+    suspend fun embedImage(imageFile: File, generation: Long, infer: suspend (ByteArray) -> FloatArray?): FloatArray? {
+        if (generation != cacheGeneration) return null
+        val id = cache.contentId(imageFile)
+        return recentVisual.getOrCompute(id) {
+            encodeVisionBytes(imageFile, generation, id)?.let { infer(it) }
         }
+    }
 
-    private suspend fun encodeVisionBytes(imageFile: File): ByteArray? = withContext(Dispatchers.Default) {
-        val bitmap = decodeSampledBitmap(imageFile, visionSize = 512) ?: return@withContext null
+    private suspend fun encodeVisionBytes(imageFile: File, generation: Long, id: String): ByteArray? = withContext(Dispatchers.Default) {
+        val bitmap = decodeSampledBitmap(imageFile, generation, id, visionSize = 512) ?: return@withContext null
         try {
             val out = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
@@ -209,9 +220,10 @@ internal class ImageSearchProcessor(
     fun getCacheSizeBytes(): Long = cache.sizeBytes
 
     fun clearCache(): Long {
+        val freed = cache.clear()
         recentOcr.clear()
         recentVisual.clear()
-        return cache.clear()
+        return freed
     }
 
     fun trimCacheIfNeeded(): Long = cache.trim(maxCacheBytesProvider())
@@ -240,11 +252,17 @@ internal class ImageSearchProcessor(
             }
     }
 
-    private fun decodeSampledBitmap(file: File, visionSize: Int? = null): Bitmap? {
+    private fun decodeSampledBitmap(file: File, generation: Long, id: String, visionSize: Int? = null): Bitmap? {
+        // A 200 response can contain an error page. Only discard undecodable
+        // bytes, never a good image on an ML Kit or embedding backend failure.
+        fun invalid(): Bitmap? {
+            cache.invalidate(file, generation, id)
+            return null
+        }
         return try {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return invalid()
 
             val maxDimension = visionSize ?: ocrLongSide(bounds.outWidth, bounds.outHeight)
             var sampleSize = 1
@@ -256,7 +274,7 @@ internal class ImageSearchProcessor(
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+            val decoded = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return invalid()
             scaleDownIfNeeded(decoded, maxDimension)
         } catch (t: Throwable) {
             Log.w(TAG, "Failed to decode bitmap ${file.name}", t)

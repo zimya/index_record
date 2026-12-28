@@ -4,6 +4,7 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -285,6 +286,50 @@ class SearchFtsStoreTest {
         chunks.forEach { assertTrue(VectorIndexStore.textChunkKey(it.chunkId) in staleKeys) }
         assertEquals(1, store.getIndexingCounts().pendingText)
         assertTrue(store.getTextChunkInfoByIds(chunks.map { it.chunkId }).isEmpty())
+    }
+
+    @Test
+    fun interruptedOcrFlushRollsBackBothFtsAndAcknowledgement() {
+        val path = File(tempFolder.root, "ocr.db").absolutePath
+        SearchFtsStore(path).use { db ->
+            db.upsertRecordLight(RecordTextInput(1, "", "", "图片", listOf("photo")))
+            val task = db.nextPendingDownloadOrOcrImages(1).single()
+            val update = OcrUpdate(task.imageId, task.recordId, "故宫长城", IndexStatus.DONE)
+            db.commitOcr(listOf(update), deferRefresh = true)
+            BundledSQLiteDriver().open(path).use { conn ->
+                conn.prepare(
+                    "CREATE TRIGGER abort_flush BEFORE DELETE ON dirty_ocr " +
+                        "BEGIN SELECT RAISE(ABORT, 'interrupted'); END"
+                ).use { it.step() }
+                assertThrows(RuntimeException::class.java) { db.flushOcr() }
+                assertTrue(db.searchOcrExact("故宫").isEmpty())
+                conn.prepare("DROP TRIGGER abort_flush").use { it.step() }
+            }
+            assertEquals(1, db.flushOcr())
+            assertEquals(listOf(1L), db.searchOcrExact("故宫").map { it.recordId })
+            assertEquals(0, db.flushOcr())
+        }
+    }
+
+    @Test
+    fun manualDownloadIncludesBackfillButNotLaterRecordsOrNewUrlsOnOldRecords() {
+        val old = RecordTextInput(11, "", "", "正文", listOf("one"), changeId = 5)
+        store.upsertRecordLight(old)
+        store.upsertRecordLight(old.copy(recordId = 12, changeId = 6))
+        store.upsertRecordLight(old.copy(imageUrls = listOf("one", "new"), changeId = 7))
+        store.upsertRecordLight(old.copy(recordId = 4, changeId = 0))
+        val granted = store.nextPendingDownloadOrOcrImages(10, through = 5)
+        assertEquals(listOf(11L, 4L), granted.map { it.recordId })
+        assertEquals(listOf(5L, 0L), granted.map { it.changeId })
+        assertTrue(store.hasPendingImageAccess(5, vision = false))
+        for (task in granted) {
+            store.markImageDownloaded(task.imageId, IndexStatus.DONE)
+            store.markImageOcrResult(task.imageId, task.recordId, "ok", IndexStatus.DONE)
+        }
+        assertFalse(store.hasPendingImageAccess(5, vision = false))
+        assertTrue(store.hasPendingImageAccess(5, vision = true))
+        assertEquals(2, store.nextPendingDownloadOrOcrImages(10).size)
+        assertTrue(store.nextPendingDownloadOrOcrImages(10, through = 5).isEmpty())
     }
 
     @Test

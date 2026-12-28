@@ -26,6 +26,29 @@ class StorageIntegrationTest {
         extraMetadata = """{"_std":{"record_role":"PRIMARY"}}"""
     )
 
+    @Test fun clearGenerationIsAtomicAndSurvivesAReopenWithMoreNewChanges() {
+        val dir = tmp.newFolder()
+        MyObjectBox.builder().directory(dir).build().use { store ->
+            val db = ObjectBoxBackupStorage(store)
+            db.writeTx { db.putRecords(listOf(sample())) }
+            assertThrows(IllegalStateException::class.java) {
+                db.writeTx { db.clearAll(); error("rollback") }
+            }
+            assertEquals(0L, store.recordStoreGeneration())
+            assertEquals(1L, db.readTx { db.countRecords() })
+            db.writeTx { db.clearAll() }
+            assertEquals(1L, store.recordStoreGeneration())
+        }
+        MyObjectBox.builder().directory(dir).build().use { store ->
+            val db = ObjectBoxBackupStorage(store)
+            db.writeTx { db.putRecords((3..5).map(::sample)) }
+            assertEquals(1L, store.recordStoreGeneration())
+            assertEquals(3L, db.readTx { db.repository.find("demo_post_5")!!.changeId })
+            db.writeTx { db.clearAll() }
+            assertEquals(2L, store.recordStoreGeneration())
+        }
+    }
+
     @Test fun patchDeltaRestoresOnlyChangedRowWithoutAddingARead() {
         database().use { source ->
             val db = ObjectBoxBackupStorage(source)

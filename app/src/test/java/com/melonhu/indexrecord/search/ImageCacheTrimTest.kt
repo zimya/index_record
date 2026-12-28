@@ -114,6 +114,51 @@ class ImageCacheTrimTest {
         assertEquals(42L, cache.sizeBytes)
     }
 
+    @Test
+    fun lateDownloadCannotPublishAfterClearButNewRequestCan() {
+        val dir = tempFolder.newFolder()
+        val cache = ImageDiskCache(dir)
+        val target = File(dir, "photo.img")
+        val before = cache.generation
+        assertFalse(cache.acquire(target))
+        cache.clear()
+        val old = writeImg(dir, "photo.img.tmp", 42, 1)
+        assertFalse(cache.publish(old, target, before, 0, "old"))
+        assertFalse(old.exists())
+        assertFalse(target.exists())
+        assertEquals(0L, cache.sizeBytes)
+        assertFalse(cache.acquire(target))
+        val fresh = writeImg(dir, "photo.img.tmp", 22, 2)
+        assertTrue(cache.publish(fresh, target, cache.generation, 0, "new"))
+        cache.invalidate(target, before, "new")
+        repeat(2) { cache.release(target, 0) }
+        assertTrue(target.exists())
+        assertEquals(22L, cache.sizeBytes)
+    }
+
+    @Test
+    fun brokenPayloadIsNotReusedOrAllowedToEvictItsReplacement() {
+        val dir = tempFolder.newFolder()
+        val file = writeImg(dir, "bad.img", 20, 1)
+        val cache = ImageDiskCache(dir)
+        assertTrue(cache.acquireIfPresent(file))
+        val broken = cache.contentId(file)
+        cache.invalidate(file, cache.generation, broken)
+        assertFalse(cache.acquireIfPresent(file))
+        assertFalse(cache.acquire(file))
+        val fresh = writeImg(dir, "bad.img.tmp", 80, 2)
+        assertTrue(cache.publish(fresh, file, cache.generation, 0, "decoded"))
+        cache.invalidate(file, cache.generation, broken)
+        repeat(2) { cache.release(file, 0) }
+        assertEquals(80L, cache.sizeBytes)
+        assertEquals("decoded", cache.contentId(file))
+        assertTrue(cache.acquireIfPresent(file))
+        cache.invalidate(file, cache.generation, "decoded")
+        cache.release(file, 0)
+        assertFalse(file.exists())
+        assertEquals(0L, cache.sizeBytes)
+    }
+
     private fun writeImg(dir: File, name: String, sizeBytes: Int, lastModified: Long): File {
         val f = File(dir, name)
         f.writeBytes(ByteArray(sizeBytes))
